@@ -18,7 +18,8 @@ normalize_arch() {
 ARCH="$(normalize_arch "${ARCH:-$(uname -m)}")"
 
 has_webkit_dev() {
-  pkg-config --exists gtk+-3.0 && (pkg-config --exists webkit2gtk-4.1 || pkg-config --exists webkit2gtk-4.0)
+  (pkg-config --exists gtk4 && pkg-config --exists webkitgtk-6.0) || \
+  (pkg-config --exists gtk+-3.0 && pkg-config --exists webkit2gtk-4.1)
 }
 
 if [[ "$MODE" == "auto" ]]; then
@@ -49,8 +50,8 @@ if [[ "$MODE" == "desktop" ]]; then
   echo "[Uploader Plus] Building Linux NATIVE Wails v3 desktop binary (${ARCH}) -> ${OUT}"
   echo "  (Automatically falls back to HTTP/WS server at runtime if DISPLAY/WebKitGTK is unavailable)"
   TAGS=""
-  if pkg-config --exists webkit2gtk-4.1; then
-    TAGS="-tags webkit2_41"
+  if ! (pkg-config --exists gtk4 && pkg-config --exists webkitgtk-6.0) && pkg-config --exists gtk+-3.0 && pkg-config --exists webkit2gtk-4.1; then
+    TAGS="-tags gtk3"
   fi
   CGO_ENABLED=1 go build -trimpath ${TAGS} -ldflags "${LDFLAGS}" -o "${OUT}" .
   echo "Built successfully: ${OUT}"

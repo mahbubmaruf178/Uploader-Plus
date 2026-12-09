@@ -29,7 +29,7 @@
 | **Windows** | x64 (`amd64`) | `uploaderplus-windows-amd64.exe` | Native Wails v3 Desktop + Web Console |
 | **Windows** | ARM64 (`arm64`) | `uploaderplus-windows-arm64.exe` | Native Wails v3 Desktop + Web Console |
 | **Windows** | x86 32-bit (`386`) | `uploaderplus-windows-386.exe` | Native Wails v3 Desktop + Web Console |
-| **Linux** | x64 (`amd64`) | `uploaderplus-linux-amd64` | Native GTK3/WebKit2GTK Desktop + Auto Server Fallback |
+| **Linux** | x64 (`amd64`) | `uploaderplus-linux-amd64` | Native GTK4/WebKitGTK 6.0 Desktop + Auto Server Fallback |
 | **Linux** | x64 (`amd64`) | `uploaderplus-linux-amd64-headless` | Pure-Go Headless Server / VPS (Zero CGO) |
 | **Linux** | ARM64 (`arm64`) | `uploaderplus-linux-arm64-headless` | Pure-Go Headless Server / VPS (Zero CGO) |
 | **Linux** | x86 32-bit (`386`) | `uploaderplus-linux-386-headless` | Pure-Go Headless Server / VPS (Zero CGO) |
