@@ -1,0 +1,1401 @@
+package copy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"uploaderplus/internal/cache"
+	"uploaderplus/internal/host_regiester"
+	"uploaderplus/pkg/logger"
+)
+
+const (
+	// Sync modes (matching rclone copy / sync / move)
+	SyncModeCopy = "copy"
+	SyncModeSync = "sync"
+	SyncModeMove = "move"
+
+	// Comparison strategies (matching rclone default / --size-only / --ignore-existing / --update)
+	CompareSizeMtime      = "size_mtime"
+	CompareSizeOnly       = "size_only"
+	CompareIgnoreExisting = "ignore_existing"
+	CompareUpdateNewer    = "update_newer"
+
+	// Destination deletion timing (matching rclone --delete-after / --delete-during / --delete-before)
+	DeleteModeNever  = "never"
+	DeleteModeAfter  = "after"
+	DeleteModeDuring = "during"
+	DeleteModeBefore = "before"
+)
+
+// CopyFolderRequest specifies an rclone-style recursive folder copy, sync, or move operation.
+type CopyFolderRequest struct {
+	Mode          string `json:"mode"` // "copy" | "sync" | "move"
+	SrcHostname   string `json:"src_hostname"`
+	SrcTitle      string `json:"src_title"`
+	SrcFolderID   string `json:"src_folder_id"`
+	SrcFolderName string `json:"src_folder_name"`
+	DstHostname   string `json:"dst_hostname"`
+	DstTitle      string `json:"dst_title"`
+	DstFolderID   string `json:"dst_folder_id"`
+
+	// Legacy compatibility: when true on copy mode without explicit CompareMode, skips existing files.
+	SkipExisting bool `json:"skip_existing,omitempty"`
+
+	// rclone-style engine options
+	CompareMode  string   `json:"compare_mode,omitempty"`      // size_mtime | size_only | ignore_existing | update_newer
+	DeleteMode   string   `json:"delete_mode,omitempty"`       // never | after | during | before
+	MaxDelete    int      `json:"max_delete,omitempty"`        // abort deletions if extra files exceed MaxDelete (0 = unlimited)
+	Transfers    int      `json:"transfers,omitempty"`         // concurrent file transfers (default 4, max 16)
+	Checkers     int      `json:"checkers,omitempty"`          // concurrent directory checkers (default 4, max 16)
+	MaxRetries   int      `json:"max_retries,omitempty"`       // transient error retry attempts (default 3)
+	DryRun       bool     `json:"dry_run,omitempty"`           // compute diff plan without modifying destination
+	IncludeGlobs []string `json:"include_globs,omitempty"`     // glob patterns to include (e.g. "*.mp4", "*.mkv")
+	ExcludeGlobs []string `json:"exclude_globs,omitempty"`     // glob patterns to exclude (e.g. "*.tmp", ".DS_Store")
+	MinSize      int64    `json:"min_size,omitempty"`          // minimum file size in bytes (0 = no min)
+	MaxSize      int64    `json:"max_size,omitempty"`          // maximum file size in bytes (0 = no max)
+	CreateEmpty  bool     `json:"create_empty_dirs,omitempty"` // mirror empty subdirectories
+}
+
+// NormalizeCopyFolderRequest applies rclone-consistent defaults and bounds.
+func NormalizeCopyFolderRequest(req CopyFolderRequest) CopyFolderRequest {
+	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	switch req.Mode {
+	case SyncModeCopy, SyncModeSync, SyncModeMove:
+	default:
+		req.Mode = SyncModeCopy
+	}
+
+	req.SrcHostname = strings.ToLower(strings.TrimSpace(req.SrcHostname))
+	req.DstHostname = strings.ToLower(strings.TrimSpace(req.DstHostname))
+
+	req.CompareMode = strings.ToLower(strings.TrimSpace(req.CompareMode))
+	switch req.CompareMode {
+	case CompareSizeMtime, CompareSizeOnly, CompareIgnoreExisting, CompareUpdateNewer:
+	default:
+		if req.SkipExisting && req.Mode == SyncModeCopy {
+			req.CompareMode = CompareSizeOnly
+		} else {
+			req.CompareMode = CompareSizeMtime
+		}
+	}
+
+	req.DeleteMode = strings.ToLower(strings.TrimSpace(req.DeleteMode))
+	switch req.DeleteMode {
+	case DeleteModeNever, DeleteModeAfter, DeleteModeDuring, DeleteModeBefore:
+	default:
+		if req.Mode == SyncModeSync {
+			req.DeleteMode = DeleteModeAfter // rclone default: never delete until transfers succeed cleanly
+		} else {
+			req.DeleteMode = DeleteModeNever
+		}
+	}
+	// Never delete destination files in copy/move modes unless explicitly set to a delete mode
+	if req.Mode != SyncModeSync && req.DeleteMode == "" {
+		req.DeleteMode = DeleteModeNever
+	}
+
+	if req.Transfers <= 0 {
+		req.Transfers = 4
+	}
+	if req.Transfers > 16 {
+		req.Transfers = 16
+	}
+	if req.Checkers <= 0 {
+		req.Checkers = 4
+	}
+	if req.Checkers > 16 {
+		req.Checkers = 16
+	}
+	if req.MaxRetries < 0 {
+		req.MaxRetries = 0
+	}
+	if req.MaxRetries == 0 {
+		req.MaxRetries = 3
+	}
+	if req.MaxRetries > 8 {
+		req.MaxRetries = 8
+	}
+	return req
+}
+
+// SyncPlanAction represents a single planned action returned in dry-run previews and summaries.
+type SyncPlanAction struct {
+	Action  string `json:"action"` // "copy" | "update" | "skip" | "delete" | "mkdir" | "rmdir"
+	RelPath string `json:"rel_path"`
+	Size    int64  `json:"size,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// FolderSyncProgress reports real-time rclone-style sync progress.
+type FolderSyncProgress struct {
+	Phase            string   `json:"phase"` // "scanning" | "deleting" | "transferring" | "completed" | "failed" | "canceled"
+	CurrentFolder    string   `json:"current_folder"`
+	CurrentFile      string   `json:"current_file"`
+	ActiveTransfers  []string `json:"active_transfers,omitempty"`
+	CheckedFiles     int      `json:"checked_files"`
+	TotalFiles       int      `json:"total_files"`
+	CompletedFiles   int      `json:"completed_files"`
+	UpdatedFiles     int      `json:"updated_files"`
+	SkippedFiles     int      `json:"skipped_files"`
+	DeletedFiles     int      `json:"deleted_files"`
+	FailedFiles      int      `json:"failed_files"`
+	BytesTransferred int64    `json:"bytes_transferred"`
+	TotalBytes       int64    `json:"total_bytes"`
+	SpeedBps         float64  `json:"speed_bps"`
+	Percent          float64  `json:"percent"`
+}
+
+// FolderSyncSummary summarizes the completed or dry-run folder sync operation.
+type FolderSyncSummary struct {
+	Mode                string           `json:"mode"`
+	CompareMode         string           `json:"compare_mode"`
+	DeleteMode          string           `json:"delete_mode"`
+	DryRun              bool             `json:"dry_run"`
+	CheckedFiles        int              `json:"checked_files"`
+	TotalFiles          int              `json:"total_files"`
+	ToCopyCount         int              `json:"to_copy_count"`
+	ToUpdateCount       int              `json:"to_update_count"`
+	ToDeleteCount       int              `json:"to_delete_count"`
+	CompletedFiles      int              `json:"completed_files"`
+	UpdatedFiles        int              `json:"updated_files"`
+	SkippedFiles        int              `json:"skipped_files"`
+	DeletedFiles        int              `json:"deleted_files"`
+	DeletedFolders      int              `json:"deleted_folders"`
+	FailedFiles         int              `json:"failed_files"`
+	FoldersCreated      int              `json:"folders_created"`
+	BytesTransferred    int64            `json:"bytes_transferred"`
+	TotalBytes          int64            `json:"total_bytes"`
+	DurationMs          int64            `json:"duration_ms"`
+	DeleteSkippedReason string           `json:"delete_skipped_reason,omitempty"`
+	PlannedActions      []SyncPlanAction `json:"planned_actions,omitempty"`
+	Errors              []string         `json:"errors,omitempty"`
+}
+
+// FolderSyncProgressFunc receives recursive folder progress updates.
+type FolderSyncProgressFunc func(p FolderSyncProgress)
+
+type remoteEntry struct {
+	ID          string
+	Name        string
+	Size        int64
+	ModTime     time.Time
+	DownloadURL string
+	IsFolder    bool
+}
+
+type folderListingFunc func(hostname, title, folderID, pageToken string, noCache bool) (any, error)
+
+// syncBackend decouples the rclone-style sync engine from live cloud drivers for clean testing.
+type syncBackend interface {
+	List(ctx context.Context, hostname, title, folderID string) ([]remoteEntry, []remoteEntry, error)
+	CreateFolder(ctx context.Context, hostname, title, parentID, name string) (string, error)
+	CopyFile(ctx context.Context, req CopyFileRequest, progressCb host_regiester.HostUploadProgressFunc) (any, error)
+	DeleteFile(ctx context.Context, hostname, title, fileID string) error
+	DeleteFolder(ctx context.Context, hostname, title, folderID string) error
+	InvalidateCache(hostname, title string)
+}
+
+// extractListingEntries normalizes any driver listing payload into folders, files, and nextToken.
+func extractListingEntries(raw any) ([]remoteEntry, []remoteEntry, string) {
+	if raw == nil {
+		return nil, nil, ""
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil, nil, ""
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, nil, ""
+	}
+
+	nextToken := ""
+	if pg, ok := doc["pagination"].(map[string]any); ok {
+		if tok, ok := pg["next_token"].(string); ok {
+			nextToken = strings.TrimSpace(tok)
+		}
+	}
+
+	var folders []remoteEntry
+	var files []remoteEntry
+
+	parseMap := func(m map[string]any, forcedFolder bool, hasForce bool) remoteEntry {
+		isFld := forcedFolder
+		if !hasForce {
+			if t, ok := m["type"].(string); ok && strings.EqualFold(t, "folder") {
+				isFld = true
+			}
+			if mt := firstStringField(m, "mime_type", "mimeType"); mt == "application/vnd.google-apps.folder" {
+				isFld = true
+			}
+		}
+		var id string
+		if isFld {
+			id = firstStringField(m, "fld_id", "id", "code", "path")
+		} else {
+			// Files often carry fld_id for their parent folder; always resolve the file's own ID first.
+			id = firstStringField(m, "file_code", "filecode", "id", "code", "path")
+		}
+		name := firstStringField(m, "name", "title", "file_name", "filename")
+		if name == "" && id != "" {
+			name = path.Base(strings.TrimSuffix(id, "/"))
+		}
+		size := firstInt64Field(m, "size", "length", "bytes")
+		modTime := parseEntryModTime(m)
+		dlURL := firstStringField(m, "download_url", "link", "url", "embed_url")
+		return remoteEntry{
+			ID:          id,
+			Name:        name,
+			Size:        size,
+			ModTime:     modTime,
+			DownloadURL: dlURL,
+			IsFolder:    isFld,
+		}
+	}
+
+	if flat, ok := doc["list"].([]any); ok {
+		for _, item := range flat {
+			if m, ok := item.(map[string]any); ok {
+				e := parseMap(m, false, false)
+				if e.ID == "" && e.Name == "" {
+					continue
+				}
+				if e.IsFolder {
+					folders = append(folders, e)
+				} else {
+					files = append(files, e)
+				}
+			}
+		}
+		return folders, files, nextToken
+	}
+
+	container := doc
+	if resMap, ok := doc["result"].(map[string]any); ok {
+		container = resMap
+	}
+	if rawFolders, ok := container["folders"].([]any); ok {
+		for _, item := range rawFolders {
+			if m, ok := item.(map[string]any); ok {
+				e := parseMap(m, true, true)
+				if e.ID != "" || e.Name != "" {
+					folders = append(folders, e)
+				}
+			}
+		}
+	}
+	if rawFiles, ok := container["files"].([]any); ok {
+		for _, item := range rawFiles {
+			if m, ok := item.(map[string]any); ok {
+				e := parseMap(m, false, true)
+				if e.ID != "" || e.Name != "" {
+					files = append(files, e)
+				}
+			}
+		}
+	}
+
+	return folders, files, nextToken
+}
+
+func parseEntryModTime(m map[string]any) time.Time {
+	for _, key := range []string{"modified_time", "modifiedTime", "mod_time", "updated_at", "uploaded", "created_at", "date"} {
+		v, ok := m[key]
+		if !ok || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			s := strings.TrimSpace(tv)
+			if s == "" {
+				continue
+			}
+			for _, layout := range []string{
+				time.RFC3339Nano,
+				time.RFC3339,
+				"2006-01-02 15:04:05",
+				"2006-01-02T15:04:05",
+			} {
+				if parsed, err := time.Parse(layout, s); err == nil {
+					return parsed.UTC()
+				}
+			}
+		case float64:
+			if tv > 1e12 {
+				return time.UnixMilli(int64(tv)).UTC()
+			}
+			if tv > 1e8 {
+				return time.Unix(int64(tv), 0).UTC()
+			}
+		}
+	}
+	return time.Time{}
+}
+
+func firstStringField(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			if s := strings.TrimSpace(tv); s != "" {
+				return s
+			}
+		case float64:
+			if tv != 0 {
+				return strconv.FormatInt(int64(tv), 10)
+			}
+		}
+	}
+	return ""
+}
+
+func firstInt64Field(m map[string]any, keys ...string) int64 {
+	for _, k := range keys {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		switch tv := v.(type) {
+		case float64:
+			if tv > 0 {
+				return int64(tv)
+			}
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(tv), 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func listAllEntriesWith(listFn folderListingFunc, hostname, title, folderID string) ([]remoteEntry, []remoteEntry, error) {
+	var allFolders, allFiles []remoteEntry
+	seenTokens := make(map[string]bool)
+	token := ""
+
+	for page := 0; page < 100; page++ {
+		raw, err := listFn(hostname, title, folderID, token, true)
+		if err != nil {
+			return allFolders, allFiles, err
+		}
+		flds, fls, nextTok := extractListingEntries(raw)
+		allFolders = append(allFolders, flds...)
+		allFiles = append(allFiles, fls...)
+		if nextTok == "" || seenTokens[nextTok] {
+			break
+		}
+		seenTokens[nextTok] = true
+		token = nextTok
+	}
+	return allFolders, allFiles, nil
+}
+
+// existingFileMatches checks skip-if-exists deduplication by case-insensitive filename
+// (and exact size when both sides report non-zero sizes).
+func existingFileMatches(dstFiles []remoteEntry, name string, size int64) bool {
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return false
+	}
+	for _, f := range dstFiles {
+		if strings.ToLower(strings.TrimSpace(f.Name)) == target {
+			if size > 0 && f.Size > 0 {
+				return f.Size == size
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// matchesSyncFilters implements rclone-style --include / --exclude / --min-size / --max-size filtering.
+func matchesSyncFilters(entry remoteEntry, relPath string, req CopyFolderRequest) bool {
+	if req.MinSize > 0 && entry.Size > 0 && entry.Size < req.MinSize {
+		return false
+	}
+	if req.MaxSize > 0 && entry.Size > 0 && entry.Size > req.MaxSize {
+		return false
+	}
+
+	nameLower := strings.ToLower(strings.TrimSpace(entry.Name))
+	relLower := strings.ToLower(strings.TrimSpace(relPath))
+
+	for _, pat := range req.ExcludeGlobs {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		if matchGlob(p, nameLower) || matchGlob(p, relLower) {
+			return false
+		}
+	}
+
+	if len(req.IncludeGlobs) > 0 {
+		matchedAny := false
+		for _, pat := range req.IncludeGlobs {
+			p := strings.ToLower(strings.TrimSpace(pat))
+			if p == "" {
+				continue
+			}
+			if matchGlob(p, nameLower) || matchGlob(p, relLower) {
+				matchedAny = true
+				break
+			}
+		}
+		if !matchedAny {
+			return false
+		}
+	}
+
+	return true
+}
+
+func matchGlob(pattern, candidate string) bool {
+	if ok, err := path.Match(pattern, candidate); err == nil && ok {
+		return true
+	}
+	// Support simple substring/suffix fallback for patterns like "*.mp4" against nested paths
+	if strings.HasPrefix(pattern, "*.") {
+		return strings.HasSuffix(candidate, pattern[1:])
+	}
+	return false
+}
+
+// compareSyncEntries implements rclone's object comparison policy between source and destination.
+// Returns (needsTransfer bool, reason string).
+func compareSyncEntries(src, dst remoteEntry, compareMode string) (bool, string) {
+	switch compareMode {
+	case CompareIgnoreExisting:
+		return false, "exists on destination (ignore-existing)"
+
+	case CompareSizeOnly:
+		if src.Size > 0 && dst.Size > 0 && src.Size != dst.Size {
+			return true, fmt.Sprintf("size differs (src=%d dst=%d)", src.Size, dst.Size)
+		}
+		return false, "matching size"
+
+	case CompareUpdateNewer:
+		if !src.ModTime.IsZero() && !dst.ModTime.IsZero() {
+			if dst.ModTime.After(src.ModTime.Add(2 * time.Second)) {
+				return false, "destination is newer (update)"
+			}
+			if src.ModTime.After(dst.ModTime.Add(2 * time.Second)) {
+				return true, "source is newer"
+			}
+		}
+		if src.Size > 0 && dst.Size > 0 && src.Size != dst.Size {
+			return true, fmt.Sprintf("size differs (src=%d dst=%d)", src.Size, dst.Size)
+		}
+		return false, "up to date"
+
+	default: // CompareSizeMtime (rclone default)
+		if src.Size > 0 && dst.Size > 0 && src.Size != dst.Size {
+			return true, fmt.Sprintf("size differs (src=%d dst=%d)", src.Size, dst.Size)
+		}
+		if !src.ModTime.IsZero() && !dst.ModTime.IsZero() {
+			diff := src.ModTime.Sub(dst.ModTime)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 2*time.Second {
+				return true, "modification time differs"
+			}
+		}
+		return false, "unchanged (size & modtime match)"
+	}
+}
+
+// liveSyncBackend bridges syncBackend onto real registered Uploader Plus cloud drivers.
+type liveSyncBackend struct{}
+
+func (b *liveSyncBackend) List(ctx context.Context, hostname, title, folderID string) ([]remoteEntry, []remoteEntry, error) {
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	return listAllEntriesWith(host_regiester.ListHostFilesPage, hostname, title, folderID)
+}
+
+func (b *liveSyncBackend) CreateFolder(ctx context.Context, hostname, title, parentID, name string) (string, error) {
+	if ctx.Err() != nil {
+		return parentID, ctx.Err()
+	}
+	fid, _, err := ensureRemoteSubfolder(hostname, title, parentID, name)
+	return fid, err
+}
+
+func (b *liveSyncBackend) CopyFile(ctx context.Context, req CopyFileRequest, progressCb host_regiester.HostUploadProgressFunc) (any, error) {
+	return CopyOrMoveFileBetweenHosts(ctx, req, progressCb)
+}
+
+func (b *liveSyncBackend) DeleteFile(ctx context.Context, hostname, title, fileID string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	drv, _, err := host_regiester.ResolveHostDriver(hostname, title)
+	if err != nil {
+		return err
+	}
+	return drv.DeleteFile(fileID)
+}
+
+func (b *liveSyncBackend) DeleteFolder(ctx context.Context, hostname, title, folderID string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	drv, _, err := host_regiester.ResolveHostDriver(hostname, title)
+	if err != nil {
+		return err
+	}
+	return drv.DeleteFolder(folderID)
+}
+
+func (b *liveSyncBackend) InvalidateCache(hostname, title string) {
+	cache.InvalidateHostAccountCache(hostname, title)
+}
+
+func ensureRemoteSubfolder(dstHostname, dstTitle, parentID, folderName string) (string, bool, error) {
+	folderName = strings.TrimSpace(folderName)
+	if folderName == "" {
+		return parentID, false, nil
+	}
+
+	// Check if folder already exists inside parentID
+	existingFolders, _, err := listAllEntriesWith(host_regiester.ListHostFilesPage, dstHostname, dstTitle, parentID)
+	if err == nil {
+		for _, f := range existingFolders {
+			if strings.EqualFold(strings.TrimSpace(f.Name), folderName) && f.ID != "" {
+				return f.ID, false, nil
+			}
+		}
+	}
+
+	// Create folder via destination driver
+	dstDriver, _, err := host_regiester.ResolveHostDriver(dstHostname, dstTitle)
+	if err != nil {
+		return parentID, false, err
+	}
+	if err := dstDriver.CreateFolder(parentID, folderName); err != nil {
+		return parentID, false, fmt.Errorf("failed to create folder %q on %s: %w", folderName, dstHostname, err)
+	}
+	cache.InvalidateHostAccountCache(dstHostname, dstTitle)
+
+	// Re-list parent to locate the newly created folder's ID
+	afterFolders, _, err := listAllEntriesWith(host_regiester.ListHostFilesPage, dstHostname, dstTitle, parentID)
+	if err == nil {
+		for _, f := range afterFolders {
+			if strings.EqualFold(strings.TrimSpace(f.Name), folderName) && f.ID != "" {
+				return f.ID, true, nil
+			}
+		}
+	}
+
+	// Path-based hosts (S3/R2/Storj/Dropbox/FTP/WebDAV) can construct child path directly
+	normDst := strings.ToLower(strings.TrimSpace(dstHostname))
+	switch normDst {
+	case "cloudflare_r2", "s3", "storj", "dropbox", "ftp", "netstorage":
+		cleanParent := strings.TrimSuffix(strings.TrimSpace(parentID), "/")
+		if cleanParent == "" {
+			return folderName, true, nil
+		}
+		return cleanParent + "/" + folderName, true, nil
+	}
+
+	return parentID, true, nil
+}
+
+// --- Lockstep Dual-Tree March & Execution Engine (rclone fs/march + fs/sync pattern) ---
+
+type plannedFolderCreate struct {
+	ParentRelPath string
+	RelPath       string
+	Name          string
+	Depth         int
+}
+
+type plannedTransfer struct {
+	Src           remoteEntry
+	DstExistingID string // non-empty when Action == "update"
+	Action        string // "copy" | "update"
+	FolderRelPath string
+	RelPath       string
+	Reason        string
+}
+
+type plannedDelete struct {
+	Entry    remoteEntry
+	RelPath  string
+	IsFolder bool
+	Depth    int
+}
+
+type marchJob struct {
+	SrcFolderID string
+	DstFolderID string
+	DstExists   bool
+	RelPath     string
+	Depth       int
+}
+
+type syncPlan struct {
+	mu              sync.Mutex
+	RootDstFolderID string
+	RootDstExists   bool
+	DstFolderIDs    map[string]string // relPath -> dstFolderID
+	FoldersToCreate []plannedFolderCreate
+	Transfers       []plannedTransfer
+	DeleteFiles     []plannedDelete
+	DeleteFolders   []plannedDelete
+	CheckedFiles    int
+	SkippedFiles    int
+	TotalBytes      int64
+	ListingErrors   []string
+	Actions         []SyncPlanAction
+}
+
+func (p *syncPlan) addAction(a SyncPlanAction) {
+	if len(p.Actions) < 200 {
+		p.Actions = append(p.Actions, a)
+	}
+}
+
+func isRetryableSyncError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, ErrHostDownloadNotSupported) || errors.Is(err, ErrHTMLOrErrorPayload) {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "403") && strings.Contains(msg, "filenotdownloadable") {
+		return false
+	}
+	return true
+}
+
+func retryWithBackoff(ctx context.Context, maxRetries int, baseDelay time.Duration, fn func() error) error {
+	var lastErr error
+	attempts := maxRetries + 1
+	if attempts < 1 {
+		attempts = 1
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := fn()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !isRetryableSyncError(err) || attempt == attempts-1 {
+			return err
+		}
+		delay := baseDelay * time.Duration(1<<uint(attempt))
+		if delay > 8*time.Second {
+			delay = 8 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	return lastErr
+}
+
+// CopyOrSyncFolderBetweenHosts runs an rclone-style dual-tree folder copy, sync, or move
+// with concurrent checkers/transfers, dry-run planning, filtering, retries, and delete-after safety.
+func CopyOrSyncFolderBetweenHosts(ctx context.Context, req CopyFolderRequest, progressCb FolderSyncProgressFunc) (*FolderSyncSummary, error) {
+	req = NormalizeCopyFolderRequest(req)
+	if req.SrcHostname == "" || req.DstHostname == "" {
+		return nil, fmt.Errorf("src_hostname and dst_hostname are required")
+	}
+	if err := checkSourceDownloadSupported(req.SrcHostname); err != nil {
+		return nil, err
+	}
+	return runFolderSync(ctx, req, &liveSyncBackend{}, 400*time.Millisecond, progressCb)
+}
+
+func runFolderSync(
+	ctx context.Context,
+	req CopyFolderRequest,
+	backend syncBackend,
+	retryBaseDelay time.Duration,
+	progressCb FolderSyncProgressFunc,
+) (*FolderSyncSummary, error) {
+	req = NormalizeCopyFolderRequest(req)
+	startedAt := time.Now()
+
+	summary := &FolderSyncSummary{
+		Mode:        req.Mode,
+		CompareMode: req.CompareMode,
+		DeleteMode:  req.DeleteMode,
+		DryRun:      req.DryRun,
+	}
+
+	plan := &syncPlan{
+		DstFolderIDs: make(map[string]string),
+	}
+
+	var progMu sync.Mutex
+	activeSet := make(map[string]bool)
+	inFlightBytes := make(map[string]int64)
+	inFlightSpeed := make(map[string]float64)
+	emitProgress := func(phase, curFolder, curFile string) {
+		if progressCb == nil {
+			return
+		}
+		progMu.Lock()
+		activeList := make([]string, 0, len(activeSet))
+		for k := range activeSet {
+			activeList = append(activeList, k)
+		}
+		sort.Strings(activeList)
+
+		var extraBytes int64
+		var liveSpeed float64
+		for _, v := range inFlightBytes {
+			extraBytes += v
+		}
+		for _, v := range inFlightSpeed {
+			liveSpeed += v
+		}
+		transferredBytes := summary.BytesTransferred + extraBytes
+		if summary.TotalBytes > 0 && transferredBytes > summary.TotalBytes {
+			transferredBytes = summary.TotalBytes
+		}
+
+		processed := summary.CompletedFiles + summary.UpdatedFiles + summary.SkippedFiles + summary.FailedFiles
+		pct := 0.0
+		if phase == "completed" {
+			pct = 100.0
+		} else if summary.TotalBytes > 0 && transferredBytes > 0 {
+			pct = (float64(transferredBytes) / float64(summary.TotalBytes)) * 100.0
+			if pct > 99.9 {
+				pct = 99.9
+			}
+		} else if summary.TotalFiles > 0 {
+			pct = (float64(processed) / float64(summary.TotalFiles)) * 100.0
+			if pct > 99.9 {
+				pct = 99.9
+			}
+		}
+		speed := liveSpeed
+		if speed <= 0 {
+			elapsed := time.Since(startedAt).Seconds()
+			if elapsed > 0.1 && transferredBytes > 0 {
+				speed = float64(transferredBytes) / elapsed
+			}
+		}
+		p := FolderSyncProgress{
+			Phase:            phase,
+			CurrentFolder:    curFolder,
+			CurrentFile:      curFile,
+			ActiveTransfers:  activeList,
+			CheckedFiles:     summary.CheckedFiles,
+			TotalFiles:       summary.TotalFiles,
+			CompletedFiles:   summary.CompletedFiles,
+			UpdatedFiles:     summary.UpdatedFiles,
+			SkippedFiles:     summary.SkippedFiles,
+			DeletedFiles:     summary.DeletedFiles,
+			FailedFiles:      summary.FailedFiles,
+			BytesTransferred: transferredBytes,
+			TotalBytes:       summary.TotalBytes,
+			SpeedBps:         speed,
+			Percent:          pct,
+		}
+		progMu.Unlock()
+		progressCb(p)
+	}
+
+	emitProgress("scanning", req.SrcFolderName, "Scanning source & destination trees...")
+
+	// Step 1: Resolve root destination folder (check if DstFolderID/<SrcFolderName> already exists)
+	rootName := strings.TrimSpace(req.SrcFolderName)
+	rootDstID := req.DstFolderID
+	rootDstExists := true
+	if rootName != "" {
+		existingRootFolders, _, err := backend.List(ctx, req.DstHostname, req.DstTitle, req.DstFolderID)
+		foundID := ""
+		if err == nil {
+			for _, f := range existingRootFolders {
+				if strings.EqualFold(strings.TrimSpace(f.Name), rootName) && f.ID != "" {
+					foundID = f.ID
+					break
+				}
+			}
+		}
+		if foundID != "" {
+			rootDstID = foundID
+			rootDstExists = true
+		} else {
+			rootDstID = ""
+			rootDstExists = false
+			plan.FoldersToCreate = append(plan.FoldersToCreate, plannedFolderCreate{
+				ParentRelPath: "__parent__",
+				RelPath:       "",
+				Name:          rootName,
+				Depth:         0,
+			})
+			plan.addAction(SyncPlanAction{Action: "mkdir", RelPath: rootName, Reason: "root target folder"})
+		}
+	}
+	plan.RootDstFolderID = rootDstID
+	plan.RootDstExists = rootDstExists
+	plan.DstFolderIDs["__parent__"] = req.DstFolderID
+	if rootDstExists {
+		plan.DstFolderIDs[""] = rootDstID
+	}
+
+	// Step 2: Parallel Lockstep Dual-Tree March (rclone fs/march pattern with Checkers workers)
+	var marchWG sync.WaitGroup
+	jobCh := make(chan marchJob, 256)
+	var queueMu sync.Mutex
+	pendingJobs := make([]marchJob, 0, 32)
+
+	enqueueMarch := func(j marchJob) {
+		marchWG.Add(1)
+		select {
+		case jobCh <- j:
+		default:
+			queueMu.Lock()
+			pendingJobs = append(pendingJobs, j)
+			queueMu.Unlock()
+		}
+	}
+
+	// Pump overflow queue without deadlocking fixed-size channel
+	stopPump := make(chan struct{})
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopPump:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				queueMu.Lock()
+				for len(pendingJobs) > 0 {
+					select {
+					case jobCh <- pendingJobs[0]:
+						pendingJobs = pendingJobs[1:]
+					default:
+						goto nextTick
+					}
+				}
+			nextTick:
+				queueMu.Unlock()
+			}
+		}
+	}()
+
+	marchWorker := func() {
+		for job := range jobCh {
+			func(j marchJob) {
+				defer marchWG.Done()
+				if ctx.Err() != nil || j.Depth > 16 {
+					return
+				}
+
+				// List source and destination concurrently (like rclone march)
+				var srcFolders, srcFiles []remoteEntry
+				var dstFolders, dstFiles []remoteEntry
+				var srcErr, dstErr error
+
+				var listWG sync.WaitGroup
+				listWG.Add(1)
+				go func() {
+					defer listWG.Done()
+					srcErr = retryWithBackoff(ctx, req.MaxRetries, retryBaseDelay, func() error {
+						var e error
+						srcFolders, srcFiles, e = backend.List(ctx, req.SrcHostname, req.SrcTitle, j.SrcFolderID)
+						return e
+					})
+				}()
+
+				if j.DstExists {
+					listWG.Add(1)
+					go func() {
+						defer listWG.Done()
+						dstErr = retryWithBackoff(ctx, req.MaxRetries, retryBaseDelay, func() error {
+							var e error
+							dstFolders, dstFiles, e = backend.List(ctx, req.DstHostname, req.DstTitle, j.DstFolderID)
+							return e
+						})
+					}()
+				}
+				listWG.Wait()
+
+				if srcErr != nil {
+					plan.mu.Lock()
+					plan.ListingErrors = append(plan.ListingErrors, fmt.Sprintf("list source %q: %v", j.RelPath, srcErr))
+					plan.mu.Unlock()
+					return
+				}
+				if dstErr != nil {
+					plan.mu.Lock()
+					plan.ListingErrors = append(plan.ListingErrors, fmt.Sprintf("list destination %q: %v", j.RelPath, dstErr))
+					plan.mu.Unlock()
+					return
+				}
+
+				dstFileByName := make(map[string]remoteEntry, len(dstFiles))
+				for _, df := range dstFiles {
+					dstFileByName[strings.ToLower(strings.TrimSpace(df.Name))] = df
+				}
+				dstFolderByName := make(map[string]remoteEntry, len(dstFolders))
+				for _, dd := range dstFolders {
+					dstFolderByName[strings.ToLower(strings.TrimSpace(dd.Name))] = dd
+				}
+
+				seenSrcFiles := make(map[string]bool, len(srcFiles))
+				seenSrcFolders := make(map[string]bool, len(srcFolders))
+
+				// Diff files
+				for _, sf := range srcFiles {
+					key := strings.ToLower(strings.TrimSpace(sf.Name))
+					relFile := sf.Name
+					if j.RelPath != "" {
+						relFile = j.RelPath + "/" + sf.Name
+					}
+					if !matchesSyncFilters(sf, relFile, req) {
+						continue
+					}
+					seenSrcFiles[key] = true
+
+					plan.mu.Lock()
+					plan.CheckedFiles++
+					summary.CheckedFiles++
+					if df, exists := dstFileByName[key]; exists {
+						needsTransfer, reason := compareSyncEntries(sf, df, req.CompareMode)
+						if !needsTransfer {
+							plan.SkippedFiles++
+							summary.SkippedFiles++
+							plan.addAction(SyncPlanAction{Action: "skip", RelPath: relFile, Size: sf.Size, Reason: reason})
+						} else {
+							plan.Transfers = append(plan.Transfers, plannedTransfer{
+								Src:           sf,
+								DstExistingID: df.ID,
+								Action:        "update",
+								FolderRelPath: j.RelPath,
+								RelPath:       relFile,
+								Reason:        reason,
+							})
+							plan.TotalBytes += sf.Size
+							plan.addAction(SyncPlanAction{Action: "update", RelPath: relFile, Size: sf.Size, Reason: reason})
+						}
+					} else {
+						plan.Transfers = append(plan.Transfers, plannedTransfer{
+							Src:           sf,
+							Action:        "copy",
+							FolderRelPath: j.RelPath,
+							RelPath:       relFile,
+							Reason:        "new file",
+						})
+						plan.TotalBytes += sf.Size
+						plan.addAction(SyncPlanAction{Action: "copy", RelPath: relFile, Size: sf.Size, Reason: "new file"})
+					}
+					plan.mu.Unlock()
+				}
+
+				// Identify extra destination files (dst-only) when DeleteMode != never
+				if req.DeleteMode != DeleteModeNever && j.DstExists {
+					for key, df := range dstFileByName {
+						if seenSrcFiles[key] {
+							continue
+						}
+						relFile := df.Name
+						if j.RelPath != "" {
+							relFile = j.RelPath + "/" + df.Name
+						}
+						if !matchesSyncFilters(df, relFile, req) {
+							continue
+						}
+						plan.mu.Lock()
+						plan.DeleteFiles = append(plan.DeleteFiles, plannedDelete{
+							Entry:    df,
+							RelPath:  relFile,
+							IsFolder: false,
+							Depth:    j.Depth,
+						})
+						plan.addAction(SyncPlanAction{Action: "delete", RelPath: relFile, Size: df.Size, Reason: "not in source"})
+						plan.mu.Unlock()
+					}
+				}
+
+				// Diff subfolders and enqueue children
+				for _, sd := range srcFolders {
+					key := strings.ToLower(strings.TrimSpace(sd.Name))
+					seenSrcFolders[key] = true
+					subRel := sd.Name
+					if j.RelPath != "" {
+						subRel = j.RelPath + "/" + sd.Name
+					}
+					if dd, exists := dstFolderByName[key]; exists && dd.ID != "" {
+						plan.mu.Lock()
+						plan.DstFolderIDs[subRel] = dd.ID
+						plan.mu.Unlock()
+						enqueueMarch(marchJob{
+							SrcFolderID: sd.ID,
+							DstFolderID: dd.ID,
+							DstExists:   true,
+							RelPath:     subRel,
+							Depth:       j.Depth + 1,
+						})
+					} else {
+						plan.mu.Lock()
+						plan.FoldersToCreate = append(plan.FoldersToCreate, plannedFolderCreate{
+							ParentRelPath: j.RelPath,
+							RelPath:       subRel,
+							Name:          sd.Name,
+							Depth:         j.Depth + 1,
+						})
+						plan.addAction(SyncPlanAction{Action: "mkdir", RelPath: subRel, Reason: "new subfolder"})
+						plan.mu.Unlock()
+						enqueueMarch(marchJob{
+							SrcFolderID: sd.ID,
+							DstFolderID: "",
+							DstExists:   false,
+							RelPath:     subRel,
+							Depth:       j.Depth + 1,
+						})
+					}
+				}
+
+				// Identify extra destination subfolders (dst-only) when DeleteMode != never
+				if req.DeleteMode != DeleteModeNever && j.DstExists {
+					for key, dd := range dstFolderByName {
+						if seenSrcFolders[key] {
+							continue
+						}
+						subRel := dd.Name
+						if j.RelPath != "" {
+							subRel = j.RelPath + "/" + dd.Name
+						}
+						plan.mu.Lock()
+						plan.DeleteFolders = append(plan.DeleteFolders, plannedDelete{
+							Entry:    dd,
+							RelPath:  subRel,
+							IsFolder: true,
+							Depth:    j.Depth + 1,
+						})
+						plan.addAction(SyncPlanAction{Action: "rmdir", RelPath: subRel, Reason: "folder removed from source"})
+						plan.mu.Unlock()
+					}
+				}
+
+				emitProgress("scanning", j.RelPath, fmt.Sprintf("Checked %d file(s)", summary.CheckedFiles))
+			}(job)
+		}
+	}
+
+	var workersWG sync.WaitGroup
+	for i := 0; i < req.Checkers; i++ {
+		workersWG.Add(1)
+		go func() {
+			defer workersWG.Done()
+			marchWorker()
+		}()
+	}
+
+	enqueueMarch(marchJob{
+		SrcFolderID: req.SrcFolderID,
+		DstFolderID: rootDstID,
+		DstExists:   rootDstExists,
+		RelPath:     "",
+		Depth:       0,
+	})
+
+	marchWG.Wait()
+	close(stopPump)
+	<-pumpDone
+	close(jobCh)
+	workersWG.Wait()
+
+	// Finalize plan statistics
+	summary.CheckedFiles = plan.CheckedFiles
+	summary.SkippedFiles = plan.SkippedFiles
+	summary.TotalBytes = plan.TotalBytes
+	summary.ToDeleteCount = len(plan.DeleteFiles) + len(plan.DeleteFolders)
+	for _, tr := range plan.Transfers {
+		if tr.Action == "update" {
+			summary.ToUpdateCount++
+		} else {
+			summary.ToCopyCount++
+		}
+	}
+	summary.TotalFiles = len(plan.Transfers) + plan.SkippedFiles
+	summary.PlannedActions = plan.Actions
+	if len(plan.ListingErrors) > 0 {
+		summary.Errors = append(summary.Errors, plan.ListingErrors...)
+	}
+
+	// Step 3: Dry-Run short-circuit (returns full plan without modifying destination)
+	if req.DryRun {
+		summary.DurationMs = time.Since(startedAt).Milliseconds()
+		emitProgress("completed", rootName, "Dry-run plan ready")
+		return summary, nil
+	}
+
+	// Helper to run destination deletions safely (enforcing rclone MaxDelete + IOError guards)
+	executeDeletes := func(enforceNoIOErrors bool) {
+		totalPlannedDeletes := len(plan.DeleteFiles) + len(plan.DeleteFolders)
+		if totalPlannedDeletes == 0 {
+			return
+		}
+		if enforceNoIOErrors && (summary.FailedFiles > 0 || len(plan.ListingErrors) > 0) {
+			summary.DeleteSkippedReason = "skipped destination deletions because transfer/listing errors occurred (rclone safety guard)"
+			logger.Warnf("[FolderSync] %s", summary.DeleteSkippedReason)
+			return
+		}
+		if req.MaxDelete > 0 && totalPlannedDeletes > req.MaxDelete {
+			summary.DeleteSkippedReason = fmt.Sprintf("skipped destination deletions: %d extra items exceeds max_delete=%d", totalPlannedDeletes, req.MaxDelete)
+			logger.Warnf("[FolderSync] %s", summary.DeleteSkippedReason)
+			return
+		}
+
+		emitProgress("deleting", rootName, fmt.Sprintf("Removing %d extra destination item(s)...", totalPlannedDeletes))
+
+		// Delete extra files first
+		for _, df := range plan.DeleteFiles {
+			if ctx.Err() != nil {
+				return
+			}
+			delErr := retryWithBackoff(ctx, req.MaxRetries, retryBaseDelay, func() error {
+				return backend.DeleteFile(ctx, req.DstHostname, req.DstTitle, df.Entry.ID)
+			})
+			if delErr != nil {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("delete file %s: %v", df.RelPath, delErr))
+			} else {
+				summary.DeletedFiles++
+			}
+		}
+
+		// Delete extra folders deepest-first
+		sort.Slice(plan.DeleteFolders, func(i, j int) bool {
+			return plan.DeleteFolders[i].Depth > plan.DeleteFolders[j].Depth
+		})
+		for _, dd := range plan.DeleteFolders {
+			if ctx.Err() != nil {
+				return
+			}
+			delErr := retryWithBackoff(ctx, req.MaxRetries, retryBaseDelay, func() error {
+				return backend.DeleteFolder(ctx, req.DstHostname, req.DstTitle, dd.Entry.ID)
+			})
+			if delErr != nil {
+				summary.Errors = append(summary.Errors, fmt.Sprintf("delete folder %s: %v", dd.RelPath, delErr))
+			} else {
+				summary.DeletedFolders++
+			}
+		}
+	}
+
+	// Step 4: delete-before (free space before uploading)
+	if req.DeleteMode == DeleteModeBefore {
+		executeDeletes(true)
+	}
+
+	// Step 5: Create missing destination folders top-down (sorted by Depth ascending)
+	sort.Slice(plan.FoldersToCreate, func(i, j int) bool {
+		if plan.FoldersToCreate[i].Depth != plan.FoldersToCreate[j].Depth {
+			return plan.FoldersToCreate[i].Depth < plan.FoldersToCreate[j].Depth
+		}
+		return plan.FoldersToCreate[i].RelPath < plan.FoldersToCreate[j].RelPath
+	})
+
+	// Only create directories that either hold transfers or when CreateEmpty is true (root always created if transfers > 0)
+	neededDirs := make(map[string]bool)
+	for _, tr := range plan.Transfers {
+		cur := tr.FolderRelPath
+		neededDirs[""] = true
+		for cur != "" {
+			neededDirs[cur] = true
+			idx := strings.LastIndex(cur, "/")
+			if idx < 0 {
+				break
+			}
+			cur = cur[:idx]
+		}
+	}
+
+	for _, fc := range plan.FoldersToCreate {
+		if ctx.Err() != nil {
+			break
+		}
+		if !req.CreateEmpty && len(plan.Transfers) > 0 && !neededDirs[fc.RelPath] {
+			continue
+		}
+		parentID, ok := plan.DstFolderIDs[fc.ParentRelPath]
+		if !ok {
+			parentID = req.DstFolderID
+		}
+		var newID string
+		mkdirErr := retryWithBackoff(ctx, req.MaxRetries, retryBaseDelay, func() error {
+			var e error
+			newID, e = backend.CreateFolder(ctx, req.DstHostname, req.DstTitle, parentID, fc.Name)
+			return e
+		})
+		if mkdirErr != nil {
+			summary.Errors = append(summary.Errors, fmt.Sprintf("mkdir %s: %v", fc.RelPath, mkdirErr))
+			plan.DstFolderIDs[fc.RelPath] = parentID
+		} else {
+			plan.DstFolderIDs[fc.RelPath] = newID
+			summary.FoldersCreated++
+		}
+	}
+
+	// Step 6: Concurrent Transfer Pipeline (rclone --transfers worker pool + exponential backoff)
+	if len(plan.Transfers) > 0 && ctx.Err() == nil {
+		trCh := make(chan plannedTransfer, len(plan.Transfers))
+		for _, tr := range plan.Transfers {
+			trCh <- tr
+		}
+		close(trCh)
+
+		var trWG sync.WaitGroup
+		workerCount := req.Transfers
+		if workerCount > len(plan.Transfers) {
+			workerCount = len(plan.Transfers)
+		}
+
+		for i := 0; i < workerCount; i++ {
+			trWG.Add(1)
+			go func() {
+				defer trWG.Done()
+				for tr := range trCh {
+					if ctx.Err() != nil {
+						return
+					}
+
+					progMu.Lock()
+					activeSet[tr.RelPath] = true
+					progMu.Unlock()
+					emitProgress("transferring", tr.FolderRelPath, tr.Src.Name)
+
+					dstFolderID := plan.DstFolderIDs[tr.FolderRelPath]
+					fileReq := CopyFileRequest{
+						Mode:        "copy",
+						SrcHostname: req.SrcHostname,
+						SrcTitle:    req.SrcTitle,
+						FileID:      tr.Src.ID,
+						FileName:    tr.Src.Name,
+						DownloadURL: tr.Src.DownloadURL,
+						DstHostname: req.DstHostname,
+						DstTitle:    req.DstTitle,
+						DstFolderID: dstFolderID,
+					}
+
+					fileProgressCb := func(transferred, total int64, speedBps, pct float64) {
+						progMu.Lock()
+						if transferred >= 0 {
+							if tr.Src.Size > 0 && transferred > tr.Src.Size {
+								inFlightBytes[tr.RelPath] = tr.Src.Size
+							} else {
+								inFlightBytes[tr.RelPath] = transferred
+							}
+						}
+						if speedBps >= 0 {
+							inFlightSpeed[tr.RelPath] = speedBps
+						}
+						progMu.Unlock()
+						emitProgress("transferring", tr.FolderRelPath, tr.Src.Name)
+					}
+
+					copyErr := retryWithBackoff(ctx, req.MaxRetries, retryBaseDelay, func() error {
+						_, e := backend.CopyFile(ctx, fileReq, fileProgressCb)
+						return e
+					})
+
+					// For updates on ID-based clouds (e.g. Google Drive) where uploading creates a new sibling file ID,
+					// remove the stale destination file ONLY AFTER the replacement upload succeeds (atomic safety!).
+					if copyErr == nil && tr.Action == "update" && tr.DstExistingID != "" && isDuplicateNameCloud(req.DstHostname) {
+						_ = backend.DeleteFile(ctx, req.DstHostname, req.DstTitle, tr.DstExistingID)
+					}
+
+					// In move mode, delete source file only after confirmed successful transfer
+					if copyErr == nil && req.Mode == SyncModeMove {
+						if delSrcErr := backend.DeleteFile(ctx, req.SrcHostname, req.SrcTitle, tr.Src.ID); delSrcErr != nil {
+							progMu.Lock()
+							summary.Errors = append(summary.Errors, fmt.Sprintf("delete source %s: %v", tr.RelPath, delSrcErr))
+							progMu.Unlock()
+						}
+					}
+
+					progMu.Lock()
+					delete(activeSet, tr.RelPath)
+					delete(inFlightBytes, tr.RelPath)
+					delete(inFlightSpeed, tr.RelPath)
+					if copyErr != nil {
+						summary.FailedFiles++
+						summary.Errors = append(summary.Errors, fmt.Sprintf("%s: %v", tr.RelPath, copyErr))
+						logger.Errorf("[FolderSync] Failed transferring %q: %v", tr.RelPath, copyErr)
+					} else {
+						if tr.Action == "update" {
+							summary.UpdatedFiles++
+						} else {
+							summary.CompletedFiles++
+						}
+						summary.BytesTransferred += tr.Src.Size
+					}
+					progMu.Unlock()
+					emitProgress("transferring", tr.FolderRelPath, tr.Src.Name)
+				}
+			}()
+		}
+		trWG.Wait()
+	}
+
+	// Step 7: Safe destination deletion (delete-after / delete-during)
+	if ctx.Err() == nil && (req.DeleteMode == DeleteModeAfter || req.DeleteMode == DeleteModeDuring) {
+		executeDeletes(true)
+	}
+
+	backend.InvalidateCache(req.DstHostname, req.DstTitle)
+	if req.Mode == SyncModeMove {
+		backend.InvalidateCache(req.SrcHostname, req.SrcTitle)
+	}
+
+	summary.DurationMs = time.Since(startedAt).Milliseconds()
+	if ctx.Err() != nil {
+		emitProgress("canceled", rootName, "Sync canceled")
+		return summary, ctx.Err()
+	}
+	if summary.FailedFiles > 0 && summary.CompletedFiles == 0 && summary.UpdatedFiles == 0 && summary.SkippedFiles == 0 {
+		emitProgress("failed", rootName, "Sync failed")
+		return summary, fmt.Errorf("folder sync failed (%d error(s)): %s", summary.FailedFiles, strings.Join(summary.Errors, "; "))
+	}
+
+	emitProgress("completed", rootName, "Done")
+	return summary, nil
+}
+
+// isDuplicateNameCloud reports providers where uploading a file with an existing filename
+// creates a second file with a distinct ID instead of overwriting in place.
+func isDuplicateNameCloud(hostname string) bool {
+	switch strings.ToLower(strings.TrimSpace(hostname)) {
+	case "google_drive", "pikpak", "doodstream", "streamtape", "voe", "lulustream", "mixdrop":
+		return true
+	default:
+		return false
+	}
+}

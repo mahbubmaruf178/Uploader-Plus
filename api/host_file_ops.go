@@ -1,0 +1,497 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"uploaderplus/internal/cache"
+	"uploaderplus/internal/config"
+	copy2 "uploaderplus/internal/copy"
+	"uploaderplus/internal/host_regiester"
+	"uploaderplus/pkg/logger"
+	sockr "uploaderplus/pkg/sockr"
+)
+
+func resolveHostFileManager(hostname, title string) (host_regiester.HostFileManager, error) {
+	driver, _, err := host_regiester.ResolveHostDriver(hostname, title)
+	return driver, err
+}
+
+func resolveFolderParam(c *sockr.Ctx) string {
+	if c == nil || c.Payload == nil {
+		return ""
+	}
+	fld := sockr.PayloadString(c.Payload, "folder_id")
+	if fld == "" {
+		fld = sockr.PayloadString(c.Payload, "fld_id")
+	}
+	return fld
+}
+
+func handleListProviders(c *sockr.Ctx) {
+	c.Write(sockr.Msg{
+		"status":    "ok",
+		"providers": host_regiester.ListDrivers(),
+	})
+}
+
+func resolvePageTokenParam(c *sockr.Ctx) string {
+	if c == nil || c.Payload == nil {
+		return ""
+	}
+	for _, key := range []string{"page_token", "next_token", "cursor"} {
+		if tok := strings.TrimSpace(sockr.PayloadString(c.Payload, key)); tok != "" {
+			return tok
+		}
+	}
+	return ""
+}
+
+// normalizeHostListResponse converts any driver's listing payload into the unified
+// `{ pagination: { next_token, has_more, total }, list: [...] }` contract.
+func normalizeHostListResponse(raw any) (config.PaginationMeta, []map[string]any) {
+	list := make([]map[string]any, 0)
+	meta := config.PaginationMeta{}
+	if raw == nil {
+		return meta, list
+	}
+
+	rawBytes, err := json.Marshal(raw)
+	if err != nil {
+		return meta, list
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rawBytes, &doc); err != nil {
+		return meta, list
+	}
+
+	// Extract pagination metadata if provided by the driver.
+	if pgMap, ok := doc["pagination"].(map[string]any); ok {
+		if tok, ok := pgMap["next_token"].(string); ok {
+			meta.NextToken = strings.TrimSpace(tok)
+		}
+		if hm, ok := pgMap["has_more"].(bool); ok {
+			meta.HasMore = hm
+		}
+		if tot, ok := pgMap["total"].(float64); ok {
+			meta.Total = int(tot)
+		}
+	}
+
+	// If the driver already returned a flat `list`, use it directly.
+	if flat, ok := doc["list"].([]any); ok {
+		for _, entry := range flat {
+			if m, ok := entry.(map[string]any); ok {
+				list = append(list, m)
+			}
+		}
+	} else {
+		// Extract folders + files from `result.{folders, files}` or top-level `{folders, files}`.
+		container := doc
+		if resMap, ok := doc["result"].(map[string]any); ok {
+			container = resMap
+		}
+		if rawFolders, ok := container["folders"].([]any); ok {
+			for _, f := range rawFolders {
+				if m, ok := f.(map[string]any); ok {
+					m["type"] = "folder"
+					list = append(list, m)
+				}
+			}
+		}
+		if rawFiles, ok := container["files"].([]any); ok {
+			for _, f := range rawFiles {
+				if m, ok := f.(map[string]any); ok {
+					m["type"] = "file"
+					list = append(list, m)
+				}
+			}
+		}
+	}
+
+	if meta.NextToken != "" {
+		meta.HasMore = true
+	}
+	if meta.Total == 0 {
+		meta.Total = len(list)
+	}
+	return meta, list
+}
+
+func execListFiles(c *sockr.Ctx, hostname string) {
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	noCache := sockr.PayloadAs[bool](c.Payload, "no_cache")
+	folderID := resolveFolderParam(c)
+	pageToken := resolvePageTokenParam(c)
+
+	files, err := host_regiester.ListHostFilesPage(hostname, title, folderID, pageToken, noCache)
+	if err != nil {
+		logger.Errorf("[Host] execListFiles(%s): %v", hostname, err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	pagination, list := normalizeHostListResponse(files)
+	c.Write(sockr.Msg{
+		"status":     "ok",
+		"pagination": pagination,
+		"list":       list,
+		"data":       files,
+	})
+}
+
+func execCreateFolder(c *sockr.Ctx, hostname string) {
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	parentID := sockr.PayloadAs[string](c.Payload, "parent_id")
+	name := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "name"))
+	if name == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "folder name is required"})
+		return
+	}
+	mgr, err := resolveHostFileManager(hostname, title)
+	if err != nil {
+		logger.Errorf("[Host] execCreateFolder: resolveHostFileManager failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	if err := mgr.CreateFolder(parentID, name); err != nil {
+		logger.Errorf("[Host] execCreateFolder: mgr.CreateFolder failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	cache.InvalidateHostAccountCache(hostname, title)
+	c.Write(sockr.Msg{"status": "ok", "message": "Folder created successfully"})
+}
+
+func execDeleteFile(c *sockr.Ctx, hostname string) {
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	fileID := sockr.PayloadAs[string](c.Payload, "file_id")
+	if fileID == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "file_id is required"})
+		return
+	}
+	mgr, err := resolveHostFileManager(hostname, title)
+	if err != nil {
+		logger.Errorf("[Host] execDeleteFile: resolveHostFileManager failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	if err := mgr.DeleteFile(fileID); err != nil {
+		logger.Errorf("[Host] execDeleteFile: mgr.DeleteFile failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	cache.InvalidateHostAccountCache(hostname, title)
+	c.Write(sockr.Msg{"status": "ok", "message": "File deleted successfully"})
+}
+
+func execDeleteFolder(c *sockr.Ctx, hostname string) {
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	folderID := resolveFolderParam(c)
+	if folderID == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "folder_id is required"})
+		return
+	}
+	mgr, err := resolveHostFileManager(hostname, title)
+	if err != nil {
+		logger.Errorf("[Host] execDeleteFolder: resolveHostFileManager failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	if err := mgr.DeleteFolder(folderID); err != nil {
+		logger.Errorf("[Host] execDeleteFolder: mgr.DeleteFolder failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	cache.InvalidateHostAccountCache(hostname, title)
+	c.Write(sockr.Msg{"status": "ok", "message": "Folder deleted successfully"})
+}
+
+func handleHostCreateFolder(c *sockr.Ctx) {
+	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
+	execCreateFolder(c, hostname)
+}
+
+func handleHostDeleteFile(c *sockr.Ctx) {
+	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
+	execDeleteFile(c, hostname)
+}
+
+func handleHostDeleteFolder(c *sockr.Ctx) {
+	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
+	execDeleteFolder(c, hostname)
+}
+
+func handleHostRenameFile(c *sockr.Ctx) {
+	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	fileID := sockr.PayloadAs[string](c.Payload, "file_id")
+	newName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "name"))
+	if fileID == "" || newName == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "file_id and new name are required"})
+		return
+	}
+	mgr, err := resolveHostFileManager(hostname, title)
+	if err != nil {
+		logger.Errorf("[Host] handleHostRenameFile: resolveHostFileManager failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	if err := mgr.RenameFile(fileID, newName); err != nil {
+		logger.Errorf("[Host] handleHostRenameFile: mgr.RenameFile failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	cache.InvalidateHostAccountCache(hostname, title)
+	c.Write(sockr.Msg{"status": "ok", "hostname": hostname, "message": "File renamed successfully"})
+}
+
+func handleHostRenameFolder(c *sockr.Ctx) {
+	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	folderID := resolveFolderParam(c)
+	newName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "name"))
+	if folderID == "" || newName == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "folder_id and new name are required"})
+		return
+	}
+	mgr, err := resolveHostFileManager(hostname, title)
+	if err != nil {
+		logger.Errorf("[Host] handleHostRenameFolder: resolveHostFileManager failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	if err := mgr.RenameFolder(folderID, newName); err != nil {
+		logger.Errorf("[Host] handleHostRenameFolder: mgr.RenameFolder failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	cache.InvalidateHostAccountCache(hostname, title)
+	c.Write(sockr.Msg{"status": "ok", "hostname": hostname, "message": "Folder renamed successfully"})
+}
+
+func handleHostCopyFile(c *sockr.Ctx) {
+	mode := sockr.PayloadAs[string](c.Payload, "mode")
+	srcHostname := sockr.PayloadAs[string](c.Payload, "src_hostname")
+	srcTitle := sockr.PayloadAs[string](c.Payload, "src_title")
+	fileID := sockr.PayloadAs[string](c.Payload, "file_id")
+	fileName := sockr.PayloadAs[string](c.Payload, "file_name")
+	downloadURL := sockr.PayloadAs[string](c.Payload, "download_url")
+	dstHostname := sockr.PayloadAs[string](c.Payload, "dst_hostname")
+	dstTitle := sockr.PayloadAs[string](c.Payload, "dst_title")
+	dstFolderID := sockr.PayloadAs[string](c.Payload, "dst_folder_id")
+
+	if srcHostname == "" {
+		srcHostname = sockr.PayloadAs[string](c.Payload, "hostname")
+	}
+	if srcTitle == "" {
+		srcTitle = sockr.PayloadAs[string](c.Payload, "title")
+	}
+	if dstHostname == "" {
+		dstHostname = srcHostname
+	}
+	if dstTitle == "" && dstHostname == srcHostname {
+		dstTitle = srcTitle
+	}
+	if dstFolderID == "" {
+		dstFolderID = resolveFolderParam(c)
+	}
+	if fileName == "" && fileID != "" {
+		fileName = filepath.Base(fileID)
+	}
+
+	req := copy2.CopyFileRequest{
+		Mode:        mode,
+		SrcHostname: srcHostname,
+		SrcTitle:    srcTitle,
+		FileID:      fileID,
+		FileName:    fileName,
+		DownloadURL: downloadURL,
+		DstHostname: dstHostname,
+		DstTitle:    dstTitle,
+		DstFolderID: dstFolderID,
+	}
+
+	taskID := fmt.Sprintf("up_copy_%d_%s", time.Now().UnixNano(), filepath.Base(fileName))
+	if taskID == "" || strings.HasSuffix(taskID, "_") || strings.HasSuffix(taskID, "_.") {
+		taskID = fmt.Sprintf("up_copy_%d_file.mp4", time.Now().UnixNano())
+	}
+
+	actionWord := "Copy"
+	if strings.EqualFold(req.Mode, "cut") || strings.EqualFold(req.Mode, "move") {
+		actionWord = "Move"
+	}
+
+	srcLabel := req.SrcHostname
+	if strings.EqualFold(req.SrcHostname, "local") {
+		srcLabel = "Local File"
+	} else if req.SrcTitle != "" && !strings.EqualFold(req.SrcTitle, req.SrcHostname) {
+		srcLabel = fmt.Sprintf("%s (%s)", req.SrcHostname, req.SrcTitle)
+	}
+	dstLabel := req.DstHostname
+	if req.DstTitle != "" && !strings.EqualFold(req.DstTitle, req.DstHostname) {
+		dstLabel = fmt.Sprintf("%s (%s)", req.DstHostname, req.DstTitle)
+	}
+	virtualPath := fmt.Sprintf("[%s] %s ➔ %s", actionWord, srcLabel, dstLabel)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
+
+	var initialTotal int64
+	if strings.EqualFold(req.SrcHostname, "local") {
+		if st, err := os.Stat(req.FileID); err == nil {
+			initialTotal = st.Size()
+		}
+	}
+
+	copyTask := &HostUploadTask{
+		ID:           taskID,
+		Hostname:     req.DstHostname,
+		AccountTitle: req.DstTitle,
+		Name:         req.FileName,
+		FilePath:     virtualPath,
+		FolderID:     req.DstFolderID,
+		Status:       "UPLOADING",
+		Uploaded:     0,
+		Total:        initialTotal,
+		Speed:        0,
+		Percent:      0,
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
+		Cancel:       cancel,
+	}
+	activeUploads.Store(taskID, copyTask)
+	saveHostUploadTask(copyTask)
+
+	// Broadcast initial upload task so Upload Manager displays it right away
+	c.BroadcastEvent("host/upload-progress", sockr.Msg{
+		"event":         "host/upload-progress",
+		"upload_id":     taskID,
+		"hostname":      req.DstHostname,
+		"account_title": req.DstTitle,
+		"filePath":      virtualPath,
+		"file_name":     req.FileName,
+		"uploaded":      int64(0),
+		"total":         int64(0),
+		"speed":         float64(0),
+		"percent":       float64(0),
+		"status":        "UPLOADING",
+		"createdAt":     copyTask.CreatedAt.Format(time.RFC3339),
+	})
+
+	go func() {
+		defer cancel()
+
+		var lastCopyBroadcast time.Time
+		res, err := copy2.CopyOrMoveFileBetweenHosts(ctx, req, func(transferred, total int64, speedBps, pct float64) {
+			copyTask.Uploaded = transferred
+			copyTask.Total = total
+			copyTask.Speed = speedBps
+			copyTask.Percent = pct
+			copyTask.UpdatedAt = time.Now()
+
+			now := time.Now()
+			if pct < 100 && now.Sub(lastCopyBroadcast) < 1500*time.Millisecond {
+				return
+			}
+			lastCopyBroadcast = now
+
+			// Broadcast for Upload Manager
+			c.BroadcastEvent("host/upload-progress", sockr.Msg{
+				"event":         "host/upload-progress",
+				"upload_id":     taskID,
+				"hostname":      req.DstHostname,
+				"account_title": req.DstTitle,
+				"filePath":      virtualPath,
+				"file_name":     req.FileName,
+				"uploaded":      transferred,
+				"total":         total,
+				"speed":         speedBps,
+				"percent":       pct,
+				"status":        "UPLOADING",
+			})
+
+			// Broadcast for Video File Manager floating banner
+			c.BroadcastEvent("host/copy-progress", sockr.Msg{
+				"event":        "host/copy-progress",
+				"mode":         req.Mode,
+				"src_hostname": req.SrcHostname,
+				"src_title":    req.SrcTitle,
+				"dst_hostname": req.DstHostname,
+				"dst_title":    req.DstTitle,
+				"file_id":      req.FileID,
+				"file_name":    req.FileName,
+				"transferred":  transferred,
+				"total":        total,
+				"speed":        speedBps,
+				"speed_mbps":   speedBps / (1024 * 1024),
+				"percent":      pct,
+			})
+		})
+
+		if err != nil {
+			logger.Errorf("[Host] handleHostCopyFile: copy2.CopyOrMoveFileBetweenHosts failed: %v", err)
+			copyTask.Status = "FAILED"
+			copyTask.Error = err.Error()
+			copyTask.Speed = 0
+			copyTask.UpdatedAt = time.Now()
+			saveHostUploadTask(copyTask)
+
+			c.BroadcastEvent("host/upload-error", sockr.Msg{
+				"event":     "host/upload-error",
+				"upload_id": taskID,
+				"hostname":  req.DstHostname,
+				"filePath":  virtualPath,
+				"message":   err.Error(),
+			})
+
+			c.BroadcastEvent("host/copyfile", sockr.Msg{
+				"status":       "error",
+				"mode":         req.Mode,
+				"src_hostname": req.SrcHostname,
+				"dst_hostname": req.DstHostname,
+				"file_name":    req.FileName,
+				"message":      err.Error(),
+			})
+			return
+		}
+
+		copyTask.Status = "COMPLETED"
+		copyTask.Percent = 100
+		copyTask.Speed = 0
+		if copyTask.Total > 0 {
+			copyTask.Uploaded = copyTask.Total
+		}
+		copyTask.Result = res
+		copyTask.UpdatedAt = time.Now()
+		saveHostUploadTask(copyTask)
+
+		c.BroadcastEvent("host/upload-complete", sockr.Msg{
+			"event":     "host/upload-complete",
+			"upload_id": taskID,
+			"hostname":  req.DstHostname,
+			"filePath":  virtualPath,
+			"result":    res,
+		})
+
+		pastTense := "Copied"
+		if strings.EqualFold(req.Mode, "cut") || strings.EqualFold(req.Mode, "move") {
+			pastTense = "Moved"
+		}
+		c.BroadcastEvent("host/copyfile", sockr.Msg{
+			"status":        "ok",
+			"mode":          req.Mode,
+			"src_hostname":  req.SrcHostname,
+			"src_title":     req.SrcTitle,
+			"dst_hostname":  req.DstHostname,
+			"dst_title":     req.DstTitle,
+			"dst_folder_id": req.DstFolderID,
+			"file_name":     req.FileName,
+			"data":          res,
+			"message":       fmt.Sprintf("%s %q from %s to %s", pastTense, req.FileName, req.SrcHostname, req.DstHostname),
+		})
+	}()
+}

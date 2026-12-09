@@ -1,0 +1,342 @@
+package api
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+	torrentpkg "uploaderplus/internal/disk"
+	"uploaderplus/internal/engine"
+	torrentengine "uploaderplus/internal/engine/torrent"
+
+	"uploaderplus/internal/automotion"
+	"uploaderplus/internal/config"
+	"uploaderplus/internal/persistence"
+	"uploaderplus/internal/uploadqueue"
+	"uploaderplus/pkg/logger"
+	sockr "uploaderplus/pkg/sockr"
+)
+
+var (
+	settingsHub   *sockr.Hub
+	settingsHubMu sync.RWMutex
+)
+
+// SetSettingsHub registers the SockR hub for broadcasting settings changes.
+func SetSettingsHub(hub *sockr.Hub) {
+	settingsHubMu.Lock()
+	settingsHub = hub
+	settingsHubMu.Unlock()
+}
+
+// InitSettingsRoutes registers WebSocket endpoints for full system and engine configuration.
+func InitSettingsRoutes(router *sockr.Router) {
+	router.On("settings/get", handleSettingsGet)
+	router.On("settings/save", handleSettingsSave)
+	router.On("settings/reset", handleSettingsReset)
+	router.On("settings/test", handleSettingsTest)
+}
+
+// sanitizeSettingsForUI strips AuthPassword and resolves the active username before sending settings to the UI.
+func sanitizeSettingsForUI(cfg config.AppSettings) config.AppSettings {
+	user, _, _ := resolveCredentials()
+	cfg.AuthUsername = user
+	cfg.AuthPassword = ""
+	return cfg
+}
+
+func handleSettingsGet(c *sockr.Ctx) {
+	appCfg, err := config.GetAppConfig()
+	if err != nil {
+		logger.Errorf("[Settings] handleSettingsGet: config.GetAppConfig failed: %v", err)
+		c.Write(sockr.Msg{
+			"status":  "error",
+			"message": fmt.Sprintf("failed to load settings: %v", err),
+		})
+		return
+	}
+
+	dlDir := config.GetDownloadDir()
+	freeBytes, totalBytes := torrentpkg.GetDiskSpace(dlDir)
+
+	c.Write(sockr.Msg{
+		"status":                "ok",
+		"settings":              sanitizeSettingsForUI(*appCfg),
+		"resolved_download_dir": dlDir,
+		"disk": map[string]any{
+			"free_bytes":  freeBytes,
+			"total_bytes": totalBytes,
+		},
+		"system": map[string]any{
+			"os":         runtime.GOOS,
+			"arch":       runtime.GOARCH,
+			"cpus":       runtime.NumCPU(),
+			"goroutines": runtime.NumGoroutine(),
+		},
+	})
+}
+
+func handleSettingsSave(c *sockr.Ctx) {
+	currentCfg, _ := config.GetAppConfig()
+	updated := config.GetDefaultAppConfig()
+	if currentCfg != nil {
+		updated = *currentCfg
+	}
+
+	// 1. Storage & General
+	if val := sockr.PayloadAs[string](c.Payload, "DownloadPath"); val != "" {
+		updated.DownloadPath = strings.TrimSpace(val)
+	}
+	if val, ok := c.Payload.Data["AutoCreateFolder"].(bool); ok {
+		updated.AutoCreateFolder = val
+	}
+	if val, ok := c.Payload.Data["DeleteAfterUpload"].(bool); ok {
+		updated.DeleteAfterUpload = val
+	}
+	// Never persist credentials back into config.toml when SQLite auth store is active
+	if persistence.GetSharedDB() != nil {
+		updated.AuthUsername = ""
+		updated.AuthPassword = ""
+	}
+
+	// 2. Server & Network
+	if sh := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "ServerHost")); sh != "" {
+		updated.ServerHost = sh
+	}
+	if sp := int(sockr.PayloadInt64(c.Payload, "ServerPort")); sp > 0 && sp <= 65535 {
+		updated.ServerPort = sp
+	}
+	if t := int(sockr.PayloadInt64(c.Payload, "Timeout")); t > 0 {
+		updated.Timeout = t
+	}
+	if cs := int(sockr.PayloadInt64(c.Payload, "ChunkSize")); cs > 0 {
+		updated.ChunkSize = cs
+	}
+	if r := int(sockr.PayloadInt64(c.Payload, "Retry")); r > 0 {
+		updated.Retry = r
+	}
+	if idl := int(sockr.PayloadInt64(c.Payload, "IdleConnTimeout")); idl > 0 {
+		updated.IdleConnTimeout = idl
+	}
+	if rht := int(sockr.PayloadInt64(c.Payload, "ResponseHeaderTimeout")); rht > 0 {
+		updated.ResponseHeaderTimeout = rht
+	}
+
+	// 3. Concurrency & Bandwidth Limits
+	if mad := int(sockr.PayloadInt64(c.Payload, "MaxActiveDownloads")); mad > 0 {
+		if mad > 50 {
+			mad = 50
+		}
+		updated.MaxActiveDownloads = mad
+	}
+	if mau := int(sockr.PayloadInt64(c.Payload, "MaxActiveUploads")); mau > 0 {
+		if mau > 50 {
+			mau = 50
+		}
+		updated.MaxActiveUploads = mau
+	}
+	if _, hasKey := c.Payload.Data["GlobalDownloadLimit"]; hasKey {
+		if dlLim := sockr.PayloadInt64(c.Payload, "GlobalDownloadLimit"); dlLim >= 0 {
+			updated.GlobalDownloadLimit = dlLim
+		}
+	}
+	if _, hasKey := c.Payload.Data["GlobalUploadLimit"]; hasKey {
+		if ulLim := sockr.PayloadInt64(c.Payload, "GlobalUploadLimit"); ulLim >= 0 {
+			updated.GlobalUploadLimit = ulLim
+		}
+	}
+
+	// 4. HTTP Engine Settings
+	if conns := int(sockr.PayloadInt64(c.Payload, "DefaultConnections")); conns > 0 {
+		if conns > 64 {
+			conns = 64
+		}
+		updated.DefaultConnections = conns
+	}
+	if maxSegs := int(sockr.PayloadInt64(c.Payload, "MaxSegments")); maxSegs > 0 {
+		if maxSegs > 64 {
+			maxSegs = 64
+		}
+		updated.MaxSegments = maxSegs
+	}
+	if val, ok := c.Payload.Data["EnableDynamicSplitting"].(bool); ok {
+		updated.EnableDynamicSplitting = val
+	}
+	if minMB := int(sockr.PayloadInt64(c.Payload, "MinSplitSizeMB")); minMB > 0 {
+		updated.MinSplitSizeMB = minMB
+	}
+	if bufKB := int(sockr.PayloadInt64(c.Payload, "ChunkBufferSizeKB")); bufKB > 0 {
+		updated.ChunkBufferSizeKB = bufKB
+	}
+	if ua := sockr.PayloadAs[string](c.Payload, "UserAgent"); strings.TrimSpace(ua) != "" {
+		updated.UserAgent = strings.TrimSpace(ua)
+	}
+
+	// 5. BitTorrent Engine Settings
+	if _, hasKey := c.Payload.Data["TorrentPort"]; hasKey {
+		if port := int(sockr.PayloadInt64(c.Payload, "TorrentPort")); port >= 0 && port <= 65535 {
+			updated.TorrentPort = port
+		}
+	}
+	if val, ok := c.Payload.Data["EnableDHT"].(bool); ok {
+		updated.EnableDHT = val
+	}
+	if val, ok := c.Payload.Data["EnableUTP"].(bool); ok {
+		updated.EnableUTP = val
+	}
+	if val, ok := c.Payload.Data["EnablePEX"].(bool); ok {
+		updated.EnablePEX = val
+	}
+	if val, ok := c.Payload.Data["EnableUPnP"].(bool); ok {
+		updated.EnableUPnP = val
+	}
+	if peers := int(sockr.PayloadInt64(c.Payload, "MaxPeersPerTorrent")); peers > 0 {
+		if peers > 500 {
+			peers = 500
+		}
+		updated.MaxPeersPerTorrent = peers
+	}
+	if val, ok := c.Payload.Data["AllowSeeding"].(bool); ok {
+		updated.AllowSeeding = val
+	}
+	if val, ok := c.Payload.Data["CustomTrackers"].(string); ok {
+		updated.CustomTrackers = strings.TrimSpace(val)
+	}
+
+	// Ensure validity
+	config.EnsureAppDefaults(&updated)
+
+	// Save atomically to config.toml
+	if err := config.SaveAppConfig(&updated); err != nil {
+		logger.Errorf("[Settings] handleSettingsSave: config.SaveAppConfig failed: %v", err)
+		c.Write(sockr.Msg{
+			"status":  "error",
+			"message": fmt.Sprintf("failed to save configuration: %v", err),
+		})
+		return
+	}
+
+	// Apply live settings to active download manager, upload queue, and engines
+	dlDir := config.GetDownloadDir()
+	if engine.Instance != nil {
+		engine.Instance.SetGlobalLimits(updated.GlobalDownloadLimit, updated.GlobalUploadLimit)
+		engine.Instance.SetMaxActiveDownloads(updated.MaxActiveDownloads)
+		engine.Instance.SetDataDir(dlDir)
+	}
+	if automotion.Instance != nil {
+		automotion.Instance.SetMaxActiveUploads(updated.MaxActiveUploads)
+	}
+	uploadqueue.Global.SetLimit(updated.MaxActiveUploads)
+	if updated.CustomTrackers != "" {
+		torrentengine.AddCustomTrackers([]string{updated.CustomTrackers})
+	}
+
+	logger.Infof("[Settings] Configuration updated successfully: DownloadPath=%q, MaxActiveDownloads=%d, MaxActiveUploads=%d, DefaultConns=%d, Limits=(DL:%d, UL:%d)",
+		updated.DownloadPath, updated.MaxActiveDownloads, updated.MaxActiveUploads, updated.DefaultConnections, updated.GlobalDownloadLimit, updated.GlobalUploadLimit)
+
+	safeUpdated := sanitizeSettingsForUI(updated)
+	c.Write(sockr.Msg{
+		"status":                "ok",
+		"message":               "Configuration saved and applied successfully",
+		"settings":              safeUpdated,
+		"resolved_download_dir": dlDir,
+	})
+
+	// Broadcast live configuration update event to all connected UI clients
+	settingsHubMu.RLock()
+	h := settingsHub
+	settingsHubMu.RUnlock()
+	if h != nil {
+		h.BroadcastEvent("settings/updated", map[string]any{
+			"status":                "ok",
+			"settings":              safeUpdated,
+			"resolved_download_dir": dlDir,
+		})
+	}
+}
+
+func handleSettingsReset(c *sockr.Ctx) {
+	currentCfg, _ := config.GetAppConfig()
+	def := config.GetDefaultAppConfig()
+	// Preserve legacy config credentials only when SQLite auth store is not active
+	if persistence.GetSharedDB() == nil && currentCfg != nil {
+		if strings.TrimSpace(currentCfg.AuthUsername) != "" {
+			def.AuthUsername = currentCfg.AuthUsername
+		}
+		if strings.TrimSpace(currentCfg.AuthPassword) != "" {
+			def.AuthPassword = currentCfg.AuthPassword
+		}
+	}
+	if err := config.SaveAppConfig(&def); err != nil {
+		logger.Errorf("[Settings] handleSettingsReset: config.SaveAppConfig failed: %v", err)
+		c.Write(sockr.Msg{
+			"status":  "error",
+			"message": fmt.Sprintf("failed to reset configuration: %v", err),
+		})
+		return
+	}
+
+	dlDir := config.GetDownloadDir()
+	if engine.Instance != nil {
+		engine.Instance.SetGlobalLimits(def.GlobalDownloadLimit, def.GlobalUploadLimit)
+		engine.Instance.SetMaxActiveDownloads(def.MaxActiveDownloads)
+		engine.Instance.SetDataDir(dlDir)
+	}
+	if automotion.Instance != nil {
+		automotion.Instance.SetMaxActiveUploads(def.MaxActiveUploads)
+	}
+	uploadqueue.Global.SetLimit(def.MaxActiveUploads)
+
+	logger.Infof("[Settings] System configuration reset to factory defaults")
+
+	safeDef := sanitizeSettingsForUI(def)
+	c.Write(sockr.Msg{
+		"status":                "ok",
+		"message":               "Settings restored to factory defaults",
+		"settings":              safeDef,
+		"resolved_download_dir": dlDir,
+	})
+
+	settingsHubMu.RLock()
+	h := settingsHub
+	settingsHubMu.RUnlock()
+	if h != nil {
+		h.BroadcastEvent("settings/updated", map[string]any{
+			"status":                "ok",
+			"settings":              safeDef,
+			"resolved_download_dir": dlDir,
+		})
+	}
+}
+
+func handleSettingsTest(c *sockr.Ctx) {
+	appCfg, _ := config.GetAppConfig()
+	var safeCfg *config.AppSettings
+	if appCfg != nil {
+		sanitized := sanitizeSettingsForUI(*appCfg)
+		safeCfg = &sanitized
+	}
+	dlDir := config.GetDownloadDir()
+	freeBytes, totalBytes := torrentpkg.GetDiskSpace(dlDir)
+
+	c.Write(sockr.Msg{
+		"status":                "ok",
+		"message":               "System and engines operational",
+		"timestamp":             time.Now().Format("2006-01-02 15:04:05.000"),
+		"config":                safeCfg,
+		"resolved_download_dir": dlDir,
+		"disk": map[string]any{
+			"free_bytes":  freeBytes,
+			"total_bytes": totalBytes,
+			"path":        filepath.Clean(dlDir),
+		},
+		"system": map[string]any{
+			"os":         runtime.GOOS,
+			"arch":       runtime.GOARCH,
+			"cpus":       runtime.NumCPU(),
+			"goroutines": runtime.NumGoroutine(),
+		},
+	})
+}

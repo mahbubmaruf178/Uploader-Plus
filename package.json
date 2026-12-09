@@ -1,0 +1,31 @@
+{
+  "name": "uploader-plus-assets",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "SolidJS + TypeScript + Tailwind CSS v4 frontend for Uploader Plus (built into assets/dist/ and embedded into Go)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --project tsconfig.json --noEmit",
+    "lint": "eslint assets/src --max-warnings 0",
+    "check": "npm run lint && npm run typecheck && npm run build"
+  },
+  "dependencies": {
+    "@solidjs/router": "^0.15.3",
+    "solid-js": "^1.9.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.25.0",
+    "@tailwindcss/vite": "^4.1.4",
+    "eslint": "^9.25.0",
+    "eslint-plugin-solid": "^0.14.5",
+    "globals": "^16.0.0",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.1",
+    "vite": "^6.3.3",
+    "vite-plugin-solid": "^2.11.6"
+  }
+}

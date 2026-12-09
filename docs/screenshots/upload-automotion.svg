@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 860" fill="none">
+  <defs>
+    <linearGradient id="logoG" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/><stop offset="50%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="progG" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366F1"/><stop offset="55%" stop-color="#A855F7"/><stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect width="1440" height="860" rx="16" fill="#0B0F19"/>
+  <rect x="0.5" y="0.5" width="1439" height="859" rx="15.5" stroke="#1E293B"/>
+
+  <!-- Sidebar -->
+  <rect x="0" y="0" width="224" height="860" rx="16" fill="#090D16"/>
+  <rect x="208" y="0" width="16" height="860" fill="#090D16"/>
+  <line x1="224" y1="0" x2="224" y2="860" stroke="#1E293B"/>
+  <g transform="translate(18, 20)">
+    <rect width="34" height="34" rx="10" fill="url(#logoG)"/>
+    <text x="17" y="22" text-anchor="middle" fill="#FFF" font-size="13" font-weight="800" class="f">U+</text>
+    <text x="44" y="16" fill="#F8FAFC" font-size="14" font-weight="800" class="f">Uploader Plus</text>
+    <text x="44" y="31" fill="#34D399" font-size="10" class="m">● v2.0 STABLE</text>
+  </g>
+  <g font-size="12.5" class="f">
+    <text x="40" y="114" fill="#94A3B8">Dashboard</text>
+    <text x="40" y="152" fill="#94A3B8">Download Manager</text>
+    <rect x="10" y="168" width="204" height="36" rx="10" fill="#4F46E5" fill-opacity="0.2" stroke="#6366F1" stroke-opacity="0.45"/>
+    <text x="40" y="191" fill="#E0E7FF" font-weight="700">Upload &amp; AutoMotion</text>
+    <text x="40" y="228" fill="#94A3B8">Local Files</text>
+    <text x="40" y="264" fill="#94A3B8">Cloud Files</text>
+    <text x="40" y="314" fill="#94A3B8">Host Manager</text>
+    <text x="40" y="350" fill="#94A3B8">Settings</text>
+  </g>
+
+  <!-- Main Content -->
+  <g transform="translate(254, 24)">
+    <text x="0" y="26" fill="#FFFFFF" font-size="22" font-weight="800" class="f">AutoMotion Pipeline &amp; Upload Queue</text>
+    <text x="0" y="46" fill="#94A3B8" font-size="12" class="f">Event-driven extension routing · Parallel multi-host fan-out · Zero-copy multipart streaming</text>
+    <rect x="888" y="6" width="128" height="34" rx="10" fill="#10B981" fill-opacity="0.16" stroke="#10B981" stroke-opacity="0.4"/>
+    <text x="952" y="27" text-anchor="middle" fill="#34D399" font-size="12" font-weight="700" class="f">+ Add Target Rule</text>
+    <rect x="1028" y="6" width="130" height="34" rx="10" fill="#4F46E5"/>
+    <text x="1093" y="27" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" class="f">⚡ Trigger Sweep</text>
+    <line x1="0" y1="64" x2="1158" y2="64" stroke="#1E293B"/>
+
+    <!-- AutoMotion Target Rules Section -->
+    <text x="0" y="92" fill="#A5B4FC" font-size="11.5" font-weight="800" letter-spacing="1" class="f">ACTIVE ROUTING RULES (MULTI-TARGET FAN-OUT)</text>
+
+    <g transform="translate(0, 106)">
+      <!-- Rule 1 -->
+      <rect width="374" height="142" rx="14" fill="#0D1424" stroke="#1E293B"/>
+      <rect x="16" y="16" width="38" height="20" rx="10" fill="#10B981"/>
+      <circle cx="44" cy="26" r="7" fill="#FFF"/>
+      <rect x="64" y="16" width="114" height="20" rx="6" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.35"/>
+      <text x="121" y="30" text-anchor="middle" fill="#34D399" font-size="10" font-weight="800" class="f">GOOGLE DRIVE</text>
+      <text x="356" y="30" text-anchor="end" fill="#64748B" font-size="10.5" class="m">#1</text>
+      <text x="16" y="60" fill="#CBD5E1" font-size="12" font-weight="600" class="f">Account: <tspan fill="#A5B4FC" class="m">Production Vault</tspan></text>
+      <text x="16" y="80" fill="#94A3B8" font-size="11.5" class="f">Folder: <tspan fill="#E2E8F0" class="m">/Media/4K-Archive</tspan></text>
+      <g transform="translate(16, 98)" font-size="10" font-weight="700" class="m">
+        <rect width="46" height="22" rx="5" fill="#1E293B"/><text x="23" y="14" text-anchor="middle" fill="#A5B4FC">.MP4</text>
+        <rect x="52" width="46" height="22" rx="5" fill="#1E293B"/><text x="75" y="14" text-anchor="middle" fill="#A5B4FC">.MKV</text>
+        <rect x="104" width="54" height="22" rx="5" fill="#1E293B"/><text x="131" y="14" text-anchor="middle" fill="#A5B4FC">.WEBM</text>
+      </g>
+
+      <!-- Rule 2 -->
+      <g transform="translate(392, 0)">
+        <rect width="374" height="142" rx="14" fill="#0D1424" stroke="#1E293B"/>
+        <rect x="16" y="16" width="38" height="20" rx="10" fill="#10B981"/>
+        <circle cx="44" cy="26" r="7" fill="#FFF"/>
+        <rect x="64" y="16" width="122" height="20" rx="6" fill="#F97316" fill-opacity="0.16" stroke="#F97316" stroke-opacity="0.35"/>
+        <text x="125" y="30" text-anchor="middle" fill="#FB923C" font-size="10" font-weight="800" class="f">CLOUDFLARE R2</text>
+        <text x="356" y="30" text-anchor="end" fill="#64748B" font-size="10.5" class="m">#2</text>
+        <text x="16" y="60" fill="#CBD5E1" font-size="12" font-weight="600" class="f">Account: <tspan fill="#A5B4FC" class="m">Edge CDN Bucket</tspan></text>
+        <text x="16" y="80" fill="#94A3B8" font-size="11.5" class="f">Prefix: <tspan fill="#E2E8F0" class="m">releases/2026/</tspan></text>
+        <g transform="translate(16, 98)" font-size="10" font-weight="700" class="m">
+          <rect width="46" height="22" rx="5" fill="#1E293B"/><text x="23" y="14" text-anchor="middle" fill="#FB923C">.MP4</text>
+          <rect x="52" width="44" height="22" rx="5" fill="#1E293B"/><text x="74" y="14" text-anchor="middle" fill="#FB923C">.ZIP</text>
+          <rect x="102" width="44" height="22" rx="5" fill="#1E293B"/><text x="124" y="14" text-anchor="middle" fill="#FB923C">.ISO</text>
+        </g>
+      </g>
+
+      <!-- Rule 3 -->
+      <g transform="translate(784, 0)">
+        <rect width="374" height="142" rx="14" fill="#0D1424" stroke="#1E293B"/>
+        <rect x="16" y="16" width="38" height="20" rx="10" fill="#10B981"/>
+        <circle cx="44" cy="26" r="7" fill="#FFF"/>
+        <rect x="64" y="16" width="96" height="20" rx="6" fill="#0EA5E9" fill-opacity="0.16" stroke="#0EA5E9" stroke-opacity="0.35"/>
+        <text x="112" y="30" text-anchor="middle" fill="#38BDF8" font-size="10" font-weight="800" class="f">STREAMTAPE</text>
+        <text x="356" y="30" text-anchor="end" fill="#64748B" font-size="10.5" class="m">#3</text>
+        <text x="16" y="60" fill="#CBD5E1" font-size="12" font-weight="600" class="f">Account: <tspan fill="#A5B4FC" class="m">Primary Video Mirror</tspan></text>
+        <text x="16" y="80" fill="#94A3B8" font-size="11.5" class="f">Folder: <tspan fill="#E2E8F0" class="m">Root (Default)</tspan></text>
+        <g transform="translate(16, 98)" font-size="10" font-weight="700" class="m">
+          <rect width="46" height="22" rx="5" fill="#1E293B"/><text x="23" y="14" text-anchor="middle" fill="#38BDF8">.MP4</text>
+          <rect x="52" width="46" height="22" rx="5" fill="#1E293B"/><text x="75" y="14" text-anchor="middle" fill="#38BDF8">.MKV</text>
+          <rect x="104" width="142" height="22" rx="5" fill="#10B981" fill-opacity="0.12"/><text x="175" y="14" text-anchor="middle" fill="#34D399">Auto-Clean Safe ✓</text>
+        </g>
+      </g>
+    </g>
+
+    <!-- Unified Upload Queue Table -->
+    <g transform="translate(0, 272)">
+      <rect width="1158" height="538" rx="16" fill="#0D1424" stroke="#1E293B"/>
+      <text x="22" y="32" fill="#FFFFFF" font-size="15" font-weight="700" class="f">Unified Upload Queue (142)</text>
+      <text x="22" y="50" fill="#94A3B8" font-size="11.5" class="f">Live AutoMotion, manual, and cloud-to-cloud streaming transfers</text>
+
+      <!-- Filter Pills inside Table Header -->
+      <g transform="translate(650, 18)" font-size="10.5" font-weight="700" class="f">
+        <rect width="74" height="28" rx="8" fill="#4F46E5"/><text x="37" y="18" text-anchor="middle" fill="#FFF">ALL · 142</text>
+        <rect x="82" width="102" height="28" rx="8" fill="#0F172A" stroke="#1E293B"/><text x="133" y="18" text-anchor="middle" fill="#94A3B8">UPLOADING · 3</text>
+        <rect x="192" width="84" height="28" rx="8" fill="#0F172A" stroke="#1E293B"/><text x="234" y="18" text-anchor="middle" fill="#94A3B8">QUEUED · 2</text>
+        <rect x="284" width="104" height="28" rx="8" fill="#0F172A" stroke="#1E293B"/><text x="336" y="18" text-anchor="middle" fill="#94A3B8">COMPLETED · 136</text>
+        <rect x="396" width="90" height="28" rx="8" fill="#0F172A" stroke="#1E293B"/><text x="441" y="18" text-anchor="middle" fill="#94A3B8">Clear Finished</text>
+      </g>
+
+      <!-- Table Header -->
+      <rect y="68" width="1158" height="36" fill="#090D16"/>
+      <line x1="0" y1="68" x2="1158" y2="68" stroke="#1E293B"/>
+      <line x1="0" y1="104" x2="1158" y2="104" stroke="#1E293B"/>
+      <g fill="#64748B" font-size="10" font-weight="800" letter-spacing="0.8" class="f">
+        <text x="22" y="90">FILE NAME / SOURCE</text>
+        <text x="438" y="90">TARGET HOST</text>
+        <text x="646" y="90">SIZE</text>
+        <text x="748" y="90">STATUS &amp; PROGRESS</text>
+        <text x="1134" y="90" text-anchor="end">ACTIONS / LINK</text>
+      </g>
+
+      <!-- Row 1 -->
+      <g transform="translate(0, 104)">
+        <text x="22" y="30" fill="#F1F5F9" font-size="12.5" font-weight="700" class="f">GoConf-2026-Keynote-HLS-1080p.mp4</text>
+        <text x="22" y="48" fill="#64748B" font-size="10.5" class="m">/downloads/UploaderPlus/GoConf-2026-Keynote.mp4</text>
+        <rect x="438" y="20" width="138" height="24" rx="7" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.3"/>
+        <text x="507" y="36" text-anchor="middle" fill="#34D399" font-size="10.5" font-weight="700" class="f">Google Drive · Vault</text>
+        <text x="646" y="36" fill="#CBD5E1" font-size="11.5" class="m">1.18 GB</text>
+        <text x="748" y="26" fill="#38BDF8" font-size="11" font-weight="700" class="f">UPLOADING</text>
+        <text x="980" y="26" text-anchor="end" fill="#94A3B8" font-size="10.5" class="m">82.4% · 12.1 MB/s</text>
+        <rect x="748" y="36" width="232" height="7" rx="3.5" fill="#090D16"/><rect x="748" y="36" width="191" height="7" rx="3.5" fill="url(#progG)"/>
+        <rect x="1062" y="20" width="32" height="28" rx="7" fill="#F59E0B" fill-opacity="0.15"/><text x="1078" y="38" text-anchor="middle" fill="#FBBF24" font-size="11" font-weight="800" class="f">❚❚</text>
+        <rect x="1102" y="20" width="32" height="28" rx="7" fill="#F43F5E" fill-opacity="0.15"/><text x="1118" y="38" text-anchor="middle" fill="#FB7185" font-size="11" class="f">✕</text>
+        <line x1="0" y1="68" x2="1158" y2="68" stroke="#1E293B" stroke-opacity="0.6"/>
+      </g>
+
+      <!-- Row 2 -->
+      <g transform="translate(0, 172)">
+        <text x="22" y="30" fill="#F1F5F9" font-size="12.5" font-weight="700" class="f">GoConf-2026-Keynote-HLS-1080p.mp4</text>
+        <text x="22" y="48" fill="#64748B" font-size="10.5" class="m">/downloads/UploaderPlus/GoConf-2026-Keynote.mp4</text>
+        <rect x="438" y="20" width="138" height="24" rx="7" fill="#F97316" fill-opacity="0.14" stroke="#F97316" stroke-opacity="0.3"/>
+        <text x="507" y="36" text-anchor="middle" fill="#FB923C" font-size="10.5" font-weight="700" class="f">Cloudflare R2 · CDN</text>
+        <text x="646" y="36" fill="#CBD5E1" font-size="11.5" class="m">1.18 GB</text>
+        <text x="748" y="26" fill="#38BDF8" font-size="11" font-weight="700" class="f">UPLOADING</text>
+        <text x="980" y="26" text-anchor="end" fill="#94A3B8" font-size="10.5" class="m">68.0% · 6.3 MB/s</text>
+        <rect x="748" y="36" width="232" height="7" rx="3.5" fill="#090D16"/><rect x="748" y="36" width="158" height="7" rx="3.5" fill="url(#progG)"/>
+        <rect x="1062" y="20" width="32" height="28" rx="7" fill="#F59E0B" fill-opacity="0.15"/><text x="1078" y="38" text-anchor="middle" fill="#FBBF24" font-size="11" font-weight="800" class="f">❚❚</text>
+        <rect x="1102" y="20" width="32" height="28" rx="7" fill="#F43F5E" fill-opacity="0.15"/><text x="1118" y="38" text-anchor="middle" fill="#FB7185" font-size="11" class="f">✕</text>
+        <line x1="0" y1="68" x2="1158" y2="68" stroke="#1E293B" stroke-opacity="0.6"/>
+      </g>
+
+      <!-- Row 3 (Cloud-to-Cloud Copy) -->
+      <g transform="translate(0, 240)">
+        <text x="22" y="30" fill="#F1F5F9" font-size="12.5" font-weight="700" class="f">BigBuckBunny-4K-60fps.mkv</text>
+        <text x="22" y="48" fill="#818CF8" font-size="10.5" class="m">[CLOUD COPY] Google Drive → Amazon S3 (Zero Disk Usage)</text>
+        <rect x="438" y="20" width="138" height="24" rx="7" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.3"/>
+        <text x="507" y="36" text-anchor="middle" fill="#FBBF24" font-size="10.5" font-weight="700" class="f">Amazon S3 · Archive</text>
+        <text x="646" y="36" fill="#CBD5E1" font-size="11.5" class="m">3.42 GB</text>
+        <text x="748" y="26" fill="#38BDF8" font-size="11" font-weight="700" class="f">UPLOADING</text>
+        <text x="980" y="26" text-anchor="end" fill="#94A3B8" font-size="10.5" class="m">45.2% · 29.4 MB/s</text>
+        <rect x="748" y="36" width="232" height="7" rx="3.5" fill="#090D16"/><rect x="748" y="36" width="105" height="7" rx="3.5" fill="url(#progG)"/>
+        <rect x="1062" y="20" width="32" height="28" rx="7" fill="#F59E0B" fill-opacity="0.15"/><text x="1078" y="38" text-anchor="middle" fill="#FBBF24" font-size="11" font-weight="800" class="f">❚❚</text>
+        <rect x="1102" y="20" width="32" height="28" rx="7" fill="#F43F5E" fill-opacity="0.15"/><text x="1118" y="38" text-anchor="middle" fill="#FB7185" font-size="11" class="f">✕</text>
+        <line x1="0" y1="68" x2="1158" y2="68" stroke="#1E293B" stroke-opacity="0.6"/>
+      </g>
+
+      <!-- Row 4 (Completed) -->
+      <g transform="translate(0, 308)">
+        <text x="22" y="30" fill="#F1F5F9" font-size="12.5" font-weight="700" class="f">Sintel-2010-4K-OpenMovie-Archive.mkv</text>
+        <text x="22" y="48" fill="#64748B" font-size="10.5" class="m">/downloads/UploaderPlus/Sintel-4K.mkv</text>
+        <rect x="438" y="20" width="138" height="24" rx="7" fill="#0EA5E9" fill-opacity="0.14" stroke="#0EA5E9" stroke-opacity="0.3"/>
+        <text x="507" y="36" text-anchor="middle" fill="#38BDF8" font-size="10.5" font-weight="700" class="f">Streamtape · Mirror</text>
+        <text x="646" y="36" fill="#CBD5E1" font-size="11.5" class="m">4.26 GB</text>
+        <text x="748" y="36" fill="#34D399" font-size="11.5" font-weight="800" class="f">✓ COMPLETED</text>
+        <rect x="1008" y="20" width="86" height="28" rx="7" fill="#6366F1" fill-opacity="0.16" stroke="#6366F1" stroke-opacity="0.35"/>
+        <text x="1051" y="38" text-anchor="middle" fill="#A5B4FC" font-size="10.5" font-weight="700" class="f">Open URL ↗</text>
+        <rect x="1102" y="20" width="32" height="28" rx="7" fill="#F43F5E" fill-opacity="0.15"/><text x="1118" y="38" text-anchor="middle" fill="#FB7185" font-size="11" class="f">✕</text>
+        <line x1="0" y1="68" x2="1158" y2="68" stroke="#1E293B" stroke-opacity="0.6"/>
+      </g>
+
+      <!-- Row 5 (Completed) -->
+      <g transform="translate(0, 376)">
+        <text x="22" y="30" fill="#F1F5F9" font-size="12.5" font-weight="700" class="f">Rust-Systems-Summit-2026.mp4</text>
+        <text x="22" y="48" fill="#64748B" font-size="10.5" class="m">/downloads/UploaderPlus/Rust-Systems-Summit.mp4</text>
+        <rect x="438" y="20" width="138" height="24" rx="7" fill="#A855F7" fill-opacity="0.14" stroke="#A855F7" stroke-opacity="0.3"/>
+        <text x="507" y="36" text-anchor="middle" fill="#C084FC" font-size="10.5" font-weight="700" class="f">VOE.sx · Primary</text>
+        <text x="646" y="36" fill="#CBD5E1" font-size="11.5" class="m">892 MB</text>
+        <text x="748" y="36" fill="#34D399" font-size="11.5" font-weight="800" class="f">✓ COMPLETED</text>
+        <rect x="1008" y="20" width="86" height="28" rx="7" fill="#6366F1" fill-opacity="0.16" stroke="#6366F1" stroke-opacity="0.35"/>
+        <text x="1051" y="38" text-anchor="middle" fill="#A5B4FC" font-size="10.5" font-weight="700" class="f">Open URL ↗</text>
+        <rect x="1102" y="20" width="32" height="28" rx="7" fill="#F43F5E" fill-opacity="0.15"/><text x="1118" y="38" text-anchor="middle" fill="#FB7185" font-size="11" class="f">✕</text>
+      </g>
+    </g>
+  </g>
+</svg>

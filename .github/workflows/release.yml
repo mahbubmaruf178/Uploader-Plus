@@ -1,0 +1,116 @@
+name: Release Uploader Plus
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build SolidJS + Tailwind Frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Windows Wails v3 Desktop Binaries (amd64/x64, arm64, 386/x86)
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart("v")
+          if (-not $ver -or $ver -eq "master") { $ver = "2.0.0" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $winLdflags = "-s -w -H=windowsgui -X uploaderplus/internal/version.Current=$ver -X uploaderplus/internal/cli.Version=$ver"
+          foreach ($arch in @("amd64", "arm64", "386")) {
+            go run ./scripts/genicon -arch $arch -out "rsrc_windows_$arch.syso"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $env:GOOS = "windows"
+          $env:CGO_ENABLED = "0"
+          foreach ($arch in @("amd64", "arm64", "386")) {
+            $env:GOARCH = $arch
+            go build -trimpath -ldflags "$winLdflags" -o "dist/uploaderplus-windows-$arch.exe" .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: dist/uploaderplus-windows-*.exe
+
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build SolidJS + Tailwind Frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install GTK3 & WebKit2GTK for Native Linux WebView
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev
+
+      - name: Build Linux Native Desktop (amd64) + Headless Multi-Arch Binaries
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [[ -z "$VER" || "$VER" == "master" ]]; then VER="2.0.0"; fi
+          mkdir -p dist
+          LDFLAGS="-s -w -X uploaderplus/internal/version.Current=${VER} -X uploaderplus/internal/cli.Version=${VER}"
+          CGO_ENABLED=1 go build -trimpath -tags webkit2_41 -ldflags "${LDFLAGS}" -o dist/uploaderplus-linux-amd64 .
+          for arch in amd64 arm64 386; do
+            GOOS=linux GOARCH="${arch}" CGO_ENABLED=0 go build -trimpath -tags headless -ldflags "${LDFLAGS}" -o "dist/uploaderplus-linux-${arch}-headless" .
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-binaries
+          path: dist/uploaderplus-linux-*
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 Checksums
+        working-directory: release-assets
+        run: sha256sum uploaderplus-* > checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/uploaderplus-*
+            release-assets/checksums.txt

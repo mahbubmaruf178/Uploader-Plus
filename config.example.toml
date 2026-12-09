@@ -1,0 +1,33 @@
+# Uploader Plus Runtime Configuration (Template)
+# Copy to config.toml or let the app auto-generate config.toml on first launch.
+# Web Console credentials are stored securely as a bcrypt hash in SQLite (data/downloads.db)
+# or overridden via UP_AUTH_USERNAME / UP_AUTH_PASSWORD environment variables.
+
+DownloadPath = 'UploaderPlus'
+AutoCreateFolder = false
+DeleteAfterUpload = false
+ServerHost = '127.0.0.1'          # Set to '0.0.0.0' (or run 'uploaderplus public') for LAN/IP access
+ServerPort = 8080                 # Default HTTP/WebSocket control plane port
+Timeout = 30
+ChunkSize = 33554432
+Retry = 5
+IdleConnTimeout = 90
+ResponseHeaderTimeout = 15
+MaxActiveDownloads = 5
+MaxActiveUploads = 5
+GlobalDownloadLimit = 0
+GlobalUploadLimit = 0
+DefaultConnections = 8
+MaxSegments = 32
+EnableDynamicSplitting = true
+MinSplitSizeMB = 1
+ChunkBufferSizeKB = 64
+UserAgent = 'UploaderPlus/2.0'
+TorrentPort = 0
+EnableDHT = false
+EnableUTP = false
+EnablePEX = true
+EnableUPnP = true
+MaxPeersPerTorrent = 80
+AllowSeeding = true
+CustomTrackers = ''

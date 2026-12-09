@@ -1,0 +1,966 @@
+/**
+ * State signals and credential management for Remote Cloud Host accounts.
+ */
+
+import type { JSX } from "solid-js";
+import { signal, batch } from "@/lib/signal";
+import { providersSignal, providersLoadedSignal, fetchProviders } from "@/lib/providers";
+import ws from "@/lib/ws";
+import type { HostAccount, HostServiceConfig } from "@/types/app";
+import {
+  getHostMeta,
+  EMPTY_FORM,
+  buildDirectOAuthUrl,
+  getProviderOAuthHref,
+  type HostFormState,
+  type OAuthFlowState,
+} from "./helpers";
+
+export interface HostServiceItem {
+  key: string;
+  name: string;
+  icon: (cls?: string) => JSX.Element;
+  badge: string;
+  upload_url?: string;
+  upload: HostAccount[];
+}
+
+export interface HostAccountQuota {
+  provider: string;
+  title: string;
+  supported: boolean;
+  used_bytes: number;
+  total_bytes: number;
+  free_bytes: number;
+  used_percent: number;
+  error?: string;
+}
+
+export interface HostToast {
+  message: string;
+  type: string;
+}
+
+export interface DeleteHostItem {
+  hostname: string;
+  title: string;
+}
+
+export interface ParsedImportHostEntry {
+  key: string;
+  upload_url: string;
+  accounts: HostAccount[];
+}
+
+export interface ParsedImportConfig {
+  error: string | null;
+  hosts: Record<string, ParsedImportHostEntry>;
+  totalAccounts: number;
+  raw?: Record<string, any>;
+}
+
+const hostGroup = ws.group("host");
+
+// --- State Signals ---
+export const hostsSignal = signal<Record<string, HostServiceConfig> | null>(null);
+export const quotasSignal = signal<Record<string, HostAccountQuota>>({});
+export const quotasLoadingSignal = signal<boolean>(false);
+export const loadingSignal = signal<boolean>(true);
+export const searchQuerySignal = signal<string>("");
+export const toastSignal = signal<HostToast | null>(null);
+
+export const visibleKeysSignal = signal<Record<string, boolean>>({});
+export const modalOpenSignal = signal<boolean>(false);
+export const editingItemSignal = signal<HostAccount | null>(null);
+export const formDataSignal = signal<HostFormState>({ ...EMPTY_FORM });
+
+export const updateFormData = (patch: Partial<HostFormState>): void => {
+  formDataSignal.value = { ...formDataSignal.value, ...patch };
+};
+
+export const closeModal = (): void => {
+  modalOpenSignal.value = false;
+  editingItemSignal.value = null;
+  formDataSignal.value = { ...EMPTY_FORM };
+};
+
+export const deleteModalOpenSignal = signal<boolean>(false);
+export const itemToDeleteSignal = signal<DeleteHostItem | null>(null);
+export const isDeletingSignal = signal<boolean>(false);
+export const testingItemSignal = signal<string | null>(null);
+
+export const oauthFlowSignal = signal<OAuthFlowState>({
+  provider: "google_drive",
+  status: "idle",
+  authUrl: "",
+  localUrl: "http://127.0.0.1:53682/",
+  state: "",
+  userEmail: "",
+  driveId: "",
+  targetTitle: "",
+  error: "",
+  manualCode: "",
+  showManual: false,
+});
+
+export const updateOAuthFlow = (patch: Partial<OAuthFlowState>): void => {
+  oauthFlowSignal.value = { ...oauthFlowSignal.value, ...patch };
+};
+
+export const getServicesList = (): HostServiceItem[] => {
+  const hosts = hostsSignal.value;
+  if (!hosts) return [];
+  const registeredOrder = providersSignal.value.map((p) => p.id);
+  const keys = Array.from(new Set([...registeredOrder, ...Object.keys(hosts)]));
+  return keys
+    .filter((key) => hosts[key])
+    .map((key) => {
+      const meta = getHostMeta(key);
+      return {
+        key,
+        name: meta.label,
+        icon: meta.icon,
+        badge: meta.badge,
+        upload_url: hosts[key].upload_url,
+        upload: hosts[key].upload || [],
+      };
+    });
+};
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+export const showToast = (message: string, type = "success"): void => {
+  if (toastTimer) clearTimeout(toastTimer);
+  toastSignal.value = { message, type };
+  toastTimer = setTimeout(() => {
+    toastSignal.value = null;
+  }, 4000);
+};
+
+// --- Actions ---
+
+export const fetchHosts = async (): Promise<void> => {
+  loadingSignal.value = true;
+  try {
+    if (!providersLoadedSignal.value) {
+      void fetchProviders();
+    }
+    const res = await hostGroup.get("read", {});
+    if (res && res.status === "ok") {
+      hostsSignal.value = res.host;
+      void fetchHostQuotas(false);
+    } else {
+      showToast(res?.message || "Failed to load host configuration", "error");
+    }
+  } catch (err) {
+    console.error("Failed to read host config:", err);
+    showToast("Error connecting to server", "error");
+  } finally {
+    loadingSignal.value = false;
+  }
+};
+
+export const fetchHostQuotas = async (force = false): Promise<void> => {
+  quotasLoadingSignal.value = true;
+  try {
+    const res = await hostGroup.get("quota", { force });
+    if (res && res.status === "ok" && Array.isArray(res.quotas)) {
+      const next: Record<string, HostAccountQuota> = { ...quotasSignal.value };
+      for (const q of res.quotas as HostAccountQuota[]) {
+        if (q && q.provider) {
+          next[`${q.provider}-${q.title}`] = q;
+        }
+      }
+      quotasSignal.value = next;
+    }
+  } catch (err) {
+    console.error("Failed to load cloud storage quotas:", err);
+  } finally {
+    quotasLoadingSignal.value = false;
+  }
+};
+
+export const applyCapturedOAuthToken = (
+  payload: Record<string, any> | null | undefined,
+  fallbackProvider = "google_drive"
+): void => {
+  if (!payload) return;
+  const prov =
+    payload.provider || fallbackProvider || oauthFlowSignal.value.provider || "google_drive";
+  const provLabel =
+    prov === "onedrive"
+      ? "OneDrive"
+      : prov === "dropbox"
+      ? "Dropbox"
+      : prov === "pcloud"
+      ? "pCloud"
+      : "Google Drive";
+
+  if (payload.status === "error") {
+    oauthFlowSignal.value = {
+      ...oauthFlowSignal.value,
+      provider: prov,
+      status: "error",
+      error: payload.error || `${provLabel} OAuth authorization failed`,
+    };
+    showToast(payload.error || `${provLabel} OAuth authorization failed`, "error");
+    return;
+  }
+
+  if (payload.refresh_token) {
+    batch(() => {
+      oauthFlowSignal.value = {
+        ...oauthFlowSignal.value,
+        provider: prov,
+        status: "completed",
+        userEmail: payload.user_email || "",
+        driveId: payload.drive_id || "",
+        error: "",
+      };
+      const prev = formDataSignal.value;
+      formDataSignal.value = {
+        ...prev,
+        refresh_token: payload.refresh_token,
+        device_id: prov === "pcloud" && payload.hostname ? payload.hostname : prev.device_id,
+        share_id:
+          prov === "onedrive" && payload.drive_id && !prev.share_id
+            ? payload.drive_id
+            : prev.share_id,
+        title:
+          prev.title && prev.title.trim()
+            ? prev.title
+            : payload.user_email
+            ? `${provLabel} (${payload.user_email})`
+            : provLabel,
+      };
+    });
+
+    if (payload.auto_saved) {
+      showToast(
+        `Captured & saved fresh ${provLabel} token${
+          payload.user_email ? ` for ${payload.user_email}` : ""
+        }!`,
+        "success"
+      );
+      void fetchHosts();
+    } else {
+      showToast(
+        `Captured fresh ${provLabel} Token${
+          payload.user_email ? ` (${payload.user_email})` : ""
+        }!`,
+        "success"
+      );
+    }
+  }
+};
+
+export const ensureOAuthListener = async (
+  provider = "google_drive",
+  targetAccount: HostAccount | null = null,
+  showNotice = false
+): Promise<any> => {
+  const clientID = targetAccount
+    ? targetAccount.client_id || ""
+    : formDataSignal.value.client_id || "";
+  const clientSecret = targetAccount
+    ? targetAccount.client_secret || ""
+    : formDataSignal.value.client_secret || "";
+  const targetTitle = targetAccount
+    ? targetAccount.title || ""
+    : editingItemSignal.value
+    ? editingItemSignal.value.title || ""
+    : "";
+  const startRoute =
+    provider === "onedrive"
+      ? "onedrive-oauth-start"
+      : provider === "dropbox"
+      ? "dropbox-oauth-start"
+      : provider === "pcloud"
+      ? "pcloud-oauth-start"
+      : "google_drive-oauth-start";
+  const defaultLocal =
+    provider === "onedrive" || provider === "dropbox" || provider === "pcloud"
+      ? "http://localhost:53682/"
+      : "http://127.0.0.1:53682/";
+  const provLabel =
+    provider === "onedrive"
+      ? "Microsoft OneDrive"
+      : provider === "dropbox"
+      ? "Dropbox"
+      : provider === "pcloud"
+      ? "pCloud"
+      : "Google Drive";
+
+  try {
+    const res = await hostGroup.get(startRoute, {
+      client_id: clientID,
+      client_secret: clientSecret,
+      title: targetTitle,
+    });
+    if (res && res.status === "ok") {
+      const openUrl = res.local_url || defaultLocal;
+      oauthFlowSignal.value = {
+        ...oauthFlowSignal.value,
+        provider,
+        status: "pending",
+        authUrl: res.auth_url || buildDirectOAuthUrl(provider, clientID, res.state || ""),
+        localUrl: openUrl,
+        state: res.state || "",
+        userEmail: "",
+        driveId: "",
+        targetTitle,
+        error: "",
+      };
+      if (showNotice) {
+        showToast(`Opened ${provLabel} OAuth login (listening on port 53682)`, "success");
+      }
+      return res;
+    } else if (showNotice) {
+      showToast(res?.message || "Failed to start local OAuth listener on port 53682", "error");
+    }
+  } catch (err: any) {
+    if (showNotice) {
+      showToast(`Failed to start ${provLabel} OAuth listener: ${err.message}`, "error");
+    }
+  }
+  return null;
+};
+
+export const handleOAuthLinkClick = (
+  provider = "google_drive",
+  targetAccount: HostAccount | null = null
+): void => {
+  const provLabel =
+    provider === "onedrive"
+      ? "Microsoft OneDrive"
+      : provider === "dropbox"
+      ? "Dropbox"
+      : provider === "pcloud"
+      ? "pCloud"
+      : "Google Drive";
+  if (
+    oauthFlowSignal.value.status === "pending" &&
+    oauthFlowSignal.value.provider === provider &&
+    !targetAccount
+  ) {
+    showToast(`Opened ${provLabel} OAuth login (listening on port 53682)`, "success");
+    return;
+  }
+  void ensureOAuthListener(provider, targetAccount, true);
+};
+
+export const startProviderOAuth = async (
+  provider = "google_drive",
+  targetAccount: HostAccount | null = null
+): Promise<void> => {
+  // Open window synchronously during user click to avoid popup blockers, then navigate to server-issued URL with valid CSRF state.
+  const popup = window.open("about:blank", "_blank");
+  const res = await ensureOAuthListener(provider, targetAccount, true);
+  const targetUrl =
+    (res && (res.auth_url || res.local_url)) ||
+    getProviderOAuthHref(
+      provider,
+      targetAccount,
+      false,
+      oauthFlowSignal.value,
+      formDataSignal.value
+    );
+  if (popup && !popup.closed) {
+    try {
+      popup.opener = null;
+      popup.location.href = targetUrl;
+    } catch (_) {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    }
+  } else if (targetUrl) {
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+  }
+};
+
+export const stopProviderOAuth = async (
+  provider = oauthFlowSignal.value.provider
+): Promise<void> => {
+  const stopRoute =
+    provider === "onedrive"
+      ? "onedrive-oauth-stop"
+      : provider === "dropbox"
+      ? "dropbox-oauth-stop"
+      : provider === "pcloud"
+      ? "pcloud-oauth-stop"
+      : "google_drive-oauth-stop";
+  try {
+    await hostGroup.get(stopRoute, {});
+  } catch (_) {}
+  oauthFlowSignal.value = { ...oauthFlowSignal.value, status: "idle", error: "" };
+};
+
+export const handleManualOAuthExchange = async (
+  provider = formDataSignal.value.hostname
+): Promise<void> => {
+  const code = oauthFlowSignal.value.manualCode.trim();
+  if (!code) {
+    showToast("Paste the redirected port 53682 URL, code, or rclone JSON token first", "error");
+    return;
+  }
+  const exchangeRoute =
+    provider === "onedrive"
+      ? "onedrive-oauth-exchange"
+      : provider === "dropbox"
+      ? "dropbox-oauth-exchange"
+      : provider === "pcloud"
+      ? "pcloud-oauth-exchange"
+      : "google_drive-oauth-exchange";
+  try {
+    const res = await hostGroup.get(exchangeRoute, {
+      code,
+      client_id: formDataSignal.value.client_id || "",
+      client_secret: formDataSignal.value.client_secret || "",
+      title: editingItemSignal.value ? editingItemSignal.value.title || "" : "",
+    });
+    if (res && res.status === "ok" && res.refresh_token) {
+      applyCapturedOAuthToken(res, provider);
+    } else {
+      showToast(res?.message || "Failed to exchange authorization code", "error");
+    }
+  } catch (err: any) {
+    showToast(`Code exchange error: ${err.message}`, "error");
+  }
+};
+
+export const toggleKeyVisibility = (key: string): void => {
+  visibleKeysSignal.value = {
+    ...visibleKeysSignal.value,
+    [key]: !visibleKeysSignal.value[key],
+  };
+};
+
+export const setEditingItem = (item: HostAccount | null): void => {
+  editingItemSignal.value = item;
+};
+
+export const handleOpenAddModal = (defaultHostname = "doodstream"): void => {
+  batch(() => {
+    setEditingItem(null);
+    formDataSignal.value = { ...EMPTY_FORM, hostname: defaultHostname };
+    modalOpenSignal.value = true;
+  });
+};
+
+export const handleOpenEditModal = (hostname: string, account: HostAccount): void => {
+  batch(() => {
+    setEditingItem(account);
+    formDataSignal.value = {
+      hostname,
+      oldTitle: account.title || "",
+      title: account.title || "",
+      email: account.email || "",
+      api_key: account.api_key || "",
+      username: account.username || "",
+      pass: account.pass || "",
+      refresh_token: account.refresh_token || "",
+      client_id: account.client_id || "",
+      client_secret: account.client_secret || "",
+      root_folder_id: account.root_folder_id || "",
+      cookie: account.cookie || "",
+      share_id: account.share_id || "",
+      share_pwd: account.share_pwd || "",
+      device_id: account.device_id || "",
+      two_fa: account.two_fa || "",
+      host: account.host || "",
+      port: Number(account.port) || 21,
+      secure: !!account.secure,
+    };
+    modalOpenSignal.value = true;
+  });
+};
+
+export const handleSaveAccount = async (e?: Event): Promise<void> => {
+  e?.preventDefault?.();
+  const form = formDataSignal.value;
+
+  if (!form.title || !form.title.trim()) {
+    showToast("Account title cannot be empty", "error");
+    return;
+  }
+
+  const endpoint = editingItemSignal.value ? "update" : "add";
+  const payload = { ...form };
+
+  try {
+    const res = await hostGroup.get(endpoint, payload);
+    if (res && res.status === "ok") {
+      showToast(
+        editingItemSignal.value
+          ? `Updated ${form.hostname} account '${form.title}'`
+          : `Added new ${form.hostname} account '${form.title}'`,
+        "success"
+      );
+      modalOpenSignal.value = false;
+      void fetchHosts();
+    } else {
+      showToast(res?.message || "Failed to save account", "error");
+    }
+  } catch (err: any) {
+    showToast(`Error: ${err.message}`, "error");
+  }
+};
+
+export const handleSaveHost = handleSaveAccount;
+
+export const handleOpenDeleteModal = (
+  hostname: string,
+  accountOrTitle: string | HostAccount | Record<string, any>
+): void => {
+  const title =
+    typeof accountOrTitle === "string"
+      ? accountOrTitle
+      : accountOrTitle?.title || accountOrTitle?.Title || "";
+  batch(() => {
+    itemToDeleteSignal.value = { hostname, title };
+    deleteModalOpenSignal.value = true;
+  });
+};
+
+export const handleConfirmDelete = async (): Promise<void> => {
+  const item = itemToDeleteSignal.value;
+  if (!item || !item.title) {
+    showToast("Invalid account selected for deletion", "error");
+    return;
+  }
+
+  isDeletingSignal.value = true;
+  try {
+    const res = await hostGroup.get("delete", {
+      hostname: item.hostname,
+      title: item.title,
+    });
+
+    if (res && res.status === "ok") {
+      showToast(`Deleted ${item.hostname} account '${item.title}'`, "success");
+      deleteModalOpenSignal.value = false;
+      itemToDeleteSignal.value = null;
+      void fetchHosts();
+    } else {
+      showToast(res?.message || "Failed to delete account", "error");
+    }
+  } catch (err: any) {
+    showToast(`Delete error: ${err.message}`, "error");
+  } finally {
+    isDeletingSignal.value = false;
+  }
+};
+
+export const confirmDelete = handleConfirmDelete;
+export const openAddModal = handleOpenAddModal;
+export const openEditModal = handleOpenEditModal;
+export const openDeleteModal = handleOpenDeleteModal;
+
+export const toggleVisibility = (key: string): void => {
+  visibleKeysSignal.value = {
+    ...visibleKeysSignal.value,
+    [key]: !visibleKeysSignal.value[key],
+  };
+};
+
+export const testConnection = async (hostname: string, account: HostAccount): Promise<void> => {
+  const key = `${hostname}-${account.title}`;
+  testingItemSignal.value = key;
+  try {
+    const endpoint = `${hostname}-files`;
+    const res = await hostGroup.get(endpoint, { title: account.title });
+    if (res && res.status === "ok") {
+      showToast(
+        `Connection to ${account.title} (${hostname}) verified successfully!`,
+        "success"
+      );
+    } else {
+      showToast(`Connection failed: ${res?.message || "Invalid credentials"}`, "error");
+    }
+  } catch (err: any) {
+    showToast(`Connection test failed: ${err.message}`, "error");
+  } finally {
+    testingItemSignal.value = null;
+  }
+};
+
+export const initWebSocketListeners = (): (() => void) => {
+  void fetchHosts();
+
+  const onGDriveOAuthComplete = (msg: any) => {
+    applyCapturedOAuthToken(msg, "google_drive");
+  };
+  const onOneDriveOAuthComplete = (msg: any) => {
+    applyCapturedOAuthToken(msg, "onedrive");
+  };
+  const onDropboxOAuthComplete = (msg: any) => {
+    applyCapturedOAuthToken(msg, "dropbox");
+  };
+  const onPCloudOAuthComplete = (msg: any) => {
+    applyCapturedOAuthToken(msg, "pcloud");
+  };
+  const onSocketOpen = () => {
+    void fetchHosts();
+  };
+
+  ws.on("host/google_drive-oauth-complete", onGDriveOAuthComplete);
+  ws.on("host/onedrive-oauth-complete", onOneDriveOAuthComplete);
+  ws.on("host/dropbox-oauth-complete", onDropboxOAuthComplete);
+  ws.on("host/pcloud-oauth-complete", onPCloudOAuthComplete);
+  ws.on("ws/open", onSocketOpen);
+
+  // Poll OAuth session status while waiting for browser callback on 53682
+  const timer = setInterval(async () => {
+    if (oauthFlowSignal.value.status !== "pending") return;
+    const prov = oauthFlowSignal.value.provider || "google_drive";
+    const statusRoute =
+      prov === "onedrive"
+        ? "onedrive-oauth-status"
+        : prov === "dropbox"
+        ? "dropbox-oauth-status"
+        : prov === "pcloud"
+        ? "pcloud-oauth-status"
+        : "google_drive-oauth-status";
+    try {
+      const res = await hostGroup.get(statusRoute, {});
+      const sess = res?.session;
+      if (!sess) return;
+      if (sess.status === "completed" && (sess.refresh_token || sess.access_token)) {
+        applyCapturedOAuthToken(
+          {
+            provider: prov,
+            status: "completed",
+            refresh_token: sess.refresh_token || sess.access_token,
+            hostname: sess.hostname,
+            drive_id: sess.drive_id,
+            user_email: sess.user_email,
+            target_title: sess.target_title,
+            auto_saved: !!sess.target_title && !modalOpenSignal.value,
+          },
+          prov
+        );
+      } else if (sess.status === "error") {
+        applyCapturedOAuthToken(
+          {
+            provider: prov,
+            status: "error",
+            error: sess.error || "OAuth error",
+          },
+          prov
+        );
+      }
+    } catch (_) {}
+  }, 2000);
+
+  return () => {
+    clearInterval(timer);
+    ws.off("host/google_drive-oauth-complete", onGDriveOAuthComplete);
+    ws.off("host/onedrive-oauth-complete", onOneDriveOAuthComplete);
+    ws.off("host/dropbox-oauth-complete", onDropboxOAuthComplete);
+    ws.off("host/pcloud-oauth-complete", onPCloudOAuthComplete);
+    ws.off("ws/open", onSocketOpen);
+  };
+};
+
+// --- Export & Import Signals ---
+export const exportModalOpenSignal = signal<boolean>(false);
+export const selectedExportHostsSignal = signal<string[]>([]); // array of host keys, empty = all
+export const exportingLoadingSignal = signal<boolean>(false);
+
+export const importModalOpenSignal = signal<boolean>(false);
+export const importRawJSONSignal = signal<string>("");
+export const importParsedConfigSignal = signal<ParsedImportConfig | null>(null);
+export const importSelectedHostsSignal = signal<Record<string, boolean>>({});
+export const importSelectedAccountsSignal = signal<Record<string, Record<string, boolean>>>({});
+export const importModeSignal = signal<"merge" | "replace">("merge");
+export const importingLoadingSignal = signal<boolean>(false);
+
+export const openExportModal = (): void => {
+  const hosts = hostsSignal.value;
+  const initial: string[] = [];
+  if (hosts) {
+    Object.keys(hosts).forEach((k) => {
+      if ((hosts[k]?.upload?.length ?? 0) > 0) {
+        initial.push(k);
+      }
+    });
+  }
+  selectedExportHostsSignal.value = initial;
+  exportModalOpenSignal.value = true;
+};
+
+export const closeExportModal = (): void => {
+  exportModalOpenSignal.value = false;
+};
+
+export const toggleExportHost = (hostKey: string): void => {
+  const current = [...selectedExportHostsSignal.value];
+  const idx = current.indexOf(hostKey);
+  if (idx >= 0) {
+    current.splice(idx, 1);
+  } else {
+    current.push(hostKey);
+  }
+  selectedExportHostsSignal.value = current;
+};
+
+export const selectAllExportHosts = (selectAll = true): void => {
+  const hosts = hostsSignal.value;
+  if (!selectAll || !hosts) {
+    selectedExportHostsSignal.value = [];
+    return;
+  }
+  const all: string[] = [];
+  Object.keys(hosts).forEach((k) => {
+    if ((hosts[k]?.upload?.length ?? 0) > 0) {
+      all.push(k);
+    }
+  });
+  selectedExportHostsSignal.value = all;
+};
+
+export const downloadExportConfig = async (): Promise<void> => {
+  exportingLoadingSignal.value = true;
+  try {
+    const selected = selectedExportHostsSignal.value;
+    const res = await hostGroup.get("export-config", { hosts: selected });
+    if (res && res.status === "ok") {
+      const dataStr =
+        "data:text/json;charset=utf-8," +
+        encodeURIComponent(JSON.stringify(res.config, null, 2));
+      const downloadAnchor = document.createElement("a");
+      downloadAnchor.setAttribute("href", dataStr);
+      downloadAnchor.setAttribute("download", res.filename || "uploaderplus-hosts.json");
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      showToast(`Exported host configuration to ${res.filename}`, "success");
+      exportModalOpenSignal.value = false;
+    } else {
+      showToast(res?.message || "Failed to export config", "error");
+    }
+  } catch (err: any) {
+    showToast(`Export error: ${err.message}`, "error");
+  } finally {
+    exportingLoadingSignal.value = false;
+  }
+};
+
+export const copyExportConfig = async (): Promise<void> => {
+  exportingLoadingSignal.value = true;
+  try {
+    const selected = selectedExportHostsSignal.value;
+    const res = await hostGroup.get("export-config", { hosts: selected });
+    if (res && res.status === "ok") {
+      const jsonText = JSON.stringify(res.config, null, 2);
+      await navigator.clipboard.writeText(jsonText);
+      showToast("Copied host configuration JSON to clipboard!", "success");
+    } else {
+      showToast(res?.message || "Failed to export config", "error");
+    }
+  } catch (err: any) {
+    showToast(`Copy error: ${err.message}`, "error");
+  } finally {
+    exportingLoadingSignal.value = false;
+  }
+};
+
+export const openImportModal = (): void => {
+  importRawJSONSignal.value = "";
+  importParsedConfigSignal.value = null;
+  importSelectedHostsSignal.value = {};
+  importSelectedAccountsSignal.value = {};
+  importModeSignal.value = "merge";
+  importModalOpenSignal.value = true;
+};
+
+export const closeImportModal = (): void => {
+  importModalOpenSignal.value = false;
+  importParsedConfigSignal.value = null;
+};
+
+export const parseImportJSON = (rawText: string): void => {
+  importRawJSONSignal.value = rawText;
+  if (!rawText || !rawText.trim()) {
+    importParsedConfigSignal.value = null;
+    importSelectedHostsSignal.value = {};
+    importSelectedAccountsSignal.value = {};
+    return;
+  }
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("JSON must be a valid host configuration object");
+    }
+    const hostEntries: Record<string, ParsedImportHostEntry> = {};
+    const selectedHosts: Record<string, boolean> = {};
+    const selectedAccounts: Record<string, Record<string, boolean>> = {};
+    let totalAccounts = 0;
+
+    Object.keys(parsed).forEach((k) => {
+      const hLower = k.toLowerCase().trim();
+      const val = parsed[k];
+      let uploads: HostAccount[] = [];
+      if (Array.isArray(val)) {
+        uploads = val;
+      } else if (val && Array.isArray(val.upload)) {
+        uploads = val.upload;
+      }
+      if (uploads.length > 0) {
+        hostEntries[hLower] = {
+          key: hLower,
+          upload_url: val?.upload_url || "",
+          accounts: uploads,
+        };
+        selectedHosts[hLower] = true;
+        selectedAccounts[hLower] = {};
+        uploads.forEach((acc) => {
+          if (acc.title) {
+            selectedAccounts[hLower][acc.title] = true;
+            totalAccounts++;
+          }
+        });
+      }
+    });
+
+    if (Object.keys(hostEntries).length === 0) {
+      importParsedConfigSignal.value = {
+        error: "No host accounts found in this JSON structure",
+        hosts: {},
+        totalAccounts: 0,
+      };
+      return;
+    }
+
+    importSelectedHostsSignal.value = selectedHosts;
+    importSelectedAccountsSignal.value = selectedAccounts;
+    importParsedConfigSignal.value = {
+      error: null,
+      hosts: hostEntries,
+      totalAccounts,
+      raw: parsed,
+    };
+  } catch (err: any) {
+    importParsedConfigSignal.value = {
+      error: `Invalid JSON: ${err.message}`,
+      hosts: {},
+      totalAccounts: 0,
+    };
+  }
+};
+
+export const handleImportFile = (file: File | null | undefined): void => {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    parseImportJSON(String(e.target?.result ?? ""));
+  };
+  reader.readAsText(file);
+};
+
+export const toggleImportHost = (hostKey: string, isChecked: boolean): void => {
+  const currentHosts = { ...importSelectedHostsSignal.value };
+  currentHosts[hostKey] = isChecked;
+  importSelectedHostsSignal.value = currentHosts;
+
+  const currentAccounts = { ...importSelectedAccountsSignal.value };
+  const parsed = importParsedConfigSignal.value?.hosts?.[hostKey];
+  if (parsed?.accounts) {
+    const nextAccMap: Record<string, boolean> = { ...(currentAccounts[hostKey] || {}) };
+    parsed.accounts.forEach((acc) => {
+      if (acc.title) {
+        nextAccMap[acc.title] = isChecked;
+      }
+    });
+    currentAccounts[hostKey] = nextAccMap;
+    importSelectedAccountsSignal.value = currentAccounts;
+  }
+};
+
+export const toggleImportAccount = (
+  hostKey: string,
+  accountTitle: string,
+  isChecked: boolean
+): void => {
+  const currentAccounts = { ...importSelectedAccountsSignal.value };
+  const nextAccMap: Record<string, boolean> = { ...(currentAccounts[hostKey] || {}) };
+  nextAccMap[accountTitle] = isChecked;
+  currentAccounts[hostKey] = nextAccMap;
+  importSelectedAccountsSignal.value = currentAccounts;
+
+  const anySelected = Object.values(nextAccMap).some(Boolean);
+  const currentHosts = { ...importSelectedHostsSignal.value };
+  currentHosts[hostKey] = anySelected;
+  importSelectedHostsSignal.value = currentHosts;
+};
+
+export const selectAllImport = (selectAll = true): void => {
+  const parsed = importParsedConfigSignal.value;
+  if (!parsed || !parsed.hosts) return;
+  const hosts: Record<string, boolean> = {};
+  const accounts: Record<string, Record<string, boolean>> = {};
+  Object.keys(parsed.hosts).forEach((hKey) => {
+    hosts[hKey] = selectAll;
+    accounts[hKey] = {};
+    parsed.hosts[hKey].accounts.forEach((acc) => {
+      if (acc.title) {
+        accounts[hKey][acc.title] = selectAll;
+      }
+    });
+  });
+  importSelectedHostsSignal.value = hosts;
+  importSelectedAccountsSignal.value = accounts;
+};
+
+export const applyImportConfig = async (): Promise<void> => {
+  const parsed = importParsedConfigSignal.value;
+  if (!parsed || parsed.error || !parsed.raw) {
+    showToast("Please provide a valid host configuration JSON file", "error");
+    return;
+  }
+
+  const selectedHostsMap = importSelectedHostsSignal.value;
+  const selectedHostsList = Object.keys(selectedHostsMap).filter((k) => selectedHostsMap[k]);
+
+  if (selectedHostsList.length === 0) {
+    showToast("Please select at least one host provider to import", "error");
+    return;
+  }
+
+  const selectedAccountsMap = importSelectedAccountsSignal.value;
+  const filteredAccountsMap: Record<string, string[]> = {};
+  let totalCount = 0;
+
+  selectedHostsList.forEach((hKey) => {
+    const accMap = selectedAccountsMap[hKey] || {};
+    const titles = Object.keys(accMap).filter((t) => accMap[t]);
+    filteredAccountsMap[hKey] = titles;
+    totalCount += titles.length;
+  });
+
+  if (totalCount === 0) {
+    showToast("Please select at least one account to import", "error");
+    return;
+  }
+
+  importingLoadingSignal.value = true;
+  try {
+    const payload = {
+      config: parsed.raw,
+      selected_hosts: selectedHostsList,
+      selected_accounts: filteredAccountsMap,
+      mode: importModeSignal.value || "merge",
+    };
+
+    const res = await hostGroup.get("import-config", payload);
+    if (res && res.status === "ok") {
+      showToast(res.message || `Successfully imported ${totalCount} account(s)!`, "success");
+      importModalOpenSignal.value = false;
+      void fetchHosts();
+    } else {
+      showToast(res?.message || "Failed to import host configuration", "error");
+    }
+  } catch (err: any) {
+    showToast(`Import error: ${err.message}`, "error");
+  } finally {
+    importingLoadingSignal.value = false;
+  }
+};

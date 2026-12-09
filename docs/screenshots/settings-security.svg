@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 860" fill="none">
+  <defs>
+    <linearGradient id="logoG" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/><stop offset="50%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect width="1440" height="860" rx="16" fill="#0B0F19"/>
+  <rect x="0.5" y="0.5" width="1439" height="859" rx="15.5" stroke="#1E293B"/>
+
+  <!-- Sidebar -->
+  <rect x="0" y="0" width="224" height="860" rx="16" fill="#090D16"/>
+  <rect x="208" y="0" width="16" height="860" fill="#090D16"/>
+  <line x1="224" y1="0" x2="224" y2="860" stroke="#1E293B"/>
+  <g transform="translate(18, 20)">
+    <rect width="34" height="34" rx="10" fill="url(#logoG)"/>
+    <text x="17" y="22" text-anchor="middle" fill="#FFF" font-size="13" font-weight="800" class="f">U+</text>
+    <text x="44" y="16" fill="#F8FAFC" font-size="14" font-weight="800" class="f">Uploader Plus</text>
+    <text x="44" y="31" fill="#34D399" font-size="10" class="m">● v2.0 STABLE</text>
+  </g>
+  <g font-size="12.5" class="f">
+    <text x="40" y="114" fill="#94A3B8">Dashboard</text>
+    <text x="40" y="152" fill="#94A3B8">Download Manager</text>
+    <text x="40" y="190" fill="#94A3B8">Upload Manager</text>
+    <text x="40" y="228" fill="#94A3B8">Local Files</text>
+    <text x="40" y="266" fill="#94A3B8">Cloud Files</text>
+    <text x="40" y="316" fill="#94A3B8">Auto Motion</text>
+    <text x="40" y="354" fill="#94A3B8">Host Manager</text>
+    <rect x="10" y="372" width="204" height="36" rx="10" fill="#4F46E5" fill-opacity="0.2" stroke="#6366F1" stroke-opacity="0.45"/>
+    <text x="40" y="395" fill="#E0E7FF" font-weight="700">Settings &amp; Security</text>
+  </g>
+
+  <!-- Main Content -->
+  <g transform="translate(254, 24)">
+    <text x="0" y="26" fill="#FFFFFF" font-size="22" font-weight="800" class="f">Engine Settings, Limits &amp; Security</text>
+    <text x="0" y="46" fill="#94A3B8" font-size="12" class="f">Live hot-reload configuration (config.toml) · Token-bucket bandwidth limits · Bcrypt Web Console auth</text>
+    <rect x="920" y="6" width="108" height="34" rx="10" fill="#0F172A" stroke="#334155"/><text x="974" y="27" text-anchor="middle" fill="#CBD5E1" font-size="11.5" font-weight="700" class="f">Reset Defaults</text>
+    <rect x="1038" y="6" width="120" height="34" rx="10" fill="#10B981"/><text x="1098" y="27" text-anchor="middle" fill="#FFFFFF" font-size="11.5" font-weight="800" class="f">Save &amp; Apply</text>
+    <line x1="0" y1="64" x2="1158" y2="64" stroke="#1E293B"/>
+
+    <!-- Tabs -->
+    <g transform="translate(0, 82)" font-size="11.5" font-weight="700" class="f">
+      <rect width="128" height="34" rx="10" fill="#4F46E5"/><text x="64" y="21" text-anchor="middle" fill="#FFF">HTTP &amp; HLS</text>
+      <rect x="138" width="128" height="34" rx="10" fill="#0D1424" stroke="#1E293B"/><text x="202" y="21" text-anchor="middle" fill="#94A3B8">BitTorrent</text>
+      <rect x="276" width="144" height="34" rx="10" fill="#0D1424" stroke="#1E293B"/><text x="348" y="21" text-anchor="middle" fill="#94A3B8">Limits &amp; Queue</text>
+      <rect x="430" width="128" height="34" rx="10" fill="#0D1424" stroke="#1E293B"/><text x="494" y="21" text-anchor="middle" fill="#94A3B8">Storage</text>
+      <rect x="568" width="144" height="34" rx="10" fill="#0D1424" stroke="#1E293B"/><text x="640" y="21" text-anchor="middle" fill="#94A3B8">Security &amp; Auth</text>
+    </g>
+
+    <!-- Two Column Cards -->
+    <g transform="translate(0, 136)">
+      <!-- Left: HTTP & Concurrency -->
+      <rect width="568" height="360" rx="16" fill="#0D1424" stroke="#1E293B"/>
+      <text x="22" y="34" fill="#FFFFFF" font-size="15" font-weight="700" class="f">Multi-Segment HTTP &amp; Bandwidth Tuning</text>
+      <text x="22" y="54" fill="#94A3B8" font-size="11.5" class="f">Applied immediately to active downloaders &amp; upload queues</text>
+
+      <g transform="translate(22, 78)">
+        <text y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">DEFAULT CONNECTIONS / TASK</text>
+        <rect y="20" width="250" height="36" rx="9" fill="#090D16" stroke="#1E293B"/><text x="14" y="42" fill="#F8FAFC" font-size="12.5" class="m">8</text>
+        <text x="274" y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">MAX DYNAMIC SEGMENTS</text>
+        <rect x="274" y="20" width="250" height="36" rx="9" fill="#090D16" stroke="#1E293B"/><text x="288" y="42" fill="#F8FAFC" font-size="12.5" class="m">32</text>
+
+        <g transform="translate(0, 74)">
+          <text y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">MAX ACTIVE DOWNLOADS</text>
+          <rect y="20" width="250" height="36" rx="9" fill="#090D16" stroke="#1E293B"/><text x="14" y="42" fill="#F8FAFC" font-size="12.5" class="m">5</text>
+          <text x="274" y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">MAX ACTIVE UPLOADS</text>
+          <rect x="274" y="20" width="250" height="36" rx="9" fill="#090D16" stroke="#1E293B"/><text x="288" y="42" fill="#F8FAFC" font-size="12.5" class="m">5</text>
+        </g>
+
+        <g transform="translate(0, 148)">
+          <text y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">GLOBAL DOWNLOAD LIMIT (BYTES/S)</text>
+          <rect y="20" width="250" height="36" rx="9" fill="#090D16" stroke="#1E293B"/><text x="14" y="42" fill="#34D399" font-size="12.5" class="m">0 (Unlimited)</text>
+          <text x="274" y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">GLOBAL UPLOAD LIMIT (BYTES/S)</text>
+          <rect x="274" y="20" width="250" height="36" rx="9" fill="#090D16" stroke="#1E293B"/><text x="288" y="42" fill="#38BDF8" font-size="12.5" class="m">0 (Unlimited)</text>
+        </g>
+
+        <g transform="translate(0, 224)">
+          <rect width="524" height="40" rx="10" fill="#10B981" fill-opacity="0.1" stroke="#10B981" stroke-opacity="0.3"/>
+          <text x="16" y="25" fill="#34D399" font-size="12" font-weight="700" class="f">✓ Dynamic Work-Stealing Segment Splitting Enabled (Min 1 MB)</text>
+        </g>
+      </g>
+
+      <!-- Right: Security & Web Console Auth -->
+      <g transform="translate(590, 0)">
+        <rect width="568" height="360" rx="16" fill="#0D1424" stroke="#1E293B"/>
+        <text x="22" y="34" fill="#FFFFFF" font-size="15" font-weight="700" class="f">Web Console Security &amp; Session Guard</text>
+        <text x="22" y="54" fill="#94A3B8" font-size="11.5" class="f">Bcrypt-hashed credentials in SQLite with instant WebSocket revocation</text>
+
+        <g transform="translate(22, 78)">
+          <rect width="524" height="58" rx="12" fill="#090D16" stroke="#1E293B"/>
+          <circle cx="24" cy="29" r="6" fill="#10B981"/>
+          <text x="42" y="25" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">Authentication Active (SQLite Bcrypt Store)</text>
+          <text x="42" y="44" fill="#64748B" font-size="11" class="m">Username: admin · Active Sessions: 1 · SameSite=Lax</text>
+
+          <g transform="translate(0, 74)">
+            <text y="12" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">SECURITY CONTROLS</text>
+            <rect y="22" width="524" height="42" rx="10" fill="#0F172A" stroke="#1E293B"/>
+            <text x="14" y="48" fill="#E2E8F0" font-size="12" class="f">✓ Fail-closed auth middleware &amp; 128-bit cryptographic session tokens</text>
+            <rect y="74" width="524" height="42" rx="10" fill="#0F172A" stroke="#1E293B"/>
+            <text x="14" y="100" fill="#E2E8F0" font-size="12" class="f">✓ Symlink-safe path jailing on File Explorer &amp; upload endpoints</text>
+            <rect y="126" width="524" height="42" rx="10" fill="#0F172A" stroke="#1E293B"/>
+            <text x="14" y="152" fill="#E2E8F0" font-size="12" class="f">✓ CSRF state verification on all OAuth 2.0 callback listeners</text>
+            <rect y="178" width="524" height="42" rx="10" fill="#0F172A" stroke="#1E293B"/>
+            <text x="14" y="204" fill="#E2E8F0" font-size="12" class="f">✓ Immediate WebSocket disconnect on logout or credential rotation</text>
+          </g>
+        </g>
+      </g>
+    </g>
+
+    <!-- Bottom Diagnostics Card -->
+    <g transform="translate(0, 516)">
+      <rect width="1158" height="290" rx="16" fill="#0D1424" stroke="#1E293B"/>
+      <text x="22" y="34" fill="#FFFFFF" font-size="15" font-weight="700" class="f">SockR WebSocket RPC Diagnostics</text>
+      <rect x="1014" y="16" width="122" height="32" rx="9" fill="#6366F1"/><text x="1075" y="36" text-anchor="middle" fill="#FFF" font-size="11.5" font-weight="700" class="f">⚡ Run Ping Test</text>
+
+      <g transform="translate(22, 62)">
+        <rect width="1114" height="204" rx="12" fill="#090D16" stroke="#1E293B"/>
+        <g font-size="11.5" class="m">
+          <text x="18" y="32" fill="#34D399">[19:42:10] [OK]   SockR WS RPC round-trip: 4 ms (req_id correlated)</text>
+          <text x="18" y="60" fill="#38BDF8">[19:42:10] [INFO] Active SQLite WAL DB: ./data/downloads.db (busy_timeout=5000ms)</text>
+          <text x="18" y="88" fill="#A5B4FC">[19:42:10] [INFO] Subscribed Topics: downloads, uploads, telemetry, automotion</text>
+          <text x="18" y="116" fill="#34D399">[19:42:10] [OK]   Host Vault hydrated: 12 accounts across 20 native Go drivers</text>
+          <text x="18" y="144" fill="#CBD5E1">[19:42:10] [INFO] BitTorrent Client: PEX=true UPnP=true MaxPeers=80</text>
+          <text x="18" y="172" fill="#34D399">[19:42:10] [OK]   All subsystems healthy · Zero memory leaks · Ready for production</text>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
