@@ -5,7 +5,7 @@ param(
     [string]$Target = "all",
     [ValidateSet("all", "amd64", "x64", "arm64", "386", "x86")]
     [string]$Arch = "all",
-    [string]$Version = "2.0.0",
+    [string]$Version = "1.0.0-beta",
     [switch]$SkipFrontend
 )
 

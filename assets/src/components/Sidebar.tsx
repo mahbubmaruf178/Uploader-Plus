@@ -30,7 +30,7 @@ export interface SidebarProps {
 
 export function Sidebar(props: SidebarProps): JSX.Element {
   const [wsState, setWsState] = createSignal<"connecting" | "connected" | "disconnected">("connecting");
-  const [appVersion, setAppVersion] = createSignal("2.0.0");
+  const [appVersion, setAppVersion] = createSignal("1.0.0-beta");
   const [checkingUpdate, setCheckingUpdate] = createSignal(false);
   const [updateStatusMsg, setUpdateStatusMsg] = createSignal<{ type: string; text: string } | null>(null);
   const [updateInfo, setUpdateInfo] = createSignal<Record<string, any> | null>(null);
@@ -132,7 +132,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             <div class="flex items-center gap-2 mt-1.5">
               <span class="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
               <span class="text-[9.5px] font-semibold font-mono tracking-wider uppercase text-slate-400 truncate">
-                v{appVersion()} • Stable
+                v{appVersion()} • {appVersion().includes("-") ? "Beta" : "Stable"}
               </span>
             </div>
           </div>

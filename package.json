@@ -1,7 +1,7 @@
 {
   "name": "uploader-plus-assets",
   "private": true,
-  "version": "2.0.0",
+  "version": "1.0.0-beta",
   "type": "module",
   "description": "SolidJS + TypeScript + Tailwind CSS v4 frontend for Uploader Plus (built into assets/dist/ and embedded into Go)",
   "scripts": {

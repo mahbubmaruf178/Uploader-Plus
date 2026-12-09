@@ -33,7 +33,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}".TrimStart("v")
-          if (-not $ver -or $ver -eq "master") { $ver = "2.0.0" }
+          if (-not $ver -or $ver -eq "main" -or $ver -eq "master") { $ver = "1.0.0-beta" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $winLdflags = "-s -w -H=windowsgui -X uploaderplus/internal/version.Current=$ver -X uploaderplus/internal/cli.Version=$ver"
           foreach ($arch in @("amd64", "arm64", "386")) {
@@ -80,7 +80,7 @@ jobs:
       - name: Build Linux Native Desktop (amd64) + Headless Multi-Arch Binaries
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [[ -z "$VER" || "$VER" == "master" ]]; then VER="2.0.0"; fi
+          if [[ -z "$VER" || "$VER" == "main" || "$VER" == "master" ]]; then VER="1.0.0-beta"; fi
           mkdir -p dist
           LDFLAGS="-s -w -X uploaderplus/internal/version.Current=${VER} -X uploaderplus/internal/cli.Version=${VER}"
           CGO_ENABLED=1 go build -trimpath -tags webkit2_41 -ldflags "${LDFLAGS}" -o dist/uploaderplus-linux-amd64 .
@@ -98,6 +98,8 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -110,7 +112,9 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "Uploader Plus ${{ github.ref_name }}"
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: RELEASE_NOTES.md
           files: |
             release-assets/uploaderplus-*
             release-assets/checksums.txt

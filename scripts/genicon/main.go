@@ -27,7 +27,7 @@ const (
 
 const appManifestXML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="com.uploaderplus.desktop" version="2.0.0.0"/>
+  <assemblyIdentity type="win32" name="com.uploaderplus.desktop" version="1.0.0.0"/>
   <description>Uploader Plus — Multi-Protocol Download Engine &amp; Cloud Automation Control Plane</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

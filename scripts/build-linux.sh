@@ -2,7 +2,7 @@
 set -euo pipefail
 
 MODE="${1:-auto}"
-VERSION="${VERSION:-2.0.0}"
+VERSION="${VERSION:-1.0.0-beta}"
 LDFLAGS="-s -w -X uploaderplus/internal/version.Current=${VERSION} -X uploaderplus/internal/cli.Version=${VERSION}"
 
 normalize_arch() {
