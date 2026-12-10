@@ -138,7 +138,7 @@ func persistFreshEntry[T any](cacheKey, canonHost, title, accID, normFolder stri
 	putMemoryEntryLocked(cacheKey, entry, entry.CachedAt)
 	hostListCacheMu.Unlock()
 
-	// 2. Persist to L2 SQLite cache in downloads.db
+	// 2. Persist to L2 SQLite cache in uploaderplus.db
 	if err := saveSQLiteCacheEntry(cacheKey, &entry); err != nil {
 		logger.Warnf("[HostCache] Failed to persist cache entry to sqlite (%s): %v", cacheKey, err)
 	}
@@ -147,13 +147,13 @@ func persistFreshEntry[T any](cacheKey, canonHost, title, accID, normFolder stri
 }
 
 // CachedHostList returns cached folder/file listing results when fresh, coalesces concurrent identical requests,
-// and stores fresh results in both L1 memory and L2 SQLite cache (data/downloads.db).
+// and stores fresh results in both L1 memory and L2 SQLite cache (data/uploaderplus.db).
 func CachedHostList[T any](hostname string, cfg *config.UploadConfig, folderID string, noCache []bool, fetchFn func() (T, error)) (T, error) {
 	accID, title := accountCacheIdentityFromConfig(cfg)
 	return CachedHostListWithIdentity[T](hostname, accID, title, folderID, noCache, fetchFn)
 }
 
-// CachedHostListWithIdentity looks up cached listings by identity, using L1 memory cache and L2 SQLite cache in downloads.db.
+// CachedHostListWithIdentity looks up cached listings by identity, using L1 memory cache and L2 SQLite cache in uploaderplus.db.
 func CachedHostListWithIdentity[T any](hostname, accID, title, folderID string, noCache []bool, fetchFn func() (T, error)) (T, error) {
 	canonHost := canonicalHostName(hostname)
 	normFolder := normalizeCacheFolderID(folderID)
@@ -171,7 +171,7 @@ func CachedHostListWithIdentity[T any](hostname, accID, title, folderID string, 
 			staleRaw = stale
 		}
 
-		// 2. Check L2 SQLite cache in downloads.db (persists across restarts)
+		// 2. Check L2 SQLite cache in uploaderplus.db (persists across restarts)
 		if len(staleRaw) == 0 {
 			if val, stale, hit := lookupSQLiteEntry[T](cacheKey, canonHost, title, normFolder, now); hit {
 				return val, nil

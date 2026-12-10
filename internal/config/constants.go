@@ -4,6 +4,6 @@ package config
 const (
 	DefaultAppConfigPath  = "./config.toml"
 	DefaultHostConfigPath = "./host.json"
-	DefaultDBPath         = "./data/downloads.db"
+	DefaultDBPath         = "./data/uploaderplus.db"
 	DefaultDownloadSubDir = "UploaderPlus"
 )

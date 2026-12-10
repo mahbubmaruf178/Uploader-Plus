@@ -140,7 +140,7 @@ func getDefaultCache() *SQLiteCache {
 	defer defaultCacheMu.Unlock()
 
 	if defaultCache == nil {
-		c, err := NewSQLiteCache("./data/downloads.db")
+		c, err := NewSQLiteCache("./data/uploaderplus.db")
 		if err != nil {
 			logger.Errorf("[Requests] getDefaultCache: NewSQLiteCache failed: %v", err)
 			panic(fmt.Sprintf("requests: unable to initialize default cache: %v", err))

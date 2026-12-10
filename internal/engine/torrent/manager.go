@@ -110,7 +110,7 @@ func InitManager() error {
 	var initErr error
 	initOnce.Do(func() {
 		downloadDir := config.GetDownloadDir()
-		m, err := NewTorrentManager(downloadDir, "./data/downloads.db")
+		m, err := NewTorrentManager(downloadDir, "./data/uploaderplus.db")
 		if err != nil {
 			logger.Errorf("[Torrent] InitManager: NewTorrentManager failed: %v", err)
 			initErr = err

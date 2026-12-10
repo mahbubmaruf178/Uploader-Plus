@@ -60,6 +60,31 @@ func (r *Repository) DB() *sql.DB {
 	return r.db
 }
 
+// migrateLegacyDBPath transparently renames legacy "downloads.db" (and its WAL/SHM sidecars)
+// to "uploaderplus.db" when the new path does not exist yet so existing users keep all data.
+func migrateLegacyDBPath(dbPath string) {
+	if !strings.EqualFold(filepath.Base(dbPath), "uploaderplus.db") {
+		return
+	}
+	if _, err := os.Stat(dbPath); err == nil {
+		return
+	}
+	legacyPath := filepath.Join(filepath.Dir(dbPath), "downloads.db")
+	if _, err := os.Stat(legacyPath); err != nil {
+		return
+	}
+	if err := os.Rename(legacyPath, dbPath); err != nil {
+		logger.Warnf("[Persistence] Could not migrate legacy DB %s -> %s: %v", legacyPath, dbPath, err)
+		return
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(legacyPath + suffix); err == nil {
+			_ = os.Rename(legacyPath+suffix, dbPath+suffix)
+		}
+	}
+	logger.Infof("[Persistence] Migrated legacy database %s -> %s", legacyPath, dbPath)
+}
+
 // NewRepository initializes a SQLite database connection and runs migrations.
 func NewRepository(dbPath string) (*Repository, error) {
 	dir := filepath.Dir(dbPath)
@@ -67,6 +92,8 @@ func NewRepository(dbPath string) (*Repository, error) {
 		logger.Errorf("[Persistence] NewRepository: os.MkdirAll failed: %v", err)
 		return nil, fmt.Errorf("failed to create database directory %s: %w", dir, err)
 	}
+
+	migrateLegacyDBPath(dbPath)
 
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {

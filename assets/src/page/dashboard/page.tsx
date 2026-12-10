@@ -220,7 +220,7 @@ export function Dashboard(): JSX.Element {
       local_video_count: 0,
       local_video_bytes: 0,
       disk_free_bytes: 0,
-      db_path: "./data/downloads.db",
+      db_path: "./data/uploaderplus.db",
     },
     config: null,
     timestamp: "",

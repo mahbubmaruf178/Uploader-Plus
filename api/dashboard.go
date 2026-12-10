@@ -405,7 +405,7 @@ func handleDashboardStats(c *sockr.Ctx) {
 			"ram_free_bytes":    sys.RAM.FreeBytes,
 			"ram_used_percent":  sys.RAM.UsedPercent,
 			"download_dir":      dlRoot,
-			"db_path":           "./data/downloads.db",
+			"db_path":           "./data/uploaderplus.db",
 		},
 		"config": safeAppCfg,
 	})

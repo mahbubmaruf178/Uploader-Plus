@@ -18,7 +18,7 @@ var (
 	// L2 SQLite persistent storage
 	cacheDB           *sql.DB
 	cacheDBMu         sync.RWMutex
-	cacheDBPath       = "./data/downloads.db"
+	cacheDBPath       = "./data/uploaderplus.db"
 	cacheDBIsExternal bool
 )
 
@@ -57,7 +57,7 @@ func getCacheDB() (*sql.DB, error) {
 
 	p := cacheDBPath
 	if p == "" {
-		p = "./data/downloads.db"
+		p = "./data/uploaderplus.db"
 		cacheDBPath = p
 	}
 

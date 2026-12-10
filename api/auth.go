@@ -161,7 +161,7 @@ func resolveCredentials() (username string, secret string, source string) {
 	return user, pass, "config"
 }
 
-// InitAuthStore ensures admin credentials are stored as a bcrypt hash in SQLite (data/downloads.db).
+// InitAuthStore ensures admin credentials are stored as a bcrypt hash in SQLite (data/uploaderplus.db).
 // On first startup, it migrates any existing AuthUsername/AuthPassword from config.toml (plain, obscured,
 // or bcrypt) into SQLite and removes the credentials from config.toml so no secrets remain on disk there.
 func InitAuthStore() {
@@ -576,7 +576,7 @@ type ChangeCredentialsRequest struct {
 }
 
 // HandleChangeCredentials verifies the current password and updates credentials using a one-way bcrypt hash
-// stored in SQLite (data/downloads.db), or falls back to config.toml if SQLite is not attached.
+// stored in SQLite (data/uploaderplus.db), or falls back to config.toml if SQLite is not attached.
 func HandleChangeCredentials(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 

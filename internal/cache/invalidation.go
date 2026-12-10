@@ -36,7 +36,7 @@ func triggerMegaInvalidateHook(cfg ...*config.UploadConfig) {
 }
 
 // InvalidateHostAccountCache evicts all cached folder/file listings for a given host provider
-// from both L1 memory and L2 SQLite cache in downloads.db.
+// from both L1 memory and L2 SQLite cache in uploaderplus.db.
 // If title is empty, all accounts under that hostname are invalidated.
 func InvalidateHostAccountCache(hostname string, title ...string) {
 	canonHost := canonicalHostName(hostname)
@@ -56,7 +56,7 @@ func InvalidateHostAccountCache(hostname string, title ...string) {
 	}
 	hostListCacheMu.Unlock()
 
-	// 2. Evict from L2 SQLite cache in downloads.db
+	// 2. Evict from L2 SQLite cache in uploaderplus.db
 	if err := deleteSQLiteCacheByHostname(canonHost, targetTitle); err != nil {
 		logger.Warnf("[HostCache] SQLite invalidate error host=%s title=%q: %v", canonHost, targetTitle, err)
 	}
@@ -70,7 +70,7 @@ func InvalidateHostAccountCache(hostname string, title ...string) {
 }
 
 // InvalidateHostConfigCache evicts all cached folder/file listings matching a specific UploadConfig
-// from both L1 memory and L2 SQLite cache in downloads.db.
+// from both L1 memory and L2 SQLite cache in uploaderplus.db.
 func InvalidateHostConfigCache(hostname string, cfg *config.UploadConfig) {
 	canonHost := canonicalHostName(hostname)
 	accID, title := accountCacheIdentityFromConfig(cfg)
@@ -84,7 +84,7 @@ func InvalidateHostConfigCache(hostname string, cfg *config.UploadConfig) {
 	}
 	hostListCacheMu.Unlock()
 
-	// 2. Evict from L2 SQLite cache in downloads.db
+	// 2. Evict from L2 SQLite cache in uploaderplus.db
 	if err := deleteSQLiteCacheByConfig(canonHost, accID, title); err != nil {
 		logger.Warnf("[HostCache] SQLite invalidate config error host=%s accID=%s: %v", canonHost, accID, err)
 	}
@@ -101,7 +101,7 @@ func ClearAllHostListCache() {
 	hostListCacheMap = make(map[string]hostListCacheEntry)
 	hostListCacheMu.Unlock()
 
-	// 2. Clear L2 SQLite cache in downloads.db
+	// 2. Clear L2 SQLite cache in uploaderplus.db
 	if err := clearSQLiteCache(); err != nil {
 		logger.Warnf("[HostCache] Failed to clear host_list_cache table: %v", err)
 	}

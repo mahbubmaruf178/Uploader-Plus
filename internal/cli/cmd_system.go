@@ -86,7 +86,7 @@ func newConfigCmd() *cobra.Command {
 		Short: "Display resolved config, SQLite DB, and download paths",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			absCfg, _ := filepath.Abs(config.DefaultAppConfigPath)
-			absDB, _ := filepath.Abs("./data/downloads.db")
+			absDB, _ := filepath.Abs("./data/uploaderplus.db")
 			fmt.Printf("Config File:   %s\n", absCfg)
 			fmt.Printf("SQLite DB:     %s\n", absDB)
 			fmt.Printf("Download Dir:  %s\n", config.GetDownloadDir())

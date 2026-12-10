@@ -27,7 +27,7 @@ const (
 	defaultServerHost = "127.0.0.1"
 	defaultServerPort = 8080
 	defaultServerAddr = "127.0.0.1:8080"
-	downloadsDBPath   = "./data/downloads.db"
+	downloadsDBPath   = "./data/uploaderplus.db"
 	assetsDir         = "./assets/dist"
 	metadataSentinel  = "Fetching metadata..."
 )
