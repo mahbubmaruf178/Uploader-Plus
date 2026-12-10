@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Uploader Plus — Multi-Protocol Download Engine &amp; Cloud Automation Control Plane</title>
-  <meta name="description" content="Uploader Plus is a high-performance Go download manager (HTTP/HLS + BitTorrent), AutoMotion upload pipeline, and unified control plane supporting 20 cloud &amp; video hosts." />
+  <title>Uploader Plus — Fast Downloader, Cloud Copy &amp; Auto-Upload App</title>
+  <meta name="description" content="Download faster with multi-part HTTP, video links, and BitTorrent, copy files and folders between 20 cloud &amp; video hosts, and auto-upload finished downloads — all in one simple desktop and web app." />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -17,15 +17,15 @@
       <a href="#top" class="brand">
         <img src="./favicon.svg" alt="Uploader Plus Logo" />
         <span class="brand-name">Uploader Plus</span>
-        <span class="brand-tag">v2.0</span>
+        <span class="brand-tag">v1.0-beta</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#showcase">Showcase</a>
+        <a href="#showcase">Preview</a>
         <a href="#features">Features</a>
-        <a href="#hosts">20 Hosts</a>
-        <a href="#setup">Setup</a>
-        <a href="#docs">Docs</a>
+        <a href="#hosts">20 Clouds</a>
+        <a href="#setup">Download</a>
+        <a href="#docs">User Guide</a>
       </nav>
 
       <div class="nav-actions">
@@ -33,7 +33,7 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.18-.02-2.14-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.7 1.25 3.36.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
           GitHub
         </a>
-        <a href="#setup" class="btn btn-primary">Quick Setup</a>
+        <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Download Free</a>
         <button type="button" class="nav-toggle" id="navToggle" aria-label="Toggle Menu">☰</button>
       </div>
     </div>
@@ -49,7 +49,7 @@
       <div class="container">
         <div class="hero-pill">
           <span class="pulse-dot"></span>
-          <span>Torrent Downloader · Cloud-to-Cloud Copy · Auto Upload to 20 Hosts · Single Go Binary</span>
+          <span>Torrent &amp; Video Downloader · Cloud-to-Cloud Copy · Auto-Upload to 20 Hosts · Free &amp; Open Source</span>
         </div>
 
         <h1>
@@ -59,48 +59,48 @@
         </h1>
 
         <p class="hero-sub">
-          <strong>Uploader Plus</strong> combines a full <strong>BitTorrent &amp; 32x HTTP/HLS downloader</strong>,
-          direct <strong>cloud-to-cloud file copy</strong> without local disk overhead, and <strong>AutoMotion</strong>
-          automatic cloud uploads across 20 storage &amp; video platforms — inside one native Wails v3 desktop &amp; server binary.
+          <strong>Uploader Plus</strong> puts a fast <strong>BitTorrent, video &amp; multi-part file downloader</strong>,
+          direct <strong>cloud-to-cloud copy &amp; folder sync</strong>, and <strong>automatic cloud uploads</strong> across 20 platforms
+          into one clean desktop &amp; web app — no subscriptions, no plugins, and runs 100% privately on your PC or server.
         </p>
 
         <div class="hero-highlights" aria-label="Core capabilities">
           <span class="hero-highlight-chip hero-chip-torrent">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <strong>Torrent Downloader</strong> · Magnet &amp; .torrent + 32x HTTP/HLS
+            <strong>Fast Downloads</strong> · Torrents, Video Links &amp; 32x Parallel Parts
           </span>
           <span class="hero-highlight-chip hero-chip-copy">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <strong>Cloud Copy Files</strong> · Direct Drive / OneDrive / R2 / S3 / Dropbox
+            <strong>Cloud Copy &amp; Sync</strong> · Drive, OneDrive, MEGA, Dropbox, R2 &amp; S3
           </span>
           <span class="hero-highlight-chip hero-chip-upload">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <strong>Auto Upload to Cloud</strong> · Instant AutoMotion Pipeline
+            <strong>Auto-Upload Everywhere</strong> · Set Rules Once &amp; Let It Run
           </span>
         </div>
 
         <div class="hero-cta">
-          <a href="#setup" class="btn btn-primary btn-lg">Get Started in 60s →</a>
-          <a href="#showcase" class="btn btn-secondary btn-lg">Explore UI Showcase</a>
-          <a href="#docs" class="btn btn-secondary btn-lg">Read Documentation</a>
+          <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg">Download v1.0.0-beta →</a>
+          <a href="#showcase" class="btn btn-secondary btn-lg">See App Preview</a>
+          <a href="#docs" class="btn btn-secondary btn-lg">How It Works</a>
         </div>
 
         <div class="metrics-strip">
           <div class="metric-card">
-            <div class="metric-val">Torrent + 32x HTTP</div>
-            <div class="metric-label">Magnet, .torrent, Per-File Priority &amp; HLS</div>
+            <div class="metric-val">Torrents + 32x Speed</div>
+            <div class="metric-label">Magnet links, video pages &amp; pause/resume</div>
           </div>
           <div class="metric-card">
-            <div class="metric-val">Cloud Copy Files</div>
-            <div class="metric-label">Zero-Disk Streaming Copy Between Clouds</div>
+            <div class="metric-val">Cloud Copy &amp; Sync</div>
+            <div class="metric-label">Move files &amp; folders between clouds easily</div>
           </div>
           <div class="metric-card">
-            <div class="metric-val">Auto Upload</div>
-            <div class="metric-label">AutoMotion Fan-Out to 20 Cloud &amp; Video Hosts</div>
+            <div class="metric-val">Auto-Upload</div>
+            <div class="metric-label">Automatically send finished files to 20 hosts</div>
           </div>
           <div class="metric-card">
-            <div class="metric-val">1 Standalone App</div>
-            <div class="metric-label">Wails v3 Desktop + Server · x64 / ARM64 / x86</div>
+            <div class="metric-val">One Simple App</div>
+            <div class="metric-label">Desktop &amp; Web UI for Windows &amp; Linux</div>
           </div>
         </div>
 
@@ -108,11 +108,11 @@
         <div class="browser-frame">
           <div class="browser-chrome">
             <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <div class="chrome-url">http://localhost:8080/dashboard</div>
+            <div class="chrome-url">Uploader Plus — Dashboard</div>
             <button type="button" class="chrome-zoom-btn" data-zoom-index="0">⤢ Zoom</button>
           </div>
           <div class="browser-viewport" data-zoom-index="0">
-            <img src="./screenshots/dashboard.svg" alt="Uploader Plus System Command Dashboard screenshot" />
+            <img src="./screenshots/dashboard.svg" alt="Uploader Plus Dashboard screenshot" />
           </div>
         </div>
       </div>
@@ -122,40 +122,40 @@
     <section class="section" id="showcase">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow">Interactive Showcase</span>
-          <h2>Explore Every Screen of the Control Plane</h2>
+          <span class="section-eyebrow">App Preview</span>
+          <h2>Clean, Fast &amp; Easy to Use</h2>
           <p>
-            SolidJS + TypeScript + Tailwind CSS v4 interface compiled with Vite 6 and embedded directly inside the Go binary. Switch views below or click any screenshot to inspect full-screen.
+            Manage your downloads, torrents, local files, cloud accounts, and automatic uploads from one modern desktop window — with both Dark and Light mode built in. Click any screen to enlarge.
           </p>
         </div>
 
         <div class="showcase-tabs" id="showcaseTabs" role="tablist">
           <button type="button" class="tab-btn active" data-slide="0">Dashboard</button>
           <button type="button" class="tab-btn" data-slide="1">Download Manager</button>
-          <button type="button" class="tab-btn" data-slide="2">AutoMotion &amp; Uploads</button>
-          <button type="button" class="tab-btn" data-slide="3">Host Manager</button>
-          <button type="button" class="tab-btn" data-slide="4">File Explorer</button>
-          <button type="button" class="tab-btn" data-slide="5">Settings &amp; Security</button>
+          <button type="button" class="tab-btn" data-slide="2">Auto-Upload &amp; Queue</button>
+          <button type="button" class="tab-btn" data-slide="3">Cloud Accounts</button>
+          <button type="button" class="tab-btn" data-slide="4">Files &amp; Cloud Copy</button>
+          <button type="button" class="tab-btn" data-slide="5">Settings &amp; Schedules</button>
         </div>
 
         <div class="browser-frame">
           <div class="browser-chrome">
             <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <div class="chrome-url" id="showcaseUrl">http://localhost:8080/dashboard</div>
+            <div class="chrome-url" id="showcaseUrl">Uploader Plus — Dashboard</div>
             <button type="button" class="chrome-zoom-btn" id="showcaseZoomBtn">⤢ Fullscreen</button>
           </div>
           <div class="browser-viewport" id="showcaseViewport">
-            <img id="showcaseImg" src="./screenshots/dashboard.svg" alt="Uploader Plus Showcase Screenshot" />
+            <img id="showcaseImg" src="./screenshots/dashboard.svg" alt="Uploader Plus App Preview" />
           </div>
           <div class="showcase-caption">
             <div>
-              <h3 id="showcaseTitle">System Command Dashboard</h3>
-              <p id="showcaseDesc">Real-time CPU, RAM, Disk, and transfer telemetry alongside live SQLite download/upload summaries and AutoMotion status.</p>
+              <h3 id="showcaseTitle">All-In-One Dashboard</h3>
+              <p id="showcaseDesc">See your live download &amp; upload speeds, active tasks, free disk space, and auto-upload status at a single glance.</p>
             </div>
             <div class="caption-badges" id="showcaseBadges">
-              <span class="badge">SQLite WAL</span>
-              <span class="badge badge-emerald">Live Telemetry</span>
-              <span class="badge badge-sky">SockR WS</span>
+              <span class="badge">Live Speeds</span>
+              <span class="badge badge-emerald">Disk Monitor</span>
+              <span class="badge badge-sky">Dark &amp; Light Mode</span>
             </div>
           </div>
         </div>
@@ -170,16 +170,16 @@
             <span>Downloads</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="2">
-            <img src="./screenshots/upload-automotion.svg" alt="AutoMotion thumbnail" loading="lazy" />
-            <span>AutoMotion</span>
+            <img src="./screenshots/upload-automotion.svg" alt="Auto-Upload thumbnail" loading="lazy" />
+            <span>Auto-Upload</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="3">
-            <img src="./screenshots/host-manager.svg" alt="Host Manager thumbnail" loading="lazy" />
-            <span>Host Vault</span>
+            <img src="./screenshots/host-manager.svg" alt="Cloud Accounts thumbnail" loading="lazy" />
+            <span>Cloud Accounts</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="4">
-            <img src="./screenshots/file-explorer.svg" alt="File Explorer thumbnail" loading="lazy" />
-            <span>File Explorer</span>
+            <img src="./screenshots/file-explorer.svg" alt="Files &amp; Cloud Copy thumbnail" loading="lazy" />
+            <span>Files &amp; Copy</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="5">
             <img src="./screenshots/settings-security.svg" alt="Settings thumbnail" loading="lazy" />
@@ -193,10 +193,10 @@
     <section class="section" id="features">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow">Engineering &amp; Capabilities</span>
-          <h2>Built for High-Throughput Media Pipelines</h2>
+          <span class="section-eyebrow">Why You'll Love It</span>
+          <h2>Everything You Need in One App</h2>
           <p>
-            Every subsystem — from dynamic HTTP chunk splitting to zero-copy multipart uploads and SQLite WAL recovery — is engineered in pure Go.
+            Stop juggling separate torrent apps, download accelerators, browser extensions, and cloud tabs. Uploader Plus handles the whole workflow automatically.
           </p>
         </div>
 
@@ -205,13 +205,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
             </div>
-            <h3>Multi-Segment HTTP &amp; HLS Engine</h3>
-            <p>Parallel segmented downloading with automatic work-stealing, HTTP Range resume, and encrypted HLS/m3u8 recording.</p>
+            <h3>Faster File &amp; Video Downloads</h3>
+            <p>Splits downloads into up to 32 parallel parts for top speed, grabs videos from popular sites, and resumes smoothly if your internet drops.</p>
             <ul class="feature-list">
-              <li>Up to 32 dynamic segments per task</li>
-              <li>AES-128 HLS decryption &amp; stream stitching</li>
-              <li>Atomic <code>.part</code> finalize + crash recovery</li>
-              <li>Refresh expired signed URLs without restarting</li>
+              <li>Paste YouTube, TikTok, X, Instagram &amp; 40+ site links</li>
+              <li>Pick your preferred video quality before downloading</li>
+              <li>Refresh expired download links without starting over</li>
+              <li>Right-click any cloud file to download at full speed</li>
             </ul>
           </article>
 
@@ -219,13 +219,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 15l-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/></svg>
             </div>
-            <h3>Full BitTorrent Client</h3>
-            <p>Powered by <code>anacrolix/torrent</code> with Magnet URIs, <code>.torrent</code> uploads, Base32 hash decoding, and granular file priority controls.</p>
+            <h3>Built-In BitTorrent Client</h3>
+            <p>Drop a magnet link or <code>.torrent</code> file right into Download Manager — choose only the files you want and watch them finish fast.</p>
             <ul class="feature-list">
-              <li>DHT, PEX, UPnP, and uTP support</li>
-              <li>Per-file priority &amp; skipped-file completion</li>
-              <li>Instant single-file AutoMotion upload hook</li>
-              <li>Piece verification on restart recovery</li>
+              <li>Choose individual files inside multi-file torrents</li>
+              <li>Uploads each finished video immediately (no waiting)</li>
+              <li>Control seeding, peer limits, and download order</li>
+              <li>Automatically resumes where you left off after restart</li>
             </ul>
           </article>
 
@@ -233,13 +233,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/></svg>
             </div>
-            <h3>AutoMotion Pipeline</h3>
-            <p>Event-driven post-download automation that fans out matching files across multiple cloud &amp; video host accounts automatically.</p>
+            <h3>Auto-Upload After Download</h3>
+            <p>Set simple rules once in <strong>Auto Motion</strong> so every finished download is automatically uploaded to your favorite cloud &amp; video accounts.</p>
             <ul class="feature-list">
-              <li>Per-target extension rules (<code>.mp4</code>, <code>.mkv</code>, <code>.zip</code>)</li>
-              <li>Atomic multi-target queueing &amp; retries</li>
-              <li>Safe post-upload local cleanup guard</li>
-              <li>Full SQLite queue persistence across restarts</li>
+              <li>Filter by file type (e.g. videos to Drive, archives to MEGA)</li>
+              <li>Automatic backup failover if an account hits a limit</li>
+              <li>Optional auto-delete local copy only after all uploads finish</li>
+              <li>Pick up right where it left off if your PC restarts</li>
             </ul>
           </article>
 
@@ -247,13 +247,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
             </div>
-            <h3>Zero-Copy Streaming &amp; Validated Cloud Copy</h3>
-            <p>Streams gigabyte-scale uploads directly from disk using <code>io.MultiReader</code> and transfers cloud-to-cloud with strict HTTP/HTML error payload validation.</p>
+            <h3>Cloud Copy, Folder Sync &amp; URL Mirror</h3>
+            <p>Copy files and entire folders between Google Drive, OneDrive, MEGA, Dropbox, R2, S3 &amp; more — or stream any link straight to the cloud.</p>
             <ul class="feature-list">
-              <li>Constant low RAM footprint on large uploads</li>
-              <li>Cross-host copy/paste with HTML/error-page &amp; host-capability guards</li>
-              <li>Unified <code>{ pagination, list }</code> cursor listing across all 20 drivers</li>
-              <li>S3 SigV4 multipart with automatic abort on cancel</li>
+              <li>Copy &amp; paste files directly between different clouds</li>
+              <li>1-time folder copy/sync with safe preview before running</li>
+              <li><strong>Task Runner (Beta)</strong>: watch folders for new files automatically</li>
+              <li><strong>URL → Cloud</strong>: save direct links without using local disk space</li>
             </ul>
           </article>
 
@@ -261,13 +261,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
             </div>
-            <h3>SockR WebSocket RPC &amp; Telemetry</h3>
-            <p>Custom full-duplex WebSocket router with <code>req_id</code> correlation, topic pub/sub, and real-time OS metrics across Windows, Linux, and macOS.</p>
+            <h3>Speed Limits, Schedules &amp; Quotas</h3>
+            <p>Stay in control of your internet connection and cloud storage with live speed charts, time-based speed schedules, and storage meters.</p>
             <ul class="feature-list">
-              <li>Live CPU, RAM, Disk, and transfer speeds</li>
-              <li>Token-bucket global download &amp; upload limiters</li>
-              <li>Structured notification EventBus + SQLite history</li>
-              <li>Fine-grained SolidJS + TypeScript reactive UI updates</li>
+              <li>Schedule fast speeds overnight and slower speeds during work</li>
+              <li>See free &amp; used storage right on each cloud account card</li>
+              <li>Check whether your uploaded share links are still alive</li>
+              <li>Live CPU, RAM, Disk, and speed monitors in the sidebar</li>
             </ul>
           </article>
 
@@ -275,13 +275,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             </div>
-            <h3>Hardened Security &amp; Crash Diagnostics</h3>
-            <p>Production-ready defaults with persistent SQLite sessions, symlink-safe path jailing, HTTP 206 streaming, and full-stack crash diagnostics.</p>
+            <h3>Private, Safe &amp; Easy to Access</h3>
+            <p>Everything runs privately on your own computer or VPS — no third-party servers see your files or accounts, with optional login lock.</p>
             <ul class="feature-list">
-              <li>Bcrypt Web Console auth + persistent SQLite sessions</li>
-              <li>CSRF <code>state</code> protection on OAuth 2.0 callbacks</li>
-              <li>Symlink-jailed explorer &amp; sandboxed Range streaming</li>
-              <li><code>CrashGuard</code> (<code>data/crashes/</code>) + UI <code>&lt;ErrorBoundary&gt;</code></li>
+              <li>Optional username &amp; password lock for your dashboard</li>
+              <li>One-click browser sign-in for Drive, OneDrive, Dropbox &amp; pCloud</li>
+              <li>Preview videos &amp; browse local files right inside the app</li>
+              <li>Control downloads from your phone on Wi-Fi or remote server</li>
             </ul>
           </article>
 
@@ -289,13 +289,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             </div>
-            <h3>Native Wails v3 Desktop &amp; Adaptive UI</h3>
-            <p>True single-file desktop app with embedded SPA assets, Dark/White theme toggle, custom in-app modal dialogs, and seamless Linux server fallback.</p>
+            <h3>Desktop App &amp; System Tray</h3>
+            <p>Double-click and start using it right away — no installer clutter, no background black terminal window, and smooth Dark &amp; Light themes.</p>
             <ul class="feature-list">
-              <li>Windows GUI subsystem (<code>-H=windowsgui</code>) + icon &amp; manifest</li>
-              <li>Dark &amp; White theme toggle + custom modals (no browser alerts)</li>
-              <li>Pinned WebView2 profile + System Tray controls</li>
-              <li>Single-instance focus &amp; automatic Linux server fallback</li>
+              <li>Runs quietly in your System Tray while transfers finish</li>
+              <li>Switch between Dark Mode and Light Mode anytime</li>
+              <li>Right-click any local file → <strong>Upload to Host</strong> submenu</li>
+              <li>Works as a desktop app on PC or web console on Linux VPS</li>
             </ul>
           </article>
 
@@ -303,27 +303,13 @@
             <div class="feature-icon">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
             </div>
-            <h3>On-Demand Updates &amp; PC Boot Autorun</h3>
-            <p>Check for GitHub Releases manually whenever you want with SHA-256 self-updates, and launch Uploader Plus automatically on PC or VPS boot.</p>
+            <h3>1-Click Updates &amp; Auto-Start</h3>
+            <p>Start automatically when your PC turns on, and check for new versions whenever you want — never interrupts you with forced popups.</p>
             <ul class="feature-list">
-              <li>Manual <strong>Check for Updates</strong> in Settings UI, Tray &amp; CLI</li>
-              <li>SHA-256 verification + safe Windows <code>.old</code> binary swap</li>
-              <li>Windows Startup Registry, Linux <code>systemd --user</code> &amp; XDG</li>
-              <li>Live sync between System Tray, Settings UI &amp; CLI</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            </div>
-            <h3>Cobra CLI &amp; LAN/Public IP Access</h3>
-            <p>Configure default host/port in <code>config.toml</code>, expose over your IP with <code>public</code>, and manage daemons, autorun, and updates from one CLI.</p>
-            <ul class="feature-list">
-              <li><code>public [-p PORT] [--run]</code> &amp; <code>private</code> (<code>0.0.0.0</code> vs <code>127.0.0.1</code>)</li>
-              <li><code>config set-port &lt;port&gt;</code>, <code>desktop</code>, <code>serve</code>, <code>daemon</code>, <code>status</code></li>
-              <li><code>autostart enable/disable/status</code> &amp; <code>update --check</code></li>
-              <li>Automatic parent-console attach on Windows terminals</li>
+              <li>Manual <strong>Check for Updates</strong> button in sidebar &amp; tray</li>
+              <li>Downloads, verifies, and updates itself in one click</li>
+              <li>Toggle <strong>Start on PC Boot</strong> from Tray or Settings</li>
+              <li>Zero external runtime or database setup required</li>
             </ul>
           </article>
         </div>
@@ -334,17 +320,17 @@
     <section class="section" id="hosts">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow">Unified Driver Registry</span>
-          <h2>20 Built-In Cloud &amp; Video Hosting Drivers</h2>
+          <span class="section-eyebrow">Works With Your Accounts</span>
+          <h2>20 Cloud Storage &amp; Video Platforms Built In</h2>
           <p>
-            Every driver lives in <code>pkg/driver/</code> with zero external binaries required. Filter by category below.
+            Connect multiple accounts across all your favorite cloud drives, object storage buckets, FTP servers, and video hosts. Filter by category below.
           </p>
         </div>
 
         <div class="filter-bar" id="hostFilterBar">
           <button type="button" class="tab-btn active" data-host-filter="all">All (20)</button>
           <button type="button" class="tab-btn" data-host-filter="cloud">Cloud Storage (9)</button>
-          <button type="button" class="tab-btn" data-host-filter="s3">Object / S3 (3)</button>
+          <button type="button" class="tab-btn" data-host-filter="s3">Object Storage (3)</button>
           <button type="button" class="tab-btn" data-host-filter="video">Video Hosts (5)</button>
           <button type="button" class="tab-btn" data-host-filter="network">CDN &amp; FTP (3)</button>
         </div>
@@ -353,71 +339,53 @@
       </div>
     </section>
 
-    <!-- Setup Guide Section -->
+    <!-- Quick Start / Download Section -->
     <section class="section" id="setup">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow">Quick Setup</span>
-          <h2>Up and Running in Under a Minute</h2>
+          <span class="section-eyebrow">Get Started in 30 Seconds</span>
+          <h2>Download &amp; Run — No Setup Required</h2>
           <p>
-            Requires only <strong>Go 1.21+</strong> (Go 1.27 recommended) with prebuilt <code>assets/dist/</code> embedded — no CGO and no external database server needed. (Use Node.js + <code>npm run check</code> when editing <code>assets/src/</code>.)
+            Pick your device below. Everything is packed into a single ready-to-run file — no database, no extra plugins, and no coding needed.
           </p>
         </div>
 
         <div class="setup-shell">
           <div class="setup-tabs" id="setupTabs" role="tablist">
-            <button type="button" class="tab-btn active" data-setup="windows">Windows (PowerShell)</button>
-            <button type="button" class="tab-btn" data-setup="linux">Linux / VPS</button>
-            <button type="button" class="tab-btn" data-setup="macos">macOS</button>
-            <button type="button" class="tab-btn" data-setup="systemd">Linux Systemd Service</button>
+            <button type="button" class="tab-btn active" data-setup="windows">Windows Desktop</button>
+            <button type="button" class="tab-btn" data-setup="linux">Linux Desktop &amp; VPS</button>
+            <button type="button" class="tab-btn" data-setup="remote">Phone / LAN Access</button>
           </div>
 
           <!-- Windows Panel -->
           <div class="setup-panel active" data-setup-panel="windows">
             <div class="steps-grid">
               <div class="step-box">
-                <div class="step-num">STEP 01 · CLONE</div>
-                <h3>Clone Repository</h3>
-                <p>Pull the latest source code and enter the project directory.</p>
-                <div class="code-wrap">
-                  <div class="code-header"><span>PowerShell</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>git clone https://github.com/mahbubmaruf178/uploader-plus.git
-cd uploader-plus</code></pre>
-                </div>
+                <div class="step-num">STEP 01 · DOWNLOAD</div>
+                <h3>Download the Windows App</h3>
+                <p>Get <code>uploaderplus-windows-amd64.exe</code> (for most 64-bit Windows PCs) from the <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" style="color:#a5b4fc;text-decoration:underline;">GitHub Releases page</a>. ARM64 and 32-bit versions are also available.</p>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 02 · BUILD</div>
-                <h3>Build Multi-Arch Binaries with Embedded Icon</h3>
-                <p>Embeds the SPA UI and Uploader Plus logo icon into standalone GUI executables for x64, ARM64, and x86.</p>
-                <div class="code-wrap">
-                  <div class="code-header"><span>PowerShell</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\scripts\build.ps1                     # All Windows + Linux (x64, ARM64, x86)
-.\scripts\build.ps1 -Target windows -Arch x64  # Windows x64 only</code></pre>
-                </div>
+                <div class="step-num">STEP 02 · OPEN</div>
+                <h3>Double-Click to Launch</h3>
+                <p>Put the file in any folder you like (e.g. <code>C:\UploaderPlus\</code>) and double-click it. The desktop app opens right away with no black terminal window.</p>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 03 · CONFIGURE AUTH (OPTIONAL)</div>
-                <h3>Set Console Credentials</h3>
-                <p>Override or seed Web Console auth via environment variables, or configure it in the UI.</p>
-                <div class="code-wrap">
-                  <div class="code-header"><span>PowerShell</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>$env:UP_AUTH_USERNAME = "admin"
-$env:UP_AUTH_PASSWORD = "your-strong-password"</code></pre>
-                </div>
+                <div class="step-num">STEP 03 · CONNECT ACCOUNTS</div>
+                <h3>Add Your Cloud or Video Hosts</h3>
+                <p>Click <strong>Host Manager</strong> in the sidebar to connect Google Drive, OneDrive, Dropbox, MEGA, TeraBox, or any of the 20 supported platforms.</p>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 04 · LAUNCH, AUTORUN &amp; UPDATE</div>
-                <h3>Start Desktop App, Boot Autorun, or Daemon</h3>
-                <p>Double-click <code>uploaderplus.exe</code> (zero terminal popup), or use Cobra CLI commands for daemon, boot autorun, and updates.</p>
+                <div class="step-num">STEP 04 · OPTIONAL SHORTCUTS</div>
+                <h3>Auto-Start &amp; Updates</h3>
+                <p>Right-click the System Tray icon to enable <strong>Start on PC Boot</strong> or check for updates, or use quick commands if you prefer:</p>
                 <div class="code-wrap">
-                  <div class="code-header"><span>PowerShell</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus.exe                       # Native Desktop + System Tray (uses config.toml port)
-.\uploaderplus.exe public -p 9090 --run  # Bind 0.0.0.0:9090 in config.toml &amp; launch for LAN/IP access
-.\uploaderplus.exe autostart enable      # Start minimized in tray on PC boot
-.\uploaderplus.exe update --check        # Check GitHub Releases for updates</code></pre>
+                  <div class="code-header"><span>PowerShell (Optional)</span><button type="button" class="copy-btn">Copy</button></div>
+                  <pre><code>.\uploaderplus-windows-amd64.exe autostart enable   # Start minimized on PC boot
+.\uploaderplus-windows-amd64.exe update --check     # Check for a newer version</code></pre>
                 </div>
               </div>
             </div>
@@ -427,115 +395,63 @@ $env:UP_AUTH_PASSWORD = "your-strong-password"</code></pre>
           <div class="setup-panel" data-setup-panel="linux">
             <div class="steps-grid">
               <div class="step-box">
-                <div class="step-num">STEP 01 · CLONE &amp; BUILD</div>
-                <h3>Auto-Detect Desktop or Headless Build</h3>
-                <p>Builds native Wails v3 WebView if GTK3/WebKitGTK is installed (auto-falls back to server if no display), or pure-Go headless.</p>
+                <div class="step-num">STEP 01 · DOWNLOAD</div>
+                <h3>Grab Your Linux Binary</h3>
+                <p>Download <code>uploaderplus-linux-amd64</code> for Linux Desktop, or <code>uploaderplus-linux-amd64-headless</code> (also available for ARM64) for a VPS or server from <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" style="color:#a5b4fc;text-decoration:underline;">GitHub Releases</a>.</p>
+              </div>
+
+              <div class="step-box">
+                <div class="step-num">STEP 02 · RUN</div>
+                <h3>Make Executable &amp; Start</h3>
+                <p>Give the file permission to run and start it — on a server, open <code>http://YOUR-SERVER-IP:8080</code> in your browser.</p>
                 <div class="code-wrap">
-                  <div class="code-header"><span>bash</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>git clone https://github.com/mahbubmaruf178/uploader-plus.git
-cd uploader-plus
-./scripts/build-linux.sh auto</code></pre>
+                  <div class="code-header"><span>Linux Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+                  <pre><code>chmod +x uploaderplus-linux-amd64-headless
+./uploaderplus-linux-amd64-headless serve --all -p 8080</code></pre>
                 </div>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 02 · CROSS-COMPILE (FROM WINDOWS)</div>
-                <h3>Build Multi-Arch Linux Binaries on Windows</h3>
-                <p>Compile zero-CGO Linux server binaries for x64, ARM64, and x86 on Windows and copy them to your VPS.</p>
+                <div class="step-num">STEP 03 · BACKGROUND MODE</div>
+                <h3>Keep It Running After You Close SSH</h3>
+                <p>Use the built-in background mode or boot auto-start so downloads keep running even when you disconnect.</p>
                 <div class="code-wrap">
-                  <div class="code-header"><span>PowerShell</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\scripts\build.ps1 -Target linux
-# Outputs: dist/uploaderplus-linux-{amd64,arm64,386}</code></pre>
+                  <div class="code-header"><span>Linux Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+                  <pre><code>./uploaderplus-linux-amd64-headless daemon start
+./uploaderplus-linux-amd64-headless autostart enable --mode server --all</code></pre>
                 </div>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 03 · CONFIGURE</div>
-                <h3>Initialize Config &amp; Auth</h3>
-                <p>Copy the template config and set production Web Console credentials.</p>
-                <div class="code-wrap">
-                  <div class="code-header"><span>bash</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>cp config.example.toml config.toml
-export UP_AUTH_USERNAME="admin"
-export UP_AUTH_PASSWORD="replace-with-strong-password"</code></pre>
-                </div>
-              </div>
-
-              <div class="step-box">
-                <div class="step-num">STEP 04 · RUN</div>
-                <h3>Launch Control Plane</h3>
-                <p>Start Uploader Plus (place behind Caddy/Nginx with HTTPS if exposed publicly).</p>
-                <div class="code-wrap">
-                  <div class="code-header"><span>bash</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>chmod +x ./uploaderplus
-./uploaderplus
-# Listening on http://localhost:8080</code></pre>
-                </div>
+                <div class="step-num">STEP 04 · PROTECT YOUR SERVER</div>
+                <h3>Set a Login Password</h3>
+                <p>Open the web dashboard in your browser and go to <strong>Settings → Security</strong> to set a username and password before sharing your server IP.</p>
               </div>
             </div>
           </div>
 
-          <!-- macOS Panel -->
-          <div class="setup-panel" data-setup-panel="macos">
+          <!-- Remote / Phone Access Panel -->
+          <div class="setup-panel" data-setup-panel="remote">
             <div class="steps-grid">
               <div class="step-box">
-                <div class="step-num">STEP 01 · INSTALL GO</div>
-                <h3>Prerequisites</h3>
-                <p>Install Go via Homebrew on Apple Silicon or Intel Macs.</p>
+                <div class="step-num">STEP 01 · TURN ON NETWORK ACCESS</div>
+                <h3>Open From Your Phone or Another PC</h3>
+                <p>By default, Uploader Plus only listens on your own PC. Run one command to allow access from other devices on your Wi-Fi or server IP:</p>
                 <div class="code-wrap">
-                  <div class="code-header"><span>zsh</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>brew install go
-go version</code></pre>
+                  <div class="code-header"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+                  <pre><code>.\uploaderplus.exe public              # Turn on LAN/IP access &amp; show your links
+.\uploaderplus.exe public -p 9090 --run  # Use custom port 9090 &amp; start now</code></pre>
                 </div>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 02 · BUILD &amp; LAUNCH</div>
-                <h3>Compile &amp; Start</h3>
-                <p>Clone, compile, and launch the embedded SPA control plane.</p>
+                <div class="step-num">STEP 02 · SWITCH BACK ANYTIME</div>
+                <h3>Return to Private Mode</h3>
+                <p>Want to make Uploader Plus private to just your PC again? Run one command:</p>
                 <div class="code-wrap">
-                  <div class="code-header"><span>zsh</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>git clone https://github.com/mahbubmaruf178/uploader-plus.git
-cd uploader-plus
-go build -o uploaderplus .
-./uploaderplus</code></pre>
+                  <div class="code-header"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">Copy</button></div>
+                  <pre><code>.\uploaderplus.exe private             # Restrict back to this PC only</code></pre>
                 </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Systemd Panel -->
-          <div class="setup-panel" data-setup-panel="systemd">
-            <div class="step-box">
-              <div class="step-num">PRODUCTION DEPLOYMENT · SYSTEMD + REVERSE PROXY</div>
-              <h3>Run Uploader Plus as a Managed Background Service</h3>
-              <p>Save as <code>/etc/systemd/system/uploaderplus.service</code>, enable it, and proxy port <code>8080</code> with WebSocket upgrade headers in Nginx or Caddy.</p>
-              <div class="code-wrap">
-                <div class="code-header"><span>/etc/systemd/system/uploaderplus.service</span><button type="button" class="copy-btn">Copy</button></div>
-                <pre><code>[Unit]
-Description=Uploader Plus Media Automation Control Plane
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=uploader
-WorkingDirectory=/opt/uploader-plus
-Environment="UP_AUTH_USERNAME=admin"
-Environment="UP_AUTH_PASSWORD=change-me-strong-secret"
-ExecStart=/opt/uploader-plus/uploaderplus
-Restart=on-failure
-RestartSec=5
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target</code></pre>
-              </div>
-              <div class="code-wrap">
-                <div class="code-header"><span>Enable &amp; Start</span><button type="button" class="copy-btn">Copy</button></div>
-                <pre><code>sudo systemctl daemon-reload
-sudo systemctl enable --now uploaderplus
-sudo journalctl -u uploaderplus -f</code></pre>
               </div>
             </div>
           </div>
@@ -543,402 +459,179 @@ sudo journalctl -u uploaderplus -f</code></pre>
       </div>
     </section>
 
-    <!-- Documentation Hub Section -->
+    <!-- User Guide Section -->
     <section class="section" id="docs">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow">Technical Documentation</span>
-          <h2>Configuration, Automation, API &amp; Architecture</h2>
+          <span class="section-eyebrow">User Guide</span>
+          <h2>Simple Step-by-Step Guides</h2>
           <p>
-            Complete reference for tuning the download engines, writing AutoMotion rules, configuring OAuth 2.0 providers, and integrating with SockR RPC.
+            Learn how to connect your cloud drives, copy folders, automate uploads, schedule speeds, and see every supported video website. Use the search box to find anything quickly.
           </p>
         </div>
 
         <div class="docs-layout">
-          <aside class="docs-sidebar" aria-label="Documentation navigation">
-            <input type="search" id="docsSearch" class="docs-search" placeholder="Filter docs..." aria-label="Filter documentation sections" />
+          <aside class="docs-sidebar" aria-label="User Guide navigation">
+            <input type="search" id="docsSearch" class="docs-search" placeholder="Search guide or website..." aria-label="Search user guide" />
             <nav class="docs-nav" id="docsNav">
-              <a href="#doc-config" class="active">1. Configuration (config.toml)</a>
-              <a href="#doc-automotion">2. AutoMotion Rules</a>
-              <a href="#doc-oauth">3. OAuth 2.0 &amp; Host Vault</a>
-              <a href="#doc-security">4. Security &amp; Auth</a>
-              <a href="#doc-api">5. HTTP &amp; SockR WS API</a>
-              <a href="#doc-arch">6. System Architecture</a>
-              <a href="#doc-cli">7. CLI, Autostart &amp; Updates</a>
-              <a href="#doc-drivers">8. Adding &amp; Deleting Host Drivers</a>
+              <a href="#doc-start" class="active">1. Everyday Settings &amp; Speeds</a>
+              <a href="#doc-automotion">2. Auto-Upload (AutoMotion)</a>
+              <a href="#doc-cloud-copy">3. Cloud Copy, Sync &amp; Task Runner</a>
+              <a href="#doc-oauth">4. Connecting Cloud Accounts</a>
+              <a href="#doc-security">5. Privacy &amp; Password Lock</a>
+              <a href="#doc-shortcuts">6. Startup, Updates &amp; Tips</a>
+              <a href="#doc-extractors">7. Supported Video Websites</a>
             </nav>
           </aside>
 
           <div class="docs-content" id="docsContent">
-            <!-- Doc 1: Config -->
-            <article class="doc-card" id="doc-config" data-doc-card>
-              <h3>1. Global Configuration (<code>config.toml</code>)</h3>
+            <!-- Guide 1: Everyday Settings -->
+            <article class="doc-card" id="doc-start" data-doc-card>
+              <h3>1. Everyday Settings &amp; Speed Controls</h3>
               <p>
-                Uploader Plus auto-generates <code>config.toml</code> on first launch and supports hot-reloading concurrency, bandwidth limits, and download paths live from the <strong>Settings</strong> UI.
+                Everything can be changed directly inside the <strong>Settings</strong> page without editing any files — changes apply right away.
               </p>
-
-              <div class="code-wrap">
-                <div class="code-header"><span>config.toml</span><button type="button" class="copy-btn">Copy</button></div>
-                <pre><code>ServerHost = '127.0.0.1'          # Default bind address ('0.0.0.0' via `uploaderplus public`)
-ServerPort = 8080                 # Default HTTP/WebSocket port (`uploaderplus config set-port`)
-DownloadPath = 'UploaderPlus'     # Local storage root (relative to user Downloads or absolute)
-AutoCreateFolder = false          # Auto-create per-task subfolders
-DeleteAfterUpload = false         # Global default for post-upload local cleanup
-Timeout = 30                      # HTTP timeout in seconds
-ChunkSize = 33554432              # 32 MiB chunk upload size
-Retry = 5                         # Max transient network retries
-MaxActiveDownloads = 5            # Concurrent active download slots
-MaxActiveUploads = 5              # Concurrent active upload worker pool size
-GlobalDownloadLimit = 0           # Global DL cap in bytes/sec (0 = unlimited)
-GlobalUploadLimit = 0             # Global UL cap in bytes/sec (0 = unlimited)
-DefaultConnections = 8            # Initial HTTP connections per download
-MaxSegments = 32                  # Dynamic work-stealing ceiling
-EnableDynamicSplitting = true     # Split slowest segments automatically
-MinSplitSizeMB = 1                # Minimum remaining bytes to split
-ChunkBufferSizeKB = 64            # Per-segment I/O buffer size
-
-# BitTorrent Client
-TorrentPort = 0                   # 0 = random port
-EnableDHT = false                 # Distributed Hash Table
-EnableUTP = false                 # uTP transport
-EnablePEX = true                  # Peer Exchange
-EnableUPnP = true                 # Automatic router port mapping
-MaxPeersPerTorrent = 80           # Max peers per torrent
-AllowSeeding = true               # Seed after completion</code></pre>
-              </div>
 
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>Key</th><th>Default</th><th>Notes</th></tr>
+                    <tr><th>Setting</th><th>Where to Find It</th><th>What It Does</th></tr>
                   </thead>
                   <tbody>
-                    <tr><td><code>ServerHost</code></td><td><code>127.0.0.1</code></td><td>Default bind host; run <code>uploaderplus public</code> to switch to <code>0.0.0.0</code> for LAN/IP access.</td></tr>
-                    <tr><td><code>ServerPort</code></td><td><code>8080</code></td><td>Default HTTP/WS port read on every launch; update via <code>uploaderplus config set-port &lt;port&gt;</code>.</td></tr>
-                    <tr><td><code>MaxActiveDownloads</code></td><td><code>5</code></td><td>Extra added tasks remain in <code>QUEUED</code> FIFO order until a slot opens.</td></tr>
-                    <tr><td><code>GlobalDownloadLimit</code></td><td><code>0</code></td><td>Token-bucket rate limiter shared by HTTP, HLS, and BitTorrent engines.</td></tr>
-                    <tr><td><code>EnableDynamicSplitting</code></td><td><code>true</code></td><td>Idle workers automatically bisect the slowest active HTTP segment.</td></tr>
-                    <tr><td><code>DeleteAfterUpload</code></td><td><code>false</code></td><td>Only deletes a file inside <code>DownloadPath</code> after <em>all</em> sibling targets succeed.</td></tr>
+                    <tr><td><strong>Download Folder</strong></td><td>Settings → Storage</td><td>Choose where downloaded files are saved on your PC or server.</td></tr>
+                    <tr><td><strong>Speed Limits</strong></td><td>Settings → Limits</td><td>Cap maximum download or upload speed so browsing and gaming stay smooth.</td></tr>
+                    <tr><td><strong>Speed Schedule</strong></td><td>Settings → Limits</td><td>Automatically switch between full speed (e.g. overnight) and throttled/paused windows.</td></tr>
+                    <tr><td><strong>Parallel Connections</strong></td><td>Settings → HTTP Engine</td><td>Split each download into up to 32 parts for faster transfers on big files.</td></tr>
+                    <tr><td><strong>Dark / Light Mode</strong></td><td>Bottom of Sidebar</td><td>Toggle between Dark Mode and crisp Light Mode in one click.</td></tr>
                   </tbody>
                 </table>
               </div>
             </article>
 
-            <!-- Doc 2: AutoMotion -->
+            <!-- Guide 2: AutoMotion -->
             <article class="doc-card" id="doc-automotion" data-doc-card>
-              <h3>2. AutoMotion Automation Rules</h3>
+              <h3>2. Auto-Upload Finished Downloads (AutoMotion)</h3>
               <p>
-                AutoMotion subscribes to <code>EventTaskCompleted</code> and <code>EventFileCompleted</code> (fired per individual file inside multi-file torrents). Rules are persisted in SQLite and editable from the <strong>Auto Motion</strong> page.
+                Want finished downloads or torrent videos to upload straight to your cloud drives without lifting a finger? Set up a rule in <strong>Auto Motion</strong>:
               </p>
-
-              <div class="code-wrap">
-                <div class="code-header"><span>automotion.json (legacy import / schema)</span><button type="button" class="copy-btn">Copy</button></div>
-                <pre><code>{
-  "targets": [
-    {
-      "enabled": true,
-      "host": "google_drive",
-      "account_title": "Production Vault",
-      "folder_id": "1aBcDeFgHiJkLmNoPqRsTuVwX",
-      "extensions": ["mp4", "mkv", "webm"]
-    },
-    {
-      "enabled": true,
-      "host": "cloudflare_r2",
-      "account_title": "Edge CDN Bucket",
-      "folder_id": "releases/2026",
-      "extensions": ["mp4", "zip", "iso"]
-    },
-    {
-      "enabled": true,
-      "host": "ftp",
-      "account_title": "Mirror FTP",
-      "folder_id": "/uploads",
-      "extensions": ["mp4", "mkv"]
-    }
-  ]
-}</code></pre>
-              </div>
+              <ul class="feature-list">
+                <li><strong>Pick Your Accounts:</strong> Add one or more connected cloud/video accounts as upload targets.</li>
+                <li><strong>Filter by File Type:</strong> Choose extensions like <code>mp4, mkv</code> for video hosts and <code>zip, rar</code> for cloud drives — or leave blank to upload everything.</li>
+                <li><strong>Automatic Backup Failover:</strong> Add fallback accounts so if one account runs out of space or hits a daily limit, Uploader Plus switches to your backup automatically.</li>
+                <li><strong>Instant Multi-File Torrent Uploads:</strong> Each file inside a multi-file torrent starts uploading the moment that file finishes downloading.</li>
+              </ul>
 
               <div class="callout">
-                <strong>Multi-Target Cleanup Safety:</strong> When <code>DeleteAfterUpload</code> is enabled on a download, AutoMotion atomically queues every matching target first and will only remove the local file once <em>every</em> sibling target finishes with <code>COMPLETED</code>. If any target fails or is cleared, local deletion is automatically aborted.
+                <strong>Safe Auto-Cleanup:</strong> If you enable <em>Delete After Upload</em>, Uploader Plus waits until <em>every</em> target upload finishes successfully before removing the local file. If any upload fails, your local file stays safe.
               </div>
             </article>
 
-            <!-- Doc 3: OAuth2 -->
-            <article class="doc-card" id="doc-oauth" data-doc-card>
-              <h3>3. OAuth 2.0 &amp; Host Credential Vault</h3>
+            <!-- Guide 3: Cloud Copy, Sync & Task Runner -->
+            <article class="doc-card" id="doc-cloud-copy" data-doc-card>
+              <h3>3. Cloud Copy, Folder Sync &amp; Task Runner (Beta)</h3>
               <p>
-                <strong>Google Drive</strong>, <strong>Microsoft OneDrive</strong>, <strong>Dropbox</strong>, and <strong>pCloud</strong> support one-click browser OAuth 2.0 authorization. All host credentials are stored in SQLite (<code>upload_hosts</code> / <code>upload_accounts</code>).
+                Open <strong>Cloud Files</strong> to manage all your connected storage accounts side by side:
+              </p>
+              <ul class="feature-list">
+                <li><strong>Copy or Move a File Between Clouds:</strong> Right-click any file → <strong>Copy</strong> (or <strong>Cut</strong>), switch to another cloud account &amp; folder, and click <strong>Paste</strong>.</li>
+                <li><strong>Copy or Mirror an Entire Folder:</strong> Right-click any cloud folder → <strong>Folder Copy / Sync</strong>. Pick <em>Copy</em>, <em>Sync (Mirror)</em>, or <em>Move</em>, click <strong>Dry-Run Preview</strong> to check what will change, then start!</li>
+                <li><strong>Watch a Folder Automatically (Task Runner — Beta):</strong> Open <strong>Task Runner</strong> (or click <em>+ Save to Task Runner</em> in Folder Sync) to automatically check a folder on a schedule and copy newly added files.</li>
+                <li><strong>Save Any Link Straight to Cloud (Zero Disk Space):</strong> Click <strong>URL → Cloud</strong> inside Cloud Files to stream a direct file or HLS link straight into Google Drive, OneDrive, Dropbox, R2, or S3 without filling your PC/VPS hard drive.</li>
+                <li><strong>Upload Local Files Easily:</strong> In <strong>Local Files</strong>, right-click any file and hover <strong>Upload to Host ▸</strong> to pick a single host, specific account, or upload to all accounts at once.</li>
+              </ul>
+            </article>
+
+            <!-- Guide 4: Connecting Cloud Accounts -->
+            <article class="doc-card" id="doc-oauth" data-doc-card>
+              <h3>4. Connecting Your Cloud &amp; Video Accounts</h3>
+              <p>
+                Go to <strong>Host Manager</strong> and click <strong>Add Account</strong>. You can add multiple accounts for the same service, check storage quotas right on each card, and back up your account list with Import/Export.
               </p>
 
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>Provider</th><th>Authorized Redirect URI</th><th>Token Handling</th></tr>
+                    <tr><th>Account Type</th><th>How to Connect</th></tr>
                   </thead>
                   <tbody>
-                    <tr><td>Google Drive</td><td><code>http://127.0.0.1:53682/</code></td><td>Offline refresh token + CSRF <code>state</code> check</td></tr>
-                    <tr><td>Microsoft OneDrive</td><td><code>http://localhost:53682/</code></td><td>Graph API refresh token rotation persisted automatically</td></tr>
-                    <tr><td>Dropbox</td><td><code>http://localhost:53682/</code></td><td>Offline access + per-chunk token refresh on large uploads</td></tr>
-                    <tr><td>pCloud</td><td><code>http://localhost:53682/</code></td><td>OAuth token or email/password auth + region host tracking</td></tr>
+                    <tr><td><strong>Google Drive, OneDrive, Dropbox, pCloud</strong></td><td>Click the sign-in button to authorize safely in your browser — tokens refresh automatically.</td></tr>
+                    <tr><td><strong>MEGA, Proton Drive, PikPak, TeraBox</strong></td><td>Sign in with your account credentials or cookie inside Host Manager.</td></tr>
+                    <tr><td><strong>Cloudflare R2, Amazon S3, Storj, FTP</strong></td><td>Enter your endpoint/host, bucket or folder, and access keys once.</td></tr>
+                    <tr><td><strong>Doodstream, Streamtape, VOE, MixDrop, LuluStream</strong></td><td>Paste your account API key from the host's dashboard and click Save.</td></tr>
                   </tbody>
                 </table>
               </div>
 
               <div class="callout callout-warn">
-                <strong>Headless VPS Tip:</strong> If running on a remote server where port <code>53682</code> isn't local, use SSH port forwarding (<code>ssh -L 53682:127.0.0.1:53682 user@vps</code>) or paste the redirected URL into the <em>Manual Code Exchange</em> box in Host Manager.
+                <strong>Using a Remote VPS?</strong> When signing in with Google Drive, OneDrive, or Dropbox on a remote server, you can paste the redirected browser URL into the <em>Manual Code Exchange</em> box in Host Manager to finish connecting in seconds.
               </div>
             </article>
 
-            <!-- Doc 4: Security -->
+            <!-- Guide 5: Privacy & Password Lock -->
             <article class="doc-card" id="doc-security" data-doc-card>
-              <h3>4. Security, Sessions &amp; Path Jailing</h3>
+              <h3>5. Privacy &amp; Password Protection</h3>
               <p>
-                Uploader Plus is built fail-closed for both local and VPS deployments:
+                Uploader Plus is 100% self-hosted on your own device — your files and logins are never sent to us:
               </p>
               <ul class="feature-list">
-                <li><strong>Bcrypt Credential Storage:</strong> Passwords are hashed with bcrypt in SQLite (<code>data/downloads.db</code>) or overridden via <code>UP_AUTH_USERNAME</code> / <code>UP_AUTH_PASSWORD</code>.</li>
-                <li><strong>Persistent SQLite Sessions &amp; Revocation:</strong> Active sessions are SHA-256 hashed in SQLite (<code>auth_sessions</code>) so desktop/browser users stay logged in across restarts; logging out or rotating credentials immediately revokes tokens and drops active WebSocket connections.</li>
-                <li><strong>Symlink-Safe Path Jail:</strong> All file manager, streaming, download destination, and AutoMotion path inputs pass through <code>filemanager.ValidateSafePath</code>, resolving deep symlinks to block directory traversal.</li>
-                <li><strong>Sandboxed Media Previews:</strong> <code>/api/files/stream</code> emits <code>X-Content-Type-Options: nosniff</code> and <code>Content-Security-Policy: sandbox</code> to prevent stored XSS from user-uploaded HTML/SVG files.</li>
-                <li><strong>Localhost-Only Diagnostics:</strong> Go <code>/debug/pprof/</code> handlers strictly reject non-loopback requests.</li>
+                <li><strong>Set a Login Password:</strong> Open <strong>Settings → Security</strong> to require a username and password before anyone can access your dashboard.</li>
+                <li><strong>Stay Signed In Comfortably:</strong> Your desktop app remembers your session across restarts, and clicking <strong>Lock Console / Logout</strong> signs you out immediately.</li>
+                <li><strong>Local-Only by Default:</strong> Until you run <code>uploaderplus public</code>, the app only accepts connections from your own computer.</li>
               </ul>
             </article>
 
-            <!-- Doc 5: API Reference -->
-            <article class="doc-card" id="doc-api" data-doc-card>
-              <h3>5. HTTP Endpoints &amp; SockR WebSocket RPC</h3>
+            <!-- Guide 6: Startup, Updates & Tips -->
+            <article class="doc-card" id="doc-shortcuts" data-doc-card>
+              <h3>6. Boot Startup, 1-Click Updates &amp; Helpful Tips</h3>
+              <ul class="feature-list">
+                <li><strong>Minimize to System Tray:</strong> When you close the desktop window on Windows, choose <em>Minimize to Tray</em> so your downloads and uploads keep going quietly in the background.</li>
+                <li><strong>Start Automatically With Your PC:</strong> Right-click the tray icon → <strong>Start on PC Boot (Minimized)</strong>, or toggle it in <strong>Settings → System &amp; Startup</strong>.</li>
+                <li><strong>Check for Updates Anytime:</strong> Click <strong>Check</strong> in the bottom-left sidebar (or in Settings / System Tray) to check GitHub Releases and update in one click.</li>
+                <li><strong>Live Task Progress Everywhere:</strong> Active Cloud Task Runner syncs show a live progress banner right at the top of both <strong>Download Manager</strong> and <strong>Upload Manager</strong>.</li>
+              </ul>
+            </article>
+
+            <!-- Guide 7: Supported Video Websites -->
+            <article class="doc-card" id="doc-extractors" data-doc-card>
+              <h3>7. Supported Video Websites</h3>
               <p>
-                The browser control plane communicates over a single authenticated WebSocket (<code>/ws</code>) using <code>req_id</code>-correlated JSON frames, supplemented by HTTP endpoints for authentication and binary file streaming.
+                Paste any video link from these websites into <strong>Download Manager → Add Download</strong> to automatically detect video qualities and download at full speed:
               </p>
 
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>Protocol / Route</th><th>Direction</th><th>Description</th></tr>
+                    <tr><th>Website</th><th>Supported Links</th></tr>
                   </thead>
                   <tbody>
-                    <tr><td><code>POST /api/auth/login</code></td><td>HTTP</td><td>Authenticate username/password; sets <code>HttpOnly</code> session cookie &amp; returns token.</td></tr>
-                    <tr><td><code>POST /api/auth/logout</code></td><td>HTTP</td><td>Revokes session token and disconnects linked WebSocket sessions.</td></tr>
-                    <tr><td><code>POST /api/upload</code></td><td>HTTP</td><td>Multipart upload into local download root (10 GiB limit, temp-file cleanup).</td></tr>
-                    <tr><td><code>GET /api/files/stream</code></td><td>HTTP</td><td>HTTP 206 Range-request audio/video streaming with seek support.</td></tr>
-                    <tr><td><code>POST /api/client-errors</code></td><td>HTTP</td><td>Persists SolidJS <code>&lt;ErrorBoundary&gt;</code> &amp; uncaught frontend errors into SQLite for Settings → Diagnostics.</td></tr>
-                    <tr><td><code>GET /ws</code></td><td>WebSocket</td><td>SockR RPC hub supporting topics: <code>downloads</code>, <code>uploads</code>, <code>automotion</code>, <code>telemetry</code>.</td></tr>
-                    <tr><td><code>download/add · list · pause · resume</code></td><td>SockR RPC</td><td>Manage HTTP/HLS &amp; BitTorrent downloads, speed limits, and expired URL refresh.</td></tr>
-                    <tr><td><code>upload/list · automotion/*</code></td><td>SockR RPC</td><td>Unified upload queue, AutoMotion rule CRUD, manual sweep, pause, and retry.</td></tr>
-                    <tr><td><code>host/providers · read · &lt;id&gt;-files · copyfile</code></td><td>SockR RPC</td><td>Dynamic driver catalog, host vault CRUD, cursor-paginated <code>{ pagination, list }</code> remote listings, OAuth flows, and validated cloud-to-cloud copy.</td></tr>
-                    <tr><td><code>system/update-check · update-apply</code></td><td>SockR RPC</td><td>On-demand GitHub Releases check, <code>system/update-progress</code> stream, SHA-256 verify, and restart.</td></tr>
-                    <tr><td><code>system/autostart-status · autostart-set</code></td><td>SockR RPC</td><td>Inspect or toggle OS-level PC boot autorun and broadcast live tray/UI updates.</td></tr>
-                    <tr><td><code>system/client-errors</code></td><td>SockR RPC</td><td>List or clear captured frontend UI error reports inside Settings → Diagnostics.</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </article>
-
-            <!-- Doc 6: Architecture -->
-            <article class="doc-card" id="doc-arch" data-doc-card>
-              <h3>6. Modular Event-Driven Architecture</h3>
-              <p>
-                All internal engines communicate through a decoupled EventBus and share a single pure-Go SQLite WAL database (<code>modernc.org/sqlite</code>), keeping memory overhead minimal while sustaining high concurrency.
-              </p>
-
-              <div class="arch-box">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" fill="none" role="img" aria-label="Uploader Plus System Architecture Diagram">
-                  <defs>
-                    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366F1"/>
-                    </marker>
-                    <style>
-                      .af { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
-                      .am { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-                    </style>
-                  </defs>
-
-                  <!-- Column 1: Frontend -->
-                  <rect x="12" y="24" width="188" height="292" rx="14" fill="#0D1424" stroke="#334155"/>
-                  <text x="106" y="52" text-anchor="middle" fill="#818CF8" font-size="11" font-weight="800" class="am">CONTROL PLANE</text>
-                  <rect x="28" y="72" width="156" height="62" rx="10" fill="#1E1B4B" stroke="#6366F1"/>
-                  <text x="106" y="98" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">SolidJS + TS SPA</text>
-                  <text x="106" y="118" text-anchor="middle" fill="#A5B4FC" font-size="10" class="am">Tailwind v4 · ES2022</text>
-
-                  <rect x="28" y="154" width="156" height="62" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.5"/>
-                  <text x="106" y="180" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">SockR WS Client</text>
-                  <text x="106" y="200" text-anchor="middle" fill="#7DD3FC" font-size="10" class="am">req_id RPC + Topics</text>
-
-                  <rect x="28" y="236" width="156" height="62" rx="10" fill="#0F172A" stroke="#10B981" stroke-opacity="0.5"/>
-                  <text x="106" y="262" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">Auth &amp; Range Media</text>
-                  <text x="106" y="282" text-anchor="middle" fill="#6EE7B7" font-size="10" class="am">HTTP 206 · Cookie</text>
-
-                  <!-- Arrows Col 1 -> Col 2 -->
-                  <line x1="200" y1="170" x2="246" y2="170" stroke="#6366F1" stroke-width="2" marker-end="url(#arr)"/>
-
-                  <!-- Column 2: Core Go Server -->
-                  <rect x="250" y="24" width="380" height="292" rx="14" fill="#0D1424" stroke="#334155"/>
-                  <text x="440" y="52" text-anchor="middle" fill="#818CF8" font-size="11" font-weight="800" class="am">UPLOADER PLUS CORE (PURE GO)</text>
-
-                  <rect x="268" y="70" width="166" height="64" rx="10" fill="#0F172A" stroke="#6366F1" stroke-opacity="0.5"/>
-                  <text x="351" y="96" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">Download Manager</text>
-                  <text x="351" y="116" text-anchor="middle" fill="#94A3B8" font-size="10" class="am">HTTP/HLS · BitTorrent</text>
-
-                  <rect x="448" y="70" width="164" height="64" rx="10" fill="#0F172A" stroke="#10B981" stroke-opacity="0.5"/>
-                  <text x="530" y="96" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">AutoMotion Engine</text>
-                  <text x="530" y="116" text-anchor="middle" fill="#6EE7B7" font-size="10" class="am">Rules · Upload Queue</text>
-
-                  <line x1="434" y1="102" x2="444" y2="102" stroke="#6366F1" stroke-width="2" marker-end="url(#arr)"/>
-
-                  <rect x="268" y="152" width="344" height="58" rx="10" fill="#1E1B4B" fill-opacity="0.6" stroke="#8B5CF6" stroke-opacity="0.6"/>
-                  <text x="440" y="177" text-anchor="middle" fill="#E9D5FF" font-size="12" font-weight="700" class="af">EventBus · Scheduler · Token-Bucket Limiter · Pacer</text>
-                  <text x="440" y="196" text-anchor="middle" fill="#C4B5FD" font-size="10" class="am">SockR Hub · Sysinfo Telemetry · Notification Bus</text>
-
-                  <rect x="268" y="228" width="166" height="68" rx="10" fill="#0F172A" stroke="#38BDF8" stroke-opacity="0.45"/>
-                  <text x="351" y="255" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">SQLite (WAL)</text>
-                  <text x="351" y="275" text-anchor="middle" fill="#7DD3FC" font-size="10" class="am">modernc.org/sqlite</text>
-
-                  <rect x="448" y="228" width="164" height="68" rx="10" fill="#0F172A" stroke="#F59E0B" stroke-opacity="0.45"/>
-                  <text x="530" y="255" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">Jailed Local FS</text>
-                  <text x="530" y="275" text-anchor="middle" fill="#FCD34D" font-size="10" class="am">.part Atomic Writer</text>
-
-                  <!-- Arrows Col 2 -> Col 3 -->
-                  <line x1="630" y1="170" x2="676" y2="170" stroke="#6366F1" stroke-width="2" marker-end="url(#arr)"/>
-
-                  <!-- Column 3: Drivers -->
-                  <rect x="680" y="24" width="228" height="292" rx="14" fill="#0D1424" stroke="#334155"/>
-                  <text x="794" y="52" text-anchor="middle" fill="#818CF8" font-size="11" font-weight="800" class="am">20 NATIVE DRIVERS</text>
-
-                  <rect x="698" y="72" width="192" height="64" rx="10" fill="#0F172A" stroke="#10B981" stroke-opacity="0.45"/>
-                  <text x="794" y="98" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">Cloud Storage</text>
-                  <text x="794" y="118" text-anchor="middle" fill="#6EE7B7" font-size="10" class="am">GDrive · OneDrive · Dropbox</text>
-
-                  <rect x="698" y="152" width="192" height="64" rx="10" fill="#0F172A" stroke="#F97316" stroke-opacity="0.45"/>
-                  <text x="794" y="178" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">Object S3 &amp; Encrypted</text>
-                  <text x="794" y="198" text-anchor="middle" fill="#FDBA74" font-size="10" class="am">R2 · S3 · Storj · MEGA · Proton</text>
-
-                  <rect x="698" y="232" width="192" height="64" rx="10" fill="#0F172A" stroke="#A855F7" stroke-opacity="0.45"/>
-                  <text x="794" y="258" text-anchor="middle" fill="#FFF" font-size="12" font-weight="700" class="af">Video Hosts &amp; FTP</text>
-                  <text x="794" y="278" text-anchor="middle" fill="#D8B4FE" font-size="10" class="am">VOE · Streamtape · Dood · FTP</text>
-                </svg>
-              </div>
-            </article>
-
-            <!-- Doc 7: CLI, Desktop, Public Access, Autostart & Updates -->
-            <article class="doc-card" id="doc-cli" data-doc-card>
-              <h3>7. Desktop App, Cobra CLI, Public IP Binding, Autostart &amp; Updates</h3>
-              <p>
-                Every binary bundles the full Web Console SPA via <code>assets/embed.go</code>, reads its default bind address (<code>ServerHost</code>/<code>ServerPort</code>) from <code>config.toml</code>, and includes native Wails v3 desktop runtime (with automatic headless fallback on Linux), Cobra CLI, CrashGuard + UI Diagnostics, PC boot autorun, and manual SHA-256 GitHub Releases updates.
-              </p>
-
-              <div class="code-wrap">
-                <div class="code-header"><span>Common CLI Operations</span><button type="button" class="copy-btn">Copy</button></div>
-                <pre><code># Desktop &amp; Server Modes (automatically read ServerHost/ServerPort from config.toml)
-uploaderplus                             # Native desktop window + System Tray
-uploaderplus desktop --minimized         # Start hidden in the system tray
-uploaderplus serve --all -p 8080         # Headless server listening on 0.0.0.0:8080
-uploaderplus daemon start | stop | status | logs
-
-# Public IP / LAN Binding &amp; Default Port (persisted in config.toml)
-uploaderplus public                      # Set ServerHost = "0.0.0.0" &amp; print LAN IP URLs
-uploaderplus public -p 9090 --run        # Set 0.0.0.0:9090 in config.toml &amp; start immediately
-uploaderplus public status               # Show current bind address &amp; reachable IP URLs
-uploaderplus private                     # Restrict back to 127.0.0.1 (localhost only)
-uploaderplus config set-port 9090        # Change default ServerPort in config.toml
-
-# PC Boot / Login Autorun (Windows Registry, Linux systemd --user / XDG, macOS LaunchAgent)
-uploaderplus autostart enable                         # Desktop mode, minimized to tray
-uploaderplus autostart enable --mode server -p 8080   # Headless background server on boot
-uploaderplus autostart status
-uploaderplus autostart disable
-
-# Manual GitHub Releases Updates (SHA-256 verified)
-uploaderplus update --check              # Check if a newer GitHub Release is available
-uploaderplus update --restart            # Download, verify SHA-256, swap binary &amp; restart daemon
-uploaderplus version                     # Show version, build mode, WebView &amp; platform</code></pre>
-              </div>
-
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>Platform</th><th>Autorun Mechanism</th><th>Multi-Arch Targets</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr><td><strong>Windows</strong></td><td><code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run\UploaderPlus</code> (no UAC needed)</td><td><code>amd64</code> (x64), <code>arm64</code>, <code>386</code> (x86) — GUI + logo icon</td></tr>
-                    <tr><td><strong>Linux</strong></td><td><code>systemd --user</code> unit (server/headless) or <code>~/.config/autostart/uploaderplus.desktop</code></td><td><code>amd64</code> (native + headless), <code>arm64</code>, <code>386</code></td></tr>
-                    <tr><td><strong>macOS</strong></td><td><code>~/Library/LaunchAgents/com.uploaderplus.app.plist</code></td><td>Native Go build (<code>amd64</code> / <code>arm64</code>)</td></tr>
+                    <tr><td><strong>YouTube</strong></td><td><code>youtube.com</code>, <code>youtu.be</code>, Shorts &amp; embeds</td></tr>
+                    <tr><td><strong>TikTok</strong></td><td><code>tiktok.com</code>, <code>vm.tiktok.com</code>, <code>vt.tiktok.com</code></td></tr>
+                    <tr><td><strong>X / Twitter</strong></td><td><code>x.com</code>, <code>twitter.com</code>, <code>t.co</code></td></tr>
+                    <tr><td><strong>Instagram</strong></td><td><code>instagram.com</code> (Reels, Posts, TV), <code>instagr.am</code></td></tr>
+                    <tr><td><strong>Facebook</strong></td><td><code>facebook.com</code>, <code>fb.watch</code>, <code>fb.com</code></td></tr>
+                    <tr><td><strong>Reddit</strong></td><td><code>reddit.com</code>, <code>redd.it</code>, <code>v.redd.it</code></td></tr>
+                    <tr><td><strong>Vimeo</strong></td><td><code>vimeo.com</code>, <code>player.vimeo.com</code></td></tr>
+                    <tr><td><strong>Dailymotion</strong></td><td><code>dailymotion.com</code>, <code>dai.ly</code></td></tr>
+                    <tr><td><strong>Twitch</strong></td><td><code>twitch.tv</code>, <code>clips.twitch.tv</code></td></tr>
+                    <tr><td><strong>Bilibili</strong></td><td><code>bilibili.com</code>, <code>b23.tv</code></td></tr>
+                    <tr><td><strong>Rumble</strong></td><td><code>rumble.com</code></td></tr>
+                    <tr><td><strong>Streamable</strong></td><td><code>streamable.com</code></td></tr>
+                    <tr><td><strong>RedGifs</strong></td><td><code>redgifs.com</code>, <code>gfycat.com</code></td></tr>
+                    <tr><td><strong>More Social / Video</strong></td><td><code>imgur.com</code>, <code>vk.com</code>, <code>vkvideo.ru</code>, <code>ok.ru</code>, <code>kick.com</code>, <code>loom.com</code>, <code>bitchute.com</code>, <code>odysee.com</code></td></tr>
+                    <tr><td><strong>Pornhub / Thumbzilla</strong></td><td><code>pornhub.com</code>, <code>pornhub.org</code>, <code>pornhub.net</code>, <code>pornhubpremium.com</code>, <code>thumbzilla.com</code></td></tr>
+                    <tr><td><strong>XVideos</strong></td><td><code>xvideos.com</code>, <code>xvideos.es</code>, <code>xvideos2.com</code>, <code>xvideos3.com</code>, <code>xv-ru.com</code></td></tr>
+                    <tr><td><strong>XNXX</strong></td><td><code>xnxx.com</code>, <code>xnxx.tv</code>, <code>xnxx.es</code>, <code>xnxx2.com</code></td></tr>
+                    <tr><td><strong>xHamster</strong></td><td><code>xhamster.com</code>, <code>xhamster.desi</code>, <code>xhamster.one</code>, <code>xhamster2.com</code>, <code>xhamster3.com</code>, <code>xhwebsite.com</code></td></tr>
+                    <tr><td><strong>SpankBang</strong></td><td><code>spankbang.com</code>, <code>spankbang.party</code></td></tr>
+                    <tr><td><strong>RedTube / YouPorn / Tube8</strong></td><td><code>redtube.com</code>, <code>redtube.net</code>, <code>youporn.com</code>, <code>youporngay.com</code>, <code>tube8.com</code>, <code>tube8.es</code>, <code>tube8.fr</code></td></tr>
+                    <tr><td><strong>Eporner</strong></td><td><code>eporner.com</code></td></tr>
+                    <tr><td><strong>More Tube Sites</strong></td><td><code>tnaflix.com</code>, <code>empflix.com</code>, <code>moviefap.com</code>, <code>motherless.com</code>, <code>beeg.com</code>, <code>txxx.com</code>, <code>upornia.com</code>, <code>hclips.com</code>, <code>vjav.com</code>, <code>hotmovs.com</code>, <code>drtuber.com</code>, <code>nuvid.com</code>, <code>sunporno.com</code>, <code>anysex.com</code>, <code>4tube.com</code>, <code>porntube.com</code></td></tr>
                   </tbody>
                 </table>
               </div>
 
               <div class="callout">
-                <strong>CrashGuard, UI Diagnostics &amp; Manual Updates:</strong> Unexpected Go panics are recovered and written to <code>data/crashes/crash-*.log</code> (retaining the latest 20 reports), while frontend <code>&lt;ErrorBoundary&gt;</code> errors are stored in SQLite and viewable in <strong>Settings → Diagnostics</strong>. Update checks run strictly on demand via <strong>Settings → System &amp; Startup</strong>, System Tray, or <code>uploaderplus update</code> (set <code>UP_UPDATE_REPO=owner/repo</code> to point updates at a custom repository).
-              </div>
-            </article>
-
-            <!-- Doc 8: Adding & Deleting Host Drivers -->
-            <article class="doc-card" id="doc-drivers" data-doc-card>
-              <h3>8. Adding &amp; Deleting Host Drivers (Centralized Registry)</h3>
-              <p>
-                Uploader Plus uses a <strong>single-source-of-truth driver registry</strong> in <code>internal/host_regiester/registry.go</code>. On connect, the SolidJS frontend syncs the live catalog via the <code>host/providers</code> SockR RPC into <code>assets/src/lib/providers.ts</code> — automatically generating WebSocket routes, Host Manager credential forms, provider badges, and dropdowns across every page.
-              </p>
-
-              <div class="table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>Step</th><th>Add a Driver</th><th>Delete a Driver</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>1. Driver Package</strong></td>
-                      <td>Create <code>pkg/driver/&lt;name&gt;/</code> implementing <code>config.HostDriver</code> + a cached list function.</td>
-                      <td>Delete <code>pkg/driver/&lt;name&gt;/</code> and any facade/OAuth helper wrappers.</td>
-                    </tr>
-                    <tr>
-                      <td><strong>2. Config Storage</strong></td>
-                      <td>Add the <code>ServiceConfig</code> field in <code>internal/config/types.go</code>, default URL in <code>internal/config/host.go</code>, and getter in <code>internal/host_regiester/manager.go</code>.</td>
-                      <td>Remove the field, default URL, and getter from those three files.</td>
-                    </tr>
-                    <tr>
-                      <td><strong>3. Central Registration</strong></td>
-                      <td>Add one <code>RegisterDriver(DriverInfo{...})</code> block in <code>internal/host_regiester/registry.go</code>.</td>
-                      <td>Remove its <code>RegisterDriver(...)</code> call and import from <code>internal/host_regiester/registry.go</code>.</td>
-                    </tr>
-                    <tr>
-                      <td><strong>4. Icon (Optional)</strong></td>
-                      <td>Add a <code>case "&lt;name&gt;":</code> SVG in <code>assets/src/components/Icons.tsx</code> (auto-falls back to cloud icon if omitted).</td>
-                      <td>Remove the optional icon case and fallback entry in <code>assets/src/lib/providers.ts</code>.</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-
-              <div class="code-wrap">
-                <div class="code-header"><span>internal/host_regiester/registry.go — Single Registration Entry</span><button type="button" class="copy-btn">Copy</button></div>
-                <pre><code>RegisterDriver(DriverInfo{
-    Name:        "myhost",
-    DisplayName: "MyHost",
-    OptionLabel: "MyHost (Direct Driver)",
-    ShortLabel:  "MH",
-    Category:    "cloud", // "video" | "cloud" | "object" | "protocol"
-    AccentColor: "teal",  // Tailwind accent token for UI badges
-    UploadURL:   "https://api.myhost.example/upload",
-    Aliases:     []string{"my_host"},
-    Fields: []FieldSpec{
-        {Key: "api_key", Label: "API Key", Placeholder: "Enter MyHost API Key", Type: "password", Required: true, Mono: true},
-        {Key: "root_folder_id", Label: "Root Folder ID (Optional)", Placeholder: "Leave blank for root"},
-    },
-    NewDriver: func(cfg UploadConfig) HostDriver {
-        return myhost.NewMyHostManager(cfg)
-    },
-    ListFiles: func(cfg UploadConfig, folderID string, noCache bool) (any, error) {
-        return myhost.GetMyHostFiles(cfg, folderID, noCache)
-    },
-    ListFilesPage: func(cfg UploadConfig, folderID, pageToken string, noCache bool) (any, error) {
-        return myhost.GetMyHostFilesPage(cfg, folderID, pageToken, noCache)
-    },
-})</code></pre>
-              </div>
-
-              <div class="callout">
-                <strong>Unified <code>{ pagination, list }</code> &amp; Zero Per-Page Edits:</strong> Every driver's <code>GetFiles</code>/<code>GetFolders</code> and <code>host/&lt;id&gt;-files</code> RPC returns <code>{ pagination: { next_token, has_more, total }, list: [...] }</code> with automatic <strong>Load More</strong> support in Cloud Files. Cross-host copy automatically validates responses against HTML/JSON error pages and rejects non-downloadable hosts cleanly. After any driver change, verify with <code>npm run check</code> and <code>go test -count=1 ./internal/... ./api ./pkg/...</code>.
+                <strong>Direct Download Links Too:</strong> Any direct link to a video, music, archive, or stream file (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.m3u8</code>, <code>.mp3</code>, <code>.zip</code>, <code>.rar</code>, <code>.iso</code>, <code>.torrent</code>) downloads directly at full multi-part speed. If <code>yt-dlp</code> is installed on your computer, Uploader Plus can also use it automatically as a backup for extra websites.
               </div>
             </article>
           </div>
@@ -956,17 +649,18 @@ uploaderplus version                     # Show version, build mode, WebView &am
           <span class="brand-name">Uploader Plus</span>
         </a>
         <p style="margin:8px 0 0;font-size:0.84rem;color:var(--text-dim);">
-          Built with Pure Go, SQLite, SockR WebSockets &amp; SolidJS · MIT License.
+          Free &amp; open-source downloader, cloud copy &amp; auto-upload app · MIT License.
         </p>
       </div>
 
       <div class="footer-links">
-        <a href="#showcase">Showcase</a>
+        <a href="#showcase">Preview</a>
         <a href="#features">Features</a>
-        <a href="#hosts">Supported Hosts</a>
-        <a href="#setup">Setup Guide</a>
-        <a href="#docs">Documentation</a>
-        <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer">GitHub Repo ↗</a>
+        <a href="#hosts">20 Clouds</a>
+        <a href="#setup">Download</a>
+        <a href="#docs">User Guide</a>
+        <a href="https://github.com/mahbubmaruf178/uploader-plus/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
+        <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
       </div>
     </div>
   </footer>
@@ -975,7 +669,7 @@ uploaderplus version                     # Show version, build mode, WebView &am
   <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot viewer">
     <div class="lightbox-inner">
       <div class="lightbox-bar">
-        <div class="lightbox-title" id="lightboxTitle">System Command Dashboard</div>
+        <div class="lightbox-title" id="lightboxTitle">All-In-One Dashboard</div>
         <div class="lightbox-controls">
           <button type="button" class="btn btn-secondary" id="lightboxPrev">← Prev</button>
           <button type="button" class="btn btn-secondary" id="lightboxNext">Next →</button>

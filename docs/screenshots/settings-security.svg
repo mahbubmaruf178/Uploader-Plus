@@ -20,7 +20,7 @@
     <rect width="34" height="34" rx="10" fill="url(#logoG)"/>
     <text x="17" y="22" text-anchor="middle" fill="#FFF" font-size="13" font-weight="800" class="f">U+</text>
     <text x="44" y="16" fill="#F8FAFC" font-size="14" font-weight="800" class="f">Uploader Plus</text>
-    <text x="44" y="31" fill="#34D399" font-size="10" class="m">● v2.0 STABLE</text>
+    <text x="44" y="31" fill="#34D399" font-size="10" class="m">● v1.0 BETA</text>
   </g>
   <g font-size="12.5" class="f">
     <text x="40" y="114" fill="#94A3B8">Dashboard</text>
