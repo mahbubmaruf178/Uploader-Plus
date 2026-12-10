@@ -77,7 +77,7 @@ export function TaskCard(props: TaskCardProps): JSX.Element {
             <Show when={(props.task.connections || 0) > 0 && props.task.engine === "HTTP"}>
               <span
                 class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 font-mono inline-flex items-center gap-1"
-                title="IDM Parallel Connections + Dynamic Work-Stealing"
+                title="Parallel Connections + Dynamic Work-Stealing"
               >
                 {Icons.zap("w-2.5 h-2.5")}
                 <span>{props.task.connections}x</span>
@@ -155,7 +155,7 @@ export function TaskCard(props: TaskCardProps): JSX.Element {
             <button
               onClick={() => openRefreshUrlModal(props.task)}
               class="p-2 rounded-lg bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 border border-indigo-500/20 transition-colors text-xs cursor-pointer"
-              title="IDM Refresh Download Address"
+              title="Refresh Download Address"
             >
               {Icons.refresh("w-3.5 h-3.5")}
             </button>

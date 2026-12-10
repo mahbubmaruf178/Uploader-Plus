@@ -17,7 +17,7 @@ export function TopHeader(): JSX.Element {
             <span>Download Manager</span>
           </h1>
           <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-            IDM + qBittorrent Engine
+            HTTP + BitTorrent Engine
           </span>
         </div>
         <p class="text-xs text-slate-400 mt-1">

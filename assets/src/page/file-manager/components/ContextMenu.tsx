@@ -7,15 +7,73 @@ import { setSharedClipboard } from "@/page/video-file-manager/signals";
 
 export default function ContextMenu(): JSX.Element {
   let menuRef: HTMLDivElement | undefined;
+  let uploadTriggerRef: HTMLButtonElement | undefined;
+  let submenuRef: HTMLDivElement | undefined;
+  let closeSubTimer: ReturnType<typeof setTimeout> | null = null;
+
   const [pos, setPos] = createSignal({ left: 0, top: 0 });
+  const [subPos, setSubPos] = createSignal({ left: 0, top: 0 });
+  const [uploadSubOpen, setUploadSubOpen] = createSignal(false);
   const [expandedHost, setExpandedHost] = createSignal<string | null>(null);
 
   const menu = () => fileStore.menu.value;
 
+  const cancelSubClose = () => {
+    if (closeSubTimer) {
+      clearTimeout(closeSubTimer);
+      closeSubTimer = null;
+    }
+  };
+
+  const scheduleSubClose = () => {
+    cancelSubClose();
+    closeSubTimer = setTimeout(() => {
+      setUploadSubOpen(false);
+      setExpandedHost(null);
+    }, 150);
+  };
+
+  const updateSubmenuPos = () => {
+    const trigger = uploadTriggerRef;
+    const parent = menuRef;
+    if (!trigger && !parent) return;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 768;
+    const pRect = parent?.getBoundingClientRect();
+    const tRect = trigger?.getBoundingClientRect() ?? pRect;
+    if (!tRect) return;
+
+    const subW = submenuRef ? submenuRef.offsetWidth : 256;
+    const subH = submenuRef ? submenuRef.offsetHeight : 320;
+    const rightEdge = pRect ? pRect.right : tRect.right;
+    const leftEdge = pRect ? pRect.left : tRect.left;
+
+    // Prefer opening to the right; flip to the left if it would overflow viewport
+    let nextLeft = rightEdge + 6;
+    if (nextLeft + subW > vw - 10) {
+      const flippedLeft = leftEdge - subW - 6;
+      nextLeft = flippedLeft >= 10 ? flippedLeft : Math.max(10, vw - subW - 10);
+    }
+    const nextTop = Math.max(10, Math.min(tRect.top - 6, vh - subH - 12));
+    setSubPos({ left: nextLeft, top: nextTop });
+  };
+
+  const openUploadSubmenu = () => {
+    cancelSubClose();
+    setUploadSubOpen(true);
+    queueMicrotask(updateSubmenuPos);
+  };
+
   createEffect(() => {
     void menu().open;
     void menu().item?.name;
+    cancelSubClose();
+    setUploadSubOpen(false);
     setExpandedHost(null);
+  });
+
+  onCleanup(() => {
+    cancelSubClose();
   });
 
   createEffect(() => {
@@ -37,8 +95,6 @@ export default function ContextMenu(): JSX.Element {
 
   createEffect(() => {
     const m = menu();
-    void expandedHost();
-    void fileStore.configuredProviders.value.length;
     if (!m.open || !m.item) return;
 
     const updatePos = () => {
@@ -54,6 +110,15 @@ export default function ContextMenu(): JSX.Element {
 
     updatePos();
     queueMicrotask(updatePos);
+  });
+
+  createEffect(() => {
+    if (!uploadSubOpen()) return;
+    void expandedHost();
+    void fileStore.configuredProviders.value.length;
+    void pos();
+    updateSubmenuPos();
+    queueMicrotask(updateSubmenuPos);
   });
 
   const totalConfiguredAccounts = createMemo(() =>
@@ -126,6 +191,7 @@ export default function ContextMenu(): JSX.Element {
         };
 
         return (
+          <>
           <div
             ref={menuRef}
             class="context-menu fixed z-50 bg-[#0D1424]/95 backdrop-blur-xl border border-slate-700/80 rounded-2xl shadow-2xl overflow-y-auto max-h-[82dvh] scrollbar-thin w-64 max-w-[92vw] py-1.5 animate-fadeIn origin-top-left ring-1 ring-white/5 select-none"
@@ -155,149 +221,56 @@ export default function ContextMenu(): JSX.Element {
               </div>
             </div>
 
-            {/* Configured Host Upload Section (For Files Only) */}
+            {/* Upload to Host Submenu Trigger (For Files Only) */}
             <Show when={item().type !== "folder"}>
               <div class="p-1.5">
-                <div class="px-2.5 py-1 flex items-center justify-between">
-                  <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                    Upload to Host
-                  </span>
-                  <span class="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                    {fileStore.configuredProviders.value.length} active
-                  </span>
-                </div>
-
-                <Show
-                  when={fileStore.configuredProviders.value.length > 0}
-                  fallback={
-                    <div class="px-2.5 py-2 rounded-xl bg-slate-900/60 border border-dashed border-slate-800 text-center space-y-1.5 my-1">
-                      <p class="text-[11px] text-slate-400">No host accounts configured yet</p>
-                      <A
-                        href="/host"
-                        onClick={() => actions.closeMenu()}
-                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-[11px] font-bold transition-colors cursor-pointer"
-                      >
-                        {Icons.settings("w-3.5 h-3.5")}
-                        <span>Configure Hosts</span>
-                      </A>
-                    </div>
-                  }
+                <button
+                  ref={uploadTriggerRef}
+                  type="button"
+                  onMouseEnter={openUploadSubmenu}
+                  onMouseLeave={scheduleSubClose}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (uploadSubOpen()) {
+                      cancelSubClose();
+                      setUploadSubOpen(false);
+                    } else {
+                      openUploadSubmenu();
+                    }
+                  }}
+                  aria-haspopup="menu"
+                  aria-expanded={uploadSubOpen()}
+                  class={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                    uploadSubOpen()
+                      ? "bg-indigo-500/20 text-white"
+                      : "text-emerald-300 hover:bg-indigo-500/15 hover:text-white"
+                  }`}
                 >
-                  <div class="space-y-0.5 mt-0.5">
-                    <For each={fileStore.configuredProviders.value}>
-                      {(provider) => {
-                        const hasMultiple = () => provider.accounts.length > 1;
-                        const isExpanded = () => expandedHost() === provider.id;
-                        const singleAccTitle = () => provider.accounts[0]?.title || "";
-
-                        return (
-                          <div class="rounded-xl overflow-hidden">
-                            <div class="flex items-center">
-                              <button
-                                class={`flex-1 text-left px-2.5 py-2 rounded-lg text-xs font-semibold ${provider.colorClass} transition-colors flex items-center justify-between gap-2 min-w-0 cursor-pointer`}
-                                onClick={() => {
-                                  const it = item();
-                                  actions.closeMenu();
-                                  actions.openHostUpload(it, provider.id, singleAccTitle());
-                                }}
-                              >
-                                <span class="flex items-center gap-2 min-w-0">
-                                  <span class="inline-flex shrink-0">
-                                    {typeof provider.icon === "function"
-                                      ? provider.icon("w-3.5 h-3.5")
-                                      : provider.icon}
-                                  </span>
-                                  <span class="truncate">{provider.label}</span>
-                                </span>
-                                <Show when={!hasMultiple() && singleAccTitle()}>
-                                  <span
-                                    class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-900/80 text-slate-400 border border-slate-800 truncate max-w-[85px]"
-                                    title={singleAccTitle()}
-                                  >
-                                    {singleAccTitle()}
-                                  </span>
-                                </Show>
-                              </button>
-
-                              <Show when={hasMultiple()}>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setExpandedHost(isExpanded() ? null : provider.id);
-                                  }}
-                                  title="Choose specific account"
-                                  class="px-2 py-1.5 mr-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-[10px] font-mono font-bold text-indigo-300 border border-slate-800 flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-                                >
-                                  <span>{provider.accounts.length}</span>
-                                  <svg
-                                    class={`w-2.5 h-2.5 transition-transform ${
-                                      isExpanded() ? "rotate-180" : ""
-                                    }`}
-                                    fill="none"
-                                    viewBox="0 0 24 24"
-                                    stroke="currentColor"
-                                  >
-                                    <path
-                                      stroke-linecap="round"
-                                      stroke-linejoin="round"
-                                      stroke-width="2"
-                                      d="M19 9l-7 7-7-7"
-                                    />
-                                  </svg>
-                                </button>
-                              </Show>
-                            </div>
-
-                            <Show when={hasMultiple() && isExpanded()}>
-                              <div class="ml-5 mr-1 my-1 pl-2 border-l-2 border-indigo-500/30 space-y-0.5">
-                                <For each={provider.accounts}>
-                                  {(acc) => (
-                                    <button
-                                      onClick={() => {
-                                        const it = item();
-                                        actions.closeMenu();
-                                        actions.openHostUpload(it, provider.id, acc.title);
-                                      }}
-                                      class="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:bg-indigo-500/15 hover:text-white flex items-center justify-between gap-2 transition-colors cursor-pointer"
-                                    >
-                                      <span class="truncate inline-flex items-center gap-1">
-                                        {Icons.key("w-3 h-3 text-amber-400")}
-                                        <span>{acc.title}</span>
-                                      </span>
-                                      <span class="text-[9px] text-indigo-400 font-bold shrink-0">
-                                        Upload →
-                                      </span>
-                                    </button>
-                                  )}
-                                </For>
-                              </div>
-                            </Show>
-                          </div>
-                        );
-                      }}
-                    </For>
-
-                    <Show when={fileStore.configuredProviders.value.length > 1}>
-                      <button
-                        class="w-full text-left px-2.5 py-2 mt-1 rounded-xl text-xs text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors flex items-center justify-between gap-2 font-bold cursor-pointer"
-                        onClick={() => {
-                          const it = item();
-                          actions.closeMenu();
-                          actions.openHostUpload(it, "all");
-                        }}
-                      >
-                        <span class="flex items-center gap-2">
-                          <span class="inline-flex">{Icons.cloudUpload("w-3.5 h-3.5")}</span>
-                          <span>Upload to All Configured</span>
-                        </span>
-                        <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-500/30">
-                          {totalConfiguredAccounts()} acc
-                        </span>
-                      </button>
-                    </Show>
-                  </div>
-                </Show>
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="inline-flex shrink-0">
+                      {Icons.cloudUpload("w-3.5 h-3.5 text-emerald-400")}
+                    </span>
+                    <span class="truncate">Upload to Host</span>
+                  </span>
+                  <span class="flex items-center gap-1.5 shrink-0">
+                    <span class="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      {fileStore.configuredProviders.value.length}
+                    </span>
+                    <svg
+                      class="w-3.5 h-3.5 text-slate-400"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
+                      <path
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        stroke-width="2"
+                        d="M9 5l7 7-7 7"
+                      />
+                    </svg>
+                  </span>
+                </button>
               </div>
               <div class="border-t border-slate-800/90 my-1 mx-2" />
             </Show>
@@ -488,6 +461,163 @@ export default function ContextMenu(): JSX.Element {
               </button>
             </div>
           </div>
+
+          {/* Child Submenu: Upload to Host */}
+          <Show when={item().type !== "folder" && uploadSubOpen()}>
+            <div
+              ref={submenuRef}
+              onMouseEnter={cancelSubClose}
+              onMouseLeave={scheduleSubClose}
+              class="context-menu fixed z-[60] bg-[#0D1424]/95 backdrop-blur-xl border border-slate-700/80 rounded-2xl shadow-2xl overflow-y-auto max-h-[75dvh] scrollbar-thin w-64 max-w-[90vw] p-1.5 animate-fadeIn ring-1 ring-white/5 select-none"
+              style={`top:${subPos().top}px;left:${subPos().left}px;`}
+              role="menu"
+            >
+              <div class="px-2.5 py-1.5 flex items-center justify-between border-b border-slate-800/80 mb-1">
+                <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  Upload to Host
+                </span>
+                <span class="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  {fileStore.configuredProviders.value.length} active
+                </span>
+              </div>
+
+              <Show
+                when={fileStore.configuredProviders.value.length > 0}
+                fallback={
+                  <div class="px-2.5 py-2.5 rounded-xl bg-slate-900/60 border border-dashed border-slate-800 text-center space-y-1.5 my-1">
+                    <p class="text-[11px] text-slate-400">No host accounts configured yet</p>
+                    <A
+                      href="/host"
+                      onClick={() => actions.closeMenu()}
+                      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-[11px] font-bold transition-colors cursor-pointer"
+                    >
+                      {Icons.settings("w-3.5 h-3.5")}
+                      <span>Configure Hosts</span>
+                    </A>
+                  </div>
+                }
+              >
+                <div class="space-y-0.5">
+                  <For each={fileStore.configuredProviders.value}>
+                    {(provider) => {
+                      const hasMultiple = () => provider.accounts.length > 1;
+                      const isExpanded = () => expandedHost() === provider.id;
+                      const singleAccTitle = () => provider.accounts[0]?.title || "";
+
+                      return (
+                        <div class="rounded-xl overflow-hidden">
+                          <div class="flex items-center">
+                            <button
+                              type="button"
+                              class={`flex-1 text-left px-2.5 py-2 rounded-lg text-xs font-semibold ${provider.colorClass} transition-colors flex items-center justify-between gap-2 min-w-0 cursor-pointer`}
+                              onClick={() => {
+                                const it = item();
+                                actions.closeMenu();
+                                actions.openHostUpload(it, provider.id, singleAccTitle());
+                              }}
+                            >
+                              <span class="flex items-center gap-2 min-w-0">
+                                <span class="inline-flex shrink-0">
+                                  {typeof provider.icon === "function"
+                                    ? provider.icon("w-3.5 h-3.5")
+                                    : provider.icon}
+                                </span>
+                                <span class="truncate">{provider.label}</span>
+                              </span>
+                              <Show when={!hasMultiple() && singleAccTitle()}>
+                                <span
+                                  class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-900/80 text-slate-400 border border-slate-800 truncate max-w-[85px]"
+                                  title={singleAccTitle()}
+                                >
+                                  {singleAccTitle()}
+                                </span>
+                              </Show>
+                            </button>
+
+                            <Show when={hasMultiple()}>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedHost(isExpanded() ? null : provider.id);
+                                }}
+                                title="Choose specific account"
+                                class="px-2 py-1.5 mr-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-[10px] font-mono font-bold text-indigo-300 border border-slate-800 flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                              >
+                                <span>{provider.accounts.length}</span>
+                                <svg
+                                  class={`w-2.5 h-2.5 transition-transform ${
+                                    isExpanded() ? "rotate-180" : ""
+                                  }`}
+                                  fill="none"
+                                  viewBox="0 0 24 24"
+                                  stroke="currentColor"
+                                >
+                                  <path
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    stroke-width="2"
+                                    d="M19 9l-7 7-7-7"
+                                  />
+                                </svg>
+                              </button>
+                            </Show>
+                          </div>
+
+                          <Show when={hasMultiple() && isExpanded()}>
+                            <div class="ml-5 mr-1 my-1 pl-2 border-l-2 border-indigo-500/30 space-y-0.5">
+                              <For each={provider.accounts}>
+                                {(acc) => (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const it = item();
+                                      actions.closeMenu();
+                                      actions.openHostUpload(it, provider.id, acc.title);
+                                    }}
+                                    class="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:bg-indigo-500/15 hover:text-white flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                                  >
+                                    <span class="truncate inline-flex items-center gap-1">
+                                      {Icons.key("w-3 h-3 text-amber-400")}
+                                      <span>{acc.title}</span>
+                                    </span>
+                                    <span class="text-[9px] text-indigo-400 font-bold shrink-0">
+                                      Upload →
+                                    </span>
+                                  </button>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+
+                  <Show when={fileStore.configuredProviders.value.length > 1}>
+                    <button
+                      type="button"
+                      class="w-full text-left px-2.5 py-2 mt-1 rounded-xl text-xs text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 transition-colors flex items-center justify-between gap-2 font-bold cursor-pointer"
+                      onClick={() => {
+                        const it = item();
+                        actions.closeMenu();
+                        actions.openHostUpload(it, "all");
+                      }}
+                    >
+                      <span class="flex items-center gap-2">
+                        <span class="inline-flex">{Icons.cloudUpload("w-3.5 h-3.5")}</span>
+                        <span>Upload to All Configured</span>
+                      </span>
+                      <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-500/30">
+                        {totalConfiguredAccounts()} acc
+                      </span>
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </Show>
+          </>
         );
       }}
     </Show>

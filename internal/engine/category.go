@@ -25,7 +25,7 @@ var extToCategoryMap = map[string]string{
 	".epub": "Documents", ".csv": "Documents", ".md": "Documents",
 }
 
-// AutoClassifyCategory classifies a filename into IDM-style categories:
+// AutoClassifyCategory classifies a filename into smart download categories:
 // Video, Compressed, Music, Programs, Documents, or General.
 func AutoClassifyCategory(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))

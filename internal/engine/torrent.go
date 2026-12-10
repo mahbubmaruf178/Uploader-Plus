@@ -22,7 +22,7 @@ func (m *DownloadManager) getTorrentEngine() (*torrentengine.Downloader, error) 
 	return tEng, nil
 }
 
-// GetTorrentDetails returns qBittorrent-style files, peers, trackers, and piece info for a torrent task.
+// GetTorrentDetails returns files, peers, trackers, and piece info for a torrent task.
 func (m *DownloadManager) GetTorrentDetails(id string) (map[string]any, error) {
 	task, err := m.repo.GetTask(id)
 	if err != nil || task == nil {
@@ -37,7 +37,7 @@ func (m *DownloadManager) GetTorrentDetails(id string) (map[string]any, error) {
 	return tEng.GetTorrentDetails(task.ID, task.InfoHash), nil
 }
 
-// SetTorrentFilePriority sets qBittorrent per-file priority ("skip", "normal", "high").
+// SetTorrentFilePriority sets per-file priority ("skip", "normal", "high").
 func (m *DownloadManager) SetTorrentFilePriority(id string, fileIndex int, priority string) error {
 	task, err := m.repo.GetTask(id)
 	if err != nil || task == nil {
@@ -52,7 +52,7 @@ func (m *DownloadManager) SetTorrentFilePriority(id string, fileIndex int, prior
 	return tEng.SetFilePriority(task.ID, task.InfoHash, fileIndex, priority)
 }
 
-// PerformTorrentAction executes qBittorrent actions: recheck, reannounce, toggle_sequential, toggle_first_last, add_trackers.
+// PerformTorrentAction executes torrent actions: recheck, reannounce, toggle_sequential, toggle_first_last, add_trackers.
 func (m *DownloadManager) PerformTorrentAction(id, action string, trackers []string) error {
 	task, err := m.repo.GetTask(id)
 	if err != nil || task == nil {

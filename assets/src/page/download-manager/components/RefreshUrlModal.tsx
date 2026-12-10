@@ -71,7 +71,7 @@ export function RefreshUrlModal(): JSX.Element {
               <div>
                 <h3 class="text-sm font-bold text-white flex items-center gap-2">
                   <span class="text-indigo-400 flex items-center">{Icons.refresh("w-4 h-4")}</span>
-                  <span>IDM Refresh Download Address</span>
+                  <span>Refresh Download Address</span>
                 </h3>
                 <p class="text-[11px] text-slate-400 mt-0.5">
                   Update an expired signed URL and resume from {formatBytes(task().downloaded || 0)}

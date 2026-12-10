@@ -809,7 +809,7 @@ func (d *Downloader) resolveTorrent(taskID, infoHash string) *torrent.Torrent {
 	return t
 }
 
-// GetTorrentDetails returns qBittorrent-style files, connected peers, trackers, and piece telemetry for a torrent task.
+// GetTorrentDetails returns files, connected peers, trackers, and piece telemetry for a torrent task.
 func (d *Downloader) GetTorrentDetails(taskID, infoHash string) map[string]any {
 	t := d.resolveTorrent(taskID, infoHash)
 
@@ -903,7 +903,7 @@ func (d *Downloader) GetTorrentDetails(taskID, infoHash string) map[string]any {
 	}
 }
 
-// SetFilePriority sets qBittorrent-style per-file download priority ("skip", "normal", "high").
+// SetFilePriority sets per-file download priority ("skip", "normal", "high").
 func (d *Downloader) SetFilePriority(taskID, infoHash string, fileIndex int, priority string) error {
 	t := d.resolveTorrent(taskID, infoHash)
 	if t == nil || t.Info() == nil {
@@ -941,7 +941,7 @@ func (d *Downloader) SetFilePriority(taskID, infoHash string, fileIndex int, pri
 	return nil
 }
 
-// PerformAction executes qBittorrent actions: recheck, reannounce, toggle_sequential, toggle_first_last, add_trackers.
+// PerformAction executes torrent actions: recheck, reannounce, toggle_sequential, toggle_first_last, add_trackers.
 func (d *Downloader) PerformAction(taskID, infoHash, action string, trackers []string) error {
 	t := d.resolveTorrent(taskID, infoHash)
 

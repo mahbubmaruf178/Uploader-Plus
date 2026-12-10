@@ -17,7 +17,7 @@ const STATUS_OPTIONS = ["DOWNLOADING", "ALL", "QUEUED", "PAUSED", "COMPLETED", "
 export function TaskFilters(): JSX.Element {
   return (
     <div class="px-4 sm:px-6 pt-3 pb-2 border-b border-slate-800/80 space-y-3 bg-[#0B0F19]/40">
-      {/* IDM Smart Categories Bar */}
+      {/* Smart Categories Bar */}
       <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
         <For each={IDM_CATEGORIES}>
           {(cat) => {
@@ -109,7 +109,7 @@ export function TaskFilters(): JSX.Element {
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              <span class="inline-flex">{Icons.zap("w-3 h-3")}</span> <span>HTTP/IDM</span>
+              <span class="inline-flex">{Icons.zap("w-3 h-3")}</span> <span>HTTP / HLS</span>
             </button>
             <button
               onClick={() => {

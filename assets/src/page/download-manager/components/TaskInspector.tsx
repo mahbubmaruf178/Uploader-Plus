@@ -74,7 +74,7 @@ export function TaskInspector(): JSX.Element {
     )
   );
 
-  // Poll HTTP segments for IDM-style dynamic work-stealing visualizer
+  // Poll HTTP segments for dynamic work-stealing visualizer
   createEffect(
     on(
       () =>
@@ -107,7 +107,7 @@ export function TaskInspector(): JSX.Element {
     )
   );
 
-  // Poll Torrent details (Files, Peers, Trackers, Piece info) for qBittorrent inspector
+  // Poll Torrent details (Files, Peers, Trackers, Piece info) for the torrent inspector
   createEffect(
     on(
       () =>
@@ -194,7 +194,7 @@ export function TaskInspector(): JSX.Element {
                     {task().engine === "TORRENT" ? Icons.magnet("w-4 h-4") : Icons.zap("w-4 h-4")}
                   </span>
                   <h2 class="text-sm font-bold text-slate-200">
-                    {task().engine === "TORRENT" ? "qBittorrent Inspector" : "IDM Segment Inspector"}
+                    {task().engine === "TORRENT" ? "Torrent Inspector" : "Segment Inspector"}
                   </h2>
                 </div>
                 <button
@@ -208,7 +208,7 @@ export function TaskInspector(): JSX.Element {
                 </button>
               </div>
 
-              {/* qBittorrent Inspector Tabs for Torrents */}
+              {/* Torrent Inspector Tabs */}
               <Show when={task().engine === "TORRENT"}>
                 <div class="px-5 pt-3 border-b border-slate-800 flex items-center gap-1 bg-[#0D1424]/60">
                   <For each={torrentTabs()}>
@@ -315,7 +315,7 @@ export function TaskInspector(): JSX.Element {
                       </div>
                     </div>
 
-                    {/* qBittorrent Specific Telemetry & Quick Controls */}
+                    {/* Torrent Telemetry & Quick Controls */}
                     <Show when={task().engine === "TORRENT"}>
                       <div class="space-y-3">
                         <div class="grid grid-cols-3 gap-2">
@@ -381,10 +381,10 @@ export function TaskInspector(): JSX.Element {
                           </Show>
                         </div>
 
-                        {/* qBittorrent Options & Actions Card */}
+                        {/* Torrent Options & Actions Card */}
                         <div class="bg-[#0D1424] border border-slate-800/80 p-3.5 rounded-2xl space-y-2.5">
                           <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                            qBittorrent Dynamic Settings
+                            Torrent Dynamic Settings
                           </div>
 
                           <div class="flex items-center justify-between p-2 rounded-xl bg-slate-900/80 border border-slate-800">
@@ -453,7 +453,7 @@ export function TaskInspector(): JSX.Element {
                       </div>
                     </Show>
 
-                    {/* IDM HTTP Dynamic Segments & Work-Stealing Visualizer */}
+                    {/* HTTP Dynamic Segments & Work-Stealing Visualizer */}
                     <Show when={task().engine === "HTTP"}>
                       <div class="space-y-3">
                         <div class="flex items-center justify-between text-xs font-semibold">
@@ -465,7 +465,7 @@ export function TaskInspector(): JSX.Element {
                             </span>
                           </span>
                           <span class="text-slate-500 font-mono text-[10px]">
-                            {segments().length > 0 ? `${segments().length} active workers` : "IDM Auto-Split"}
+                            {segments().length > 0 ? `${segments().length} active workers` : "Auto-Split"}
                           </span>
                         </div>
 
@@ -582,7 +582,7 @@ export function TaskInspector(): JSX.Element {
                           <button
                             onClick={() => openRefreshUrlModal(task())}
                             class="py-2.5 px-3 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                            title="IDM Refresh Download Address"
+                            title="Refresh Download Address"
                           >
                             {Icons.refresh("w-3.5 h-3.5")}
                             <span>Refresh URL</span>
@@ -601,7 +601,7 @@ export function TaskInspector(): JSX.Element {
                   </div>
                 </Show>
 
-                {/* TAB 2: qBittorrent FILES (Content & Priority Selector) */}
+                {/* TAB 2: TORRENT FILES (Content & Priority Selector) */}
                 <Show when={task().engine === "TORRENT" && inspectorTab() === "files"}>
                   <div class="space-y-2.5">
                     <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
@@ -662,7 +662,7 @@ export function TaskInspector(): JSX.Element {
                   </div>
                 </Show>
 
-                {/* TAB 3: qBittorrent PEERS */}
+                {/* TAB 3: TORRENT PEERS */}
                 <Show when={task().engine === "TORRENT" && inspectorTab() === "peers"}>
                   <div class="space-y-2.5">
                     <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
@@ -698,7 +698,7 @@ export function TaskInspector(): JSX.Element {
                   </div>
                 </Show>
 
-                {/* TAB 4: qBittorrent TRACKERS */}
+                {/* TAB 4: TORRENT TRACKERS */}
                 <Show when={task().engine === "TORRENT" && inspectorTab() === "trackers"}>
                   <div class="space-y-3">
                     <div class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">

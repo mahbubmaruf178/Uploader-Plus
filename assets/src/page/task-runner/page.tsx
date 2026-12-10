@@ -462,12 +462,18 @@ export function TaskRunnerPage(): JSX.Element {
         <div>
           <h1 class="text-lg sm:text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
             <span>Cloud Task Runner</span>
+            <span
+              class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30"
+              title="Beta feature for testing"
+            >
+              Beta
+            </span>
             <span class="px-2 py-0.5 rounded-full text-xs font-mono bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
               {stats().total}
             </span>
           </h1>
           <p class="text-xs sm:text-sm text-slate-400 mt-0.5">
-            Run 1-time folder syncs on demand or watch cloud folders to automatically sync newly added files
+            Run 1-time folder syncs on demand or watch cloud folders to automatically sync newly added files (Beta — for testing)
           </p>
         </div>
         <div class="flex items-center gap-2">

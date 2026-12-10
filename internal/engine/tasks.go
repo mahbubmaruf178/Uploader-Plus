@@ -421,7 +421,7 @@ func (m *DownloadManager) GetTask(id string) (*events.Task, error) {
 	return task, nil
 }
 
-// PauseAllTasks pauses all active/queued downloads (IDM & qBittorrent Pause All).
+// PauseAllTasks pauses all active/queued downloads.
 func (m *DownloadManager) PauseAllTasks(ctx context.Context) int {
 	tasks, err := m.repo.GetAllTasks()
 	if err != nil {
@@ -457,7 +457,7 @@ func (m *DownloadManager) ResumeAllTasks(ctx context.Context) int {
 	return count
 }
 
-// ClearCompletedTasks removes all completed download tasks from the list (IDM Delete All Completed).
+// ClearCompletedTasks removes all completed download tasks from the list.
 func (m *DownloadManager) ClearCompletedTasks(ctx context.Context, deleteFiles bool) int {
 	tasks, err := m.repo.GetAllTasks()
 	if err != nil {
@@ -475,7 +475,7 @@ func (m *DownloadManager) ClearCompletedTasks(ctx context.Context, deleteFiles b
 	return count
 }
 
-// UpdateTaskURL updates an HTTP task's download URL and optional headers (IDM Refresh Download Address).
+// UpdateTaskURL updates an HTTP task's download URL and optional headers.
 func (m *DownloadManager) UpdateTaskURL(ctx context.Context, id, newURL string, headers map[string]string) error {
 	task, err := m.repo.GetTask(id)
 	if err != nil || task == nil {

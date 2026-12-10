@@ -38,7 +38,7 @@ export interface IDMCategory {
 }
 
 /**
- * Standard IDM-style smart category metadata.
+ * Standard smart category metadata.
  */
 export const IDM_CATEGORIES: IDMCategory[] = [
   { id: "ALL", label: "All Categories", icon: (cls = "w-3.5 h-3.5") => Icons.folder(cls) },

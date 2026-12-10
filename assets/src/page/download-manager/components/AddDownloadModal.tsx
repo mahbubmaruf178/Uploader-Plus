@@ -87,7 +87,7 @@ export function AddDownloadModal(): JSX.Element {
     });
   });
 
-  // Probe one or multiple HTTP URLs using Gopeed/IDM resource resolver
+  // Probe one or multiple HTTP URLs using the resource resolver
   const handleResolveUrl = async (targetUrl?: string) => {
     const raw = targetUrl !== undefined ? targetUrl : urlInput();
     const lines = parseLines(raw).filter(
@@ -624,11 +624,11 @@ export function AddDownloadModal(): JSX.Element {
                 </div>
               </Show>
 
-              {/* Connection Splitting Preset (IDM 8x-32x) */}
+              {/* Connection Splitting Preset (8x-32x) */}
               <div>
                 <div class="flex justify-between items-center mb-1.5">
                   <label class="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                    IDM Max Connections (Dynamic Split)
+                    Max Connections (Dynamic Split)
                   </label>
                   <span class="text-[10px] text-slate-500">
                     Fast workers dynamically split slow segments
