@@ -36,21 +36,39 @@ export default function HostUploadModal(): JSX.Element {
   createEffect(() => {
     const m = modal();
     const { open, item, hostname, accountTitle } = m;
+    setAvailableFolders([]);
     if (!open || !item || hostname === "all" || !hostname) {
-      setAvailableFolders([]);
       setLoadingFolders(false);
       return;
     }
+    let cancelled = false;
     setLoadingFolders(true);
     const handler = (data: any) => {
+      if (cancelled) return;
       setLoadingFolders(false);
-      if (data && data.status === "ok" && data.data?.result?.folders) {
-        setAvailableFolders(
-          data.data.result.folders.map((f: any) => ({
-            id: String(f.fld_id ?? f.id ?? f.code ?? ""),
-            name: f.name || f.title || "Folder",
-          }))
-        );
+      if (data && data.status === "ok") {
+        if (Array.isArray(data.list)) {
+          setAvailableFolders(
+            data.list
+              .filter((f: any) => f?.type === "folder")
+              .map((f: any) => ({
+                id: String(f.fld_id ?? f.id ?? f.code ?? ""),
+                name: f.name || f.title || "Folder",
+              }))
+              .filter((f: RemoteFolderOption) => Boolean(f.id))
+          );
+        } else if (Array.isArray(data.data?.result?.folders)) {
+          setAvailableFolders(
+            data.data.result.folders.map((f: any) => ({
+              id: String(f.fld_id ?? f.id ?? f.code ?? ""),
+              name: f.name || f.title || "Folder",
+            }))
+          );
+        } else {
+          setAvailableFolders([]);
+        }
+      } else {
+        setAvailableFolders([]);
       }
     };
     ws.on(`host/${hostname}-files`, handler);
@@ -60,6 +78,7 @@ export default function HostUploadModal(): JSX.Element {
       no_cache: false,
     });
     onCleanup(() => {
+      cancelled = true;
       ws.off(`host/${hostname}-files`, handler);
     });
   });
@@ -87,6 +106,7 @@ export default function HostUploadModal(): JSX.Element {
     const accounts = fileStore.hostConfigs.value?.[newHost]?.upload || [];
     const defaultAcc = accounts[0]?.title || "";
     const now = new Date().toLocaleTimeString();
+    setAvailableFolders([]);
     batch(() => {
       fileStore.hostUploadModal.value = {
         ...fileStore.hostUploadModal.value,
@@ -94,28 +114,25 @@ export default function HostUploadModal(): JSX.Element {
         accountTitle: defaultAcc,
         folderID: "",
       };
-      fileStore.uploadLogs.value = [
-        ...fileStore.uploadLogs.value,
+      actions.appendUploadLogs(
         `[${now}] [CONFIG] Changed target host to ${newMeta.label.toUpperCase()}${
           defaultAcc ? ` (${defaultAcc})` : ""
-        }`,
-      ];
+        }`
+      );
     });
   };
 
   const handleAccountChange = (e: Event & { currentTarget: HTMLSelectElement }) => {
     const newAcc = e.currentTarget.value;
     const now = new Date().toLocaleTimeString();
+    setAvailableFolders([]);
     batch(() => {
       fileStore.hostUploadModal.value = {
         ...fileStore.hostUploadModal.value,
         accountTitle: newAcc,
         folderID: "",
       };
-      fileStore.uploadLogs.value = [
-        ...fileStore.uploadLogs.value,
-        `[${now}] [CONFIG] Selected account: ${newAcc || "Default"}`,
-      ];
+      actions.appendUploadLogs(`[${now}] [CONFIG] Selected account: ${newAcc || "Default"}`);
     });
   };
 

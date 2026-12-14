@@ -1,4 +1,4 @@
-import { For, createSignal, type JSX } from "solid-js";
+import { For, createSignal, onMount, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import ws from "@/lib/ws";
 import { showLimitsModalSignal, showNotification } from "../signals";
@@ -16,20 +16,52 @@ export function LimitsModal(): JSX.Element {
   const [dlLimitKB, setDlLimitKB] = createSignal(0);
   const [ulLimitKB, setUlLimitKB] = createSignal(0);
   const [maxActiveDL, setMaxActiveDL] = createSignal(5);
+  const [loadingLimits, setLoadingLimits] = createSignal(true);
+
+  onMount(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const res = await ws.request("settings/get", {});
+        if (active && res?.status === "ok" && res.settings) {
+          const s = res.settings;
+          if (typeof s.GlobalDownloadLimit === "number" && s.GlobalDownloadLimit >= 0) {
+            setDlLimitKB(Math.round(s.GlobalDownloadLimit / 1024));
+          }
+          if (typeof s.GlobalUploadLimit === "number" && s.GlobalUploadLimit >= 0) {
+            setUlLimitKB(Math.round(s.GlobalUploadLimit / 1024));
+          }
+          if (typeof s.MaxActiveDownloads === "number" && s.MaxActiveDownloads > 0) {
+            setMaxActiveDL(Math.max(1, Math.min(50, Math.round(s.MaxActiveDownloads))));
+          }
+        }
+      } catch (_) {
+        // Keep defaults if settings/get fails
+      } finally {
+        if (active) setLoadingLimits(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  });
 
   const closeModal = () => {
     showLimitsModalSignal.value = false;
   };
 
   const handleSaveLimits = async () => {
+    if (loadingLimits()) return;
     try {
+      const safeDlKB = Math.max(0, Number(dlLimitKB()) || 0);
+      const safeUlKB = Math.max(0, Number(ulLimitKB()) || 0);
       const res = await ws.request("download/set_limits", {
-        downloadLimit: dlLimitKB() * 1024,
-        uploadLimit: ulLimitKB() * 1024,
-        maxActiveDownloads: Number(maxActiveDL()) || 5,
+        downloadLimit: safeDlKB * 1024,
+        uploadLimit: safeUlKB * 1024,
+        maxActiveDownloads: Math.max(1, Math.min(50, Number(maxActiveDL()) || 5)),
       });
       if (res?.status !== "ok") {
-        showNotification(res?.message || "Failed updating speed limits", "error");
+        showNotification(res?.message || res?.error || "Failed updating speed limits", "error");
         return;
       }
       closeModal();
@@ -92,9 +124,11 @@ export function LimitsModal(): JSX.Element {
             </label>
             <input
               type="number"
+              min="0"
+              disabled={loadingLimits()}
               value={dlLimitKB()}
-              onInput={(e) => setDlLimitKB(Number(e.currentTarget.value))}
-              class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs font-mono outline-none focus:border-indigo-500"
+              onInput={(e) => setDlLimitKB(Math.max(0, Number(e.currentTarget.value) || 0))}
+              class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs font-mono outline-none focus:border-indigo-500 disabled:opacity-50"
             />
           </div>
           <div>
@@ -103,9 +137,11 @@ export function LimitsModal(): JSX.Element {
             </label>
             <input
               type="number"
+              min="0"
+              disabled={loadingLimits()}
               value={ulLimitKB()}
-              onInput={(e) => setUlLimitKB(Number(e.currentTarget.value))}
-              class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs font-mono outline-none focus:border-indigo-500"
+              onInput={(e) => setUlLimitKB(Math.max(0, Number(e.currentTarget.value) || 0))}
+              class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs font-mono outline-none focus:border-indigo-500 disabled:opacity-50"
             />
           </div>
           <div>
@@ -151,10 +187,11 @@ export function LimitsModal(): JSX.Element {
 
         <div class="flex gap-3 pt-2">
           <button
+            disabled={loadingLimits()}
             onClick={() => void handleSaveLimits()}
-            class="flex-1 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20"
+            class="flex-1 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-all shadow-md shadow-indigo-600/20 disabled:opacity-50 cursor-pointer"
           >
-            Apply Limits & Queue
+            {loadingLimits() ? "Loading Current Limits..." : "Apply Limits & Queue"}
           </button>
           <button
             onClick={closeModal}

@@ -1,8 +1,9 @@
-import type { JSX } from "solid-js";
+import { Show, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import {
   anyTargetEnabledComputed,
   allUniqueExtsComputed,
+  loadingSignal,
   fetchAll,
 } from "../signals";
 
@@ -13,20 +14,34 @@ export default function AutoMotionHeader(): JSX.Element {
         <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
           <span class="text-indigo-400 flex items-center">{Icons.bot("w-6 h-6")}</span>
           <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-white">Auto Motion Middleware</h1>
-          <span
-            class={`am-status-pill ${
-              anyTargetEnabledComputed.value ? "am-status-active" : "am-status-paused"
-            }`}
+          <Show
+            when={!loadingSignal.value}
+            fallback={
+              <span class="am-status-pill am-status-paused">
+                <span class="am-pulse-dot" />
+                Loading...
+              </span>
+            }
           >
-            <span class="am-pulse-dot" />
-            {anyTargetEnabledComputed.value ? "Active Pipeline" : "Paused"}
-          </span>
+            <span
+              class={`am-status-pill ${
+                anyTargetEnabledComputed.value ? "am-status-active" : "am-status-paused"
+              }`}
+            >
+              <span class="am-pulse-dot" />
+              {anyTargetEnabledComputed.value ? "Active Pipeline" : "Paused"}
+            </span>
+          </Show>
         </div>
         <p class="text-xs sm:text-sm text-slate-400 mt-1">
           Automatic post-download middleware: when a download completes, files matching each target&apos;s
           configured extensions (
           <span class="text-indigo-300 font-mono font-bold">
-            {allUniqueExtsComputed.value.length > 0 ? allUniqueExtsComputed.value.join(", ") : "none"}
+            {loadingSignal.value
+              ? "loading..."
+              : allUniqueExtsComputed.value.length > 0
+                ? allUniqueExtsComputed.value.join(", ")
+                : "none"}
           </span>
           ) are automatically uploaded to every enabled target host.
         </p>

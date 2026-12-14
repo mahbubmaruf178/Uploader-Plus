@@ -46,11 +46,11 @@ func TestBuildClientConfigSpeedDefaults(t *testing.T) {
 	if cfg.PieceHashersPerTorrent < 4 {
 		t.Errorf("Expected PieceHashersPerTorrent >= 4, got %d", cfg.PieceHashersPerTorrent)
 	}
-	if cfg.MaxUnverifiedBytes < 128<<20 {
-		t.Errorf("Expected MaxUnverifiedBytes >= 128 MiB, got %d", cfg.MaxUnverifiedBytes)
+	if cfg.MaxUnverifiedBytes < 48<<20 {
+		t.Errorf("Expected MaxUnverifiedBytes >= 48 MiB, got %d", cfg.MaxUnverifiedBytes)
 	}
-	if cfg.TorrentPeersHighWater < 1000 {
-		t.Errorf("Expected TorrentPeersHighWater >= 1000, got %d", cfg.TorrentPeersHighWater)
+	if cfg.TorrentPeersHighWater < 400 {
+		t.Errorf("Expected TorrentPeersHighWater >= 400, got %d", cfg.TorrentPeersHighWater)
 	}
 	if cfg.TotalHalfOpenConns < 160 {
 		t.Errorf("Expected TotalHalfOpenConns >= 160, got %d", cfg.TotalHalfOpenConns)

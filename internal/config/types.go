@@ -106,6 +106,7 @@ type HostsConfig struct {
 	Lulustream   ServiceConfig `json:"lulustream"`
 	VOE          ServiceConfig `json:"voe"`
 	FTP          ServiceConfig `json:"ftp"`
+	Telegram     ServiceConfig `json:"telegram"`
 }
 
 // HostUploadProgressFunc receives progress updates during an upload.

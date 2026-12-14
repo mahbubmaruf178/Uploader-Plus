@@ -9,7 +9,15 @@ import {
   openDeleteModal,
   openRefreshUrlModal,
 } from "../signals";
-import { formatBytes, formatSpeed, formatETA, classifyClientSide } from "../helpers";
+import {
+  formatBytes,
+  formatSpeed,
+  formatETA,
+  classifyClientSide,
+  isDownloadingStatus,
+  canPauseDownload,
+  canResumeDownload,
+} from "../helpers";
 import { StatusBadge } from "./StatusBadge";
 
 export interface TaskCardProps {
@@ -38,10 +46,10 @@ export function TaskCard(props: TaskCardProps): JSX.Element {
     selectedTaskIdSignal.value = isSelected() ? null : props.task.id;
   };
 
-  const isActive = () =>
-    props.task.status === "DOWNLOADING" ||
-    props.task.status === "STARTING" ||
-    props.task.status === "RESUMING";
+  const isDownloading = () => isDownloadingStatus(props.task.status);
+  const canPause = () => canPauseDownload(props.task.status);
+  const canResume = () => canResumeDownload(props.task.status);
+  const isCompleted = () => props.task.status === "COMPLETED";
 
   return (
     <div
@@ -138,20 +146,35 @@ export function TaskCard(props: TaskCardProps): JSX.Element {
               <span>↓</span>
               <span>{formatSpeed(props.task.speedDl || 0)}</span>
             </span>
-            <span class="text-blue-400 flex items-center gap-1">
-              <span>↑</span>
-              <span>{formatSpeed(props.task.speedUl || 0)}</span>
-            </span>
+            <Show when={props.task.engine === "TORRENT"}>
+              <span class="text-blue-400 flex items-center gap-1">
+                <span>↑</span>
+                <span>{formatSpeed(props.task.speedUl || 0)}</span>
+              </span>
+            </Show>
             <span class="inline-flex items-center gap-1">
               {Icons.clock("w-3 h-3 text-slate-500")}
-              <span>ETA: {formatETA(props.task.eta)}</span>
+              <span>
+                ETA:{" "}
+                {isDownloading() && (props.task.eta || 0) > 0 ? formatETA(props.task.eta) : "—"}
+              </span>
             </span>
           </div>
+
+          <Show when={props.task.status === "FAILED" && props.task.error}>
+            <div
+              class="mt-2 px-2.5 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/20 text-[11px] text-rose-300 font-mono flex items-center gap-1.5 truncate"
+              title={props.task.error}
+            >
+              {Icons.alertTriangle("w-3.5 h-3.5 text-rose-400 shrink-0")}
+              <span class="truncate">{props.task.error}</span>
+            </div>
+          </Show>
         </div>
 
         {/* Row Quick Action Buttons */}
         <div class="flex items-center gap-1.5 pt-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <Show when={props.task.engine === "HTTP"}>
+          <Show when={props.task.engine === "HTTP" && !isCompleted()}>
             <button
               onClick={() => openRefreshUrlModal(props.task)}
               class="p-2 rounded-lg bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 border border-indigo-500/20 transition-colors text-xs cursor-pointer"
@@ -161,24 +184,23 @@ export function TaskCard(props: TaskCardProps): JSX.Element {
             </button>
           </Show>
 
-          <Show
-            when={isActive()}
-            fallback={
-              <button
-                onClick={() => void handleResume(props.task.id)}
-                class="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors text-xs cursor-pointer"
-                title="Resume / Start Download"
-              >
-                {Icons.play("w-3.5 h-3.5")}
-              </button>
-            }
-          >
+          <Show when={canPause()}>
             <button
               onClick={() => void handlePause(props.task.id)}
               class="p-2 rounded-lg bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 border border-amber-500/20 transition-colors text-xs cursor-pointer"
               title="Pause Download"
             >
               {Icons.pause("w-3.5 h-3.5")}
+            </button>
+          </Show>
+
+          <Show when={canResume()}>
+            <button
+              onClick={() => void handleResume(props.task.id)}
+              class="p-2 rounded-lg bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 border border-emerald-500/20 transition-colors text-xs cursor-pointer"
+              title="Resume / Start Download"
+            >
+              {Icons.play("w-3.5 h-3.5")}
             </button>
           </Show>
 

@@ -1,10 +1,12 @@
 import { For, createMemo, type JSX } from "solid-js";
-import { fileStore } from "../signals";
+import { actions, fileStore } from "../signals";
 
 export default function Breadcrumbs(): JSX.Element {
   const parts = createMemo(() => {
-    const norm = (fileStore.currentPath.value || ".").replace(/\\/g, "/");
-    return norm === "." ? [] : norm.split("/").filter(Boolean);
+    const norm = (fileStore.currentPath.value || "")
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
+    return !norm || norm === "." ? [] : norm.split("/").filter(Boolean);
   });
 
   return (
@@ -12,7 +14,7 @@ export default function Breadcrumbs(): JSX.Element {
       <button
         class="text-indigo-300 hover:text-indigo-100 transition-colors flex items-center shrink-0 cursor-pointer"
         onClick={() => {
-          fileStore.currentPath.value = "";
+          actions.goHome();
         }}
       >
         <svg class="w-4 h-4 mr-1" fill="currentColor" viewBox="0 0 20 20">
@@ -28,9 +30,10 @@ export default function Breadcrumbs(): JSX.Element {
             <>
               <span class="mx-1 text-slate-600">/</span>
               <button
-                class="text-indigo-300 hover:text-indigo-100 transition-colors truncate max-w-[120px] cursor-pointer"
+                class="text-indigo-300 hover:text-indigo-100 transition-colors truncate max-w-[140px] cursor-pointer"
+                title={p}
                 onClick={() => {
-                  fileStore.currentPath.value = acc();
+                  actions.navigateToPath(acc());
                 }}
               >
                 {p}

@@ -36,6 +36,7 @@ type SyncTask struct {
 	Transfers       int      `json:"transfers"`
 	Checkers        int      `json:"checkers"`
 	MaxRetries      int      `json:"max_retries"`
+	DisableRetries  bool     `json:"disable_retries,omitempty"`
 	IncludeGlobs    []string `json:"include_globs,omitempty"`
 	ExcludeGlobs    []string `json:"exclude_globs,omitempty"`
 	CreateEmpty     bool     `json:"create_empty_dirs,omitempty"`
@@ -112,13 +113,14 @@ func NormalizeTask(t SyncTask) SyncTask {
 	}
 
 	req := copy2.NormalizeCopyFolderRequest(copy2.CopyFolderRequest{
-		Mode:        t.Mode,
-		CompareMode: t.CompareMode,
-		DeleteMode:  t.DeleteMode,
-		MaxDelete:   t.MaxDelete,
-		Transfers:   t.Transfers,
-		Checkers:    t.Checkers,
-		MaxRetries:  t.MaxRetries,
+		Mode:           t.Mode,
+		CompareMode:    t.CompareMode,
+		DeleteMode:     t.DeleteMode,
+		MaxDelete:      t.MaxDelete,
+		Transfers:      t.Transfers,
+		Checkers:       t.Checkers,
+		MaxRetries:     t.MaxRetries,
+		DisableRetries: t.DisableRetries,
 	})
 	t.Mode = req.Mode
 	t.CompareMode = req.CompareMode
@@ -127,6 +129,7 @@ func NormalizeTask(t SyncTask) SyncTask {
 	t.Transfers = req.Transfers
 	t.Checkers = req.Checkers
 	t.MaxRetries = req.MaxRetries
+	t.DisableRetries = req.DisableRetries
 
 	if t.Status == "" {
 		t.Status = StatusIdle
@@ -151,10 +154,11 @@ func (t SyncTask) ToCopyFolderRequest(dryRun bool) copy2.CopyFolderRequest {
 		CompareMode:   t.CompareMode,
 		DeleteMode:    t.DeleteMode,
 		MaxDelete:     t.MaxDelete,
-		Transfers:     t.Transfers,
-		Checkers:      t.Checkers,
-		MaxRetries:    t.MaxRetries,
-		DryRun:        dryRun,
+		Transfers:      t.Transfers,
+		Checkers:       t.Checkers,
+		MaxRetries:     t.MaxRetries,
+		DisableRetries: t.DisableRetries,
+		DryRun:         dryRun,
 		IncludeGlobs:  append([]string(nil), t.IncludeGlobs...),
 		ExcludeGlobs:  append([]string(nil), t.ExcludeGlobs...),
 		CreateEmpty:   t.CreateEmpty,
@@ -539,6 +543,15 @@ func (r *Runner) executeTask(ctx context.Context, cancel context.CancelFunc, id 
 	updated.LiveProgress = nil
 	updated.TotalRuns++
 
+	if summary != nil {
+		updated.LastCopied = summary.CompletedFiles
+		updated.LastUpdated = summary.UpdatedFiles
+		updated.LastSkipped = summary.SkippedFiles
+		updated.LastDeleted = summary.DeletedFiles
+		updated.LastFailed = summary.FailedFiles
+		updated.TotalFilesSynced += summary.CompletedFiles + summary.UpdatedFiles
+	}
+
 	if err != nil {
 		if ctx.Err() != nil {
 			updated.Status = StatusIdle
@@ -547,18 +560,26 @@ func (r *Runner) executeTask(ctx context.Context, cancel context.CancelFunc, id 
 		} else {
 			updated.Status = StatusFailed
 			updated.LastError = err.Error()
-			updated.LastMessage = "Sync failed"
+			if summary != nil && (summary.CompletedFiles > 0 || summary.UpdatedFiles > 0 || summary.FailedFiles > 0 || summary.SkippedFiles > 0) {
+				updated.LastMessage = fmt.Sprintf("Failed (%d new, %d updated, %d skipped, %d failed)",
+					summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.FailedFiles)
+			} else {
+				updated.LastMessage = "Sync failed"
+			}
 		}
+	} else if summary != nil && (summary.FailedFiles > 0 || len(summary.Errors) > 0) {
+		updated.Status = StatusFailed
+		if len(summary.Errors) > 0 {
+			updated.LastError = strings.Join(summary.Errors, "; ")
+		} else {
+			updated.LastError = fmt.Sprintf("%d file(s) failed to sync", summary.FailedFiles)
+		}
+		updated.LastMessage = fmt.Sprintf("Failed (%d new, %d updated, %d skipped, %d failed)",
+			summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.FailedFiles)
 	} else {
 		updated.Status = StatusCompleted
 		updated.LastError = ""
 		if summary != nil {
-			updated.LastCopied = summary.CompletedFiles
-			updated.LastUpdated = summary.UpdatedFiles
-			updated.LastSkipped = summary.SkippedFiles
-			updated.LastDeleted = summary.DeletedFiles
-			updated.LastFailed = summary.FailedFiles
-			updated.TotalFilesSynced += summary.CompletedFiles + summary.UpdatedFiles
 			if summary.CompletedFiles == 0 && summary.UpdatedFiles == 0 && summary.DeletedFiles == 0 {
 				updated.LastMessage = fmt.Sprintf("Up to date (%d file(s) checked, 0 new)", summary.CheckedFiles)
 			} else {

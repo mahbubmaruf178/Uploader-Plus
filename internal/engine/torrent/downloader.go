@@ -2,6 +2,7 @@ package torrent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,8 +27,10 @@ type Downloader struct {
 	repo      *persistence.Repository
 	eventBus  *events.Bus
 	limiter   *bandwidth.Limiter
+	clientMu  sync.Mutex
 	client    *torrent.Client
 	pieceComp storage.PieceCompletion
+	closed    bool
 	dataDir   string
 
 	mu             sync.Mutex
@@ -43,36 +46,19 @@ type Downloader struct {
 	completedFiles map[string]map[string]bool
 }
 
-// NewDownloader initializes the Torrent Downloader engine.
+// NewDownloader creates a Torrent Downloader engine with lazy client initialization.
+// Opening BoltDB, binding sockets, and UPnP/DHT discovery are deferred until the first
+// torrent task starts so application cold-start is instant when no torrents are active.
 func NewDownloader(dataDir string, repo *persistence.Repository, bus *events.Bus, limiter *bandwidth.Limiter) (*Downloader, error) {
 	if err := os.MkdirAll(dataDir, 0755); err != nil {
 		logger.Errorf("[Torrent] NewDownloader: os.MkdirAll failed: %v", err)
 		return nil, fmt.Errorf("failed to create torrent data dir %s: %w", dataDir, err)
 	}
 
-	pieceDir := filepath.Join(dataDir, ".bt_pieces")
-	_ = os.MkdirAll(pieceDir, 0755)
-	pieceComp, err := storage.NewBoltPieceCompletion(pieceDir)
-	if err != nil {
-		logger.Warnf("BoltPieceCompletion init failed (%v); using map storage", err)
-		pieceComp = storage.NewMapPieceCompletion()
-	}
-
-	cfg := BuildClientConfig(dataDir, pieceComp)
-
-	client, err := torrent.NewClient(cfg)
-	if err != nil {
-		logger.Errorf("[Torrent] NewDownloader: torrent.NewClient failed: %v", err)
-		pieceComp.Close()
-		return nil, fmt.Errorf("failed to initialize anacrolix/torrent client: %w", err)
-	}
-
 	return &Downloader{
 		repo:           repo,
 		eventBus:       bus,
 		limiter:        limiter,
-		client:         client,
-		pieceComp:      pieceComp,
 		dataDir:        dataDir,
 		active:         make(map[string]context.CancelFunc),
 		done:           make(map[string]chan struct{}),
@@ -85,6 +71,47 @@ func NewDownloader(dataDir string, repo *persistence.Repository, bus *events.Bus
 		filePrio:       make(map[string]map[int]string),
 		completedFiles: make(map[string]map[string]bool),
 	}, nil
+}
+
+// ensureClient lazily initializes BoltDB piece storage and the anacrolix/torrent client on first use.
+func (d *Downloader) ensureClient() (*torrent.Client, error) {
+	d.clientMu.Lock()
+	defer d.clientMu.Unlock()
+
+	if d.closed {
+		return nil, fmt.Errorf("torrent engine is closed")
+	}
+	if d.client != nil {
+		return d.client, nil
+	}
+
+	dataDir := d.getDataDir()
+	pieceDir := filepath.Join(dataDir, ".bt_pieces")
+	_ = os.MkdirAll(pieceDir, 0755)
+	pieceComp, err := storage.NewBoltPieceCompletion(pieceDir)
+	if err != nil {
+		logger.Warnf("BoltPieceCompletion init failed (%v); using map storage", err)
+		pieceComp = storage.NewMapPieceCompletion()
+	}
+
+	cfg := BuildClientConfig(dataDir, pieceComp)
+	client, err := torrent.NewClient(cfg)
+	if err != nil {
+		logger.Errorf("[Torrent] ensureClient: torrent.NewClient failed: %v", err)
+		_ = pieceComp.Close()
+		return nil, fmt.Errorf("failed to initialize torrent client: %w", err)
+	}
+
+	d.pieceComp = pieceComp
+	d.client = client
+	logger.Infof("[Torrent] Lazily initialized BitTorrent client (dataDir=%s)", dataDir)
+	return d.client, nil
+}
+
+func (d *Downloader) getClient() *torrent.Client {
+	d.clientMu.Lock()
+	defer d.clientMu.Unlock()
+	return d.client
 }
 
 // ID returns EngineTypeTorrent identifier.
@@ -116,9 +143,19 @@ func (d *Downloader) Close() {
 	}
 	d.mu.Unlock()
 
-	d.client.Close()
-	if d.pieceComp != nil {
-		d.pieceComp.Close()
+	d.clientMu.Lock()
+	d.closed = true
+	cli := d.client
+	pc := d.pieceComp
+	d.client = nil
+	d.pieceComp = nil
+	d.clientMu.Unlock()
+
+	if cli != nil {
+		cli.Close()
+	}
+	if pc != nil {
+		_ = pc.Close()
 	}
 }
 
@@ -147,13 +184,20 @@ func (d *Downloader) Start(ctx context.Context, task *events.Task) error {
 		d.mu.Unlock()
 	}
 
+	client, cliErr := d.ensureClient()
+	if cliErr != nil {
+		cleanupActive()
+		d.failTask(task, cliErr)
+		return cliErr
+	}
+
 	var t *torrent.Torrent
 	var err error
 
 	cleanMagnet := sanitizeMagnet(task.Magnet)
 	if task.InfoHash != "" {
 		// Attempt finding existing torrent by infohash
-		for _, existing := range d.client.Torrents() {
+		for _, existing := range client.Torrents() {
 			if strings.EqualFold(existing.InfoHash().HexString(), task.InfoHash) {
 				t = existing
 				break
@@ -163,12 +207,12 @@ func (d *Downloader) Start(ctx context.Context, task *events.Task) error {
 
 	if t == nil && task.URL != "" && strings.HasSuffix(task.URL, ".torrent") {
 		if _, statErr := os.Stat(task.URL); statErr == nil {
-			t, err = d.client.AddTorrentFromFile(task.URL)
+			t, err = client.AddTorrentFromFile(task.URL)
 		}
 	}
 
 	if t == nil && cleanMagnet != "" {
-		t, err = d.client.AddMagnet(cleanMagnet)
+		t, err = client.AddMagnet(cleanMagnet)
 	}
 
 	if err != nil {
@@ -241,6 +285,7 @@ func (d *Downloader) Pause(ctx context.Context, task *events.Task) error {
 	task.Status = events.StatusPaused
 	task.SpeedDL = 0
 	task.SpeedUL = 0
+	task.ETA = 0
 	snap := *task
 	_ = d.repo.UpdateTask(&snap)
 	d.eventBus.Publish(events.Event{Type: events.EventTaskPaused, Task: &snap})
@@ -310,8 +355,8 @@ func (d *Downloader) Cancel(ctx context.Context, task *events.Task) error {
 	}
 
 	// If t is not in d.torrents, search in client torrents by InfoHash or Name
-	if t == nil && d.client != nil {
-		for _, existing := range d.client.Torrents() {
+	if cli := d.getClient(); t == nil && cli != nil {
+		for _, existing := range cli.Torrents() {
 			if (task.InfoHash != "" && strings.EqualFold(existing.InfoHash().HexString(), task.InfoHash)) ||
 				(task.Name != "" && existing.Name() == task.Name) {
 				t = existing
@@ -364,6 +409,16 @@ func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *t
 		case <-metaTimeout.C:
 			metaTicker.Stop()
 			metaTimeout.Stop()
+			d.mu.Lock()
+			delete(d.torrents, task.ID)
+			delete(d.lastRead, task.ID)
+			delete(d.lastWrite, task.ID)
+			delete(d.lastSample, task.ID)
+			delete(d.completedFiles, task.ID)
+			delete(d.sequential, task.ID)
+			delete(d.firstLast, task.ID)
+			delete(d.filePrio, task.ID)
+			d.mu.Unlock()
 			dropTorrentWithTimeout(t, 3*time.Second)
 			d.failTask(task, fmt.Errorf("timed out waiting for torrent metadata (no seeders/peers responded)"))
 			return
@@ -525,6 +580,7 @@ func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *t
 				task.Progress = 1.0
 				task.SpeedDL = 0
 				task.SpeedUL = 0
+				task.ETA = 0
 
 				// Remove from active tracking and drop torrent BEFORE publishing EventTaskCompleted
 				// so Windows releases all file handles and stops peer/tracker loops before AutoMotion starts.
@@ -681,11 +737,25 @@ func (d *Downloader) saveMetainfo(t *torrent.Torrent) {
 }
 
 func (d *Downloader) failTask(task *events.Task, err error) {
+	if errors.Is(err, context.Canceled) {
+		logger.Infof("[Download] Torrent download canceled by user: %s", task.Name)
+		if task.Status != events.StatusPaused {
+			task.Status = events.StatusCancelled
+		}
+		task.Error = ""
+		task.SpeedDL = 0
+		task.SpeedUL = 0
+		task.ETA = 0
+		_ = d.repo.SaveTask(task)
+		d.eventBus.Publish(events.Event{Type: events.EventTaskPaused, Task: task})
+		return
+	}
 	logger.Errorf("Torrent task %s failed: %v", task.ID, err)
 	task.Status = events.StatusFailed
 	task.Error = err.Error()
 	task.SpeedDL = 0
 	task.SpeedUL = 0
+	task.ETA = 0
 	_ = d.repo.SaveTask(task)
 	d.eventBus.Publish(events.Event{Type: events.EventTaskFailed, Task: task, Error: err.Error()})
 }
@@ -720,8 +790,8 @@ func (d *Downloader) PopulateLiveStats(task *events.Task) {
 	t := d.torrents[task.ID]
 	d.mu.Unlock()
 
-	if t == nil && task.InfoHash != "" && d.client != nil {
-		for _, candidate := range d.client.Torrents() {
+	if cli := d.getClient(); t == nil && task.InfoHash != "" && cli != nil {
+		for _, candidate := range cli.Torrents() {
 			if strings.EqualFold(candidate.InfoHash().HexString(), task.InfoHash) {
 				t = candidate
 				break
@@ -798,8 +868,8 @@ func (d *Downloader) resolveTorrent(taskID, infoHash string) *torrent.Torrent {
 	t := d.torrents[taskID]
 	d.mu.Unlock()
 
-	if t == nil && infoHash != "" && d.client != nil {
-		for _, candidate := range d.client.Torrents() {
+	if cli := d.getClient(); t == nil && infoHash != "" && cli != nil {
+		for _, candidate := range cli.Torrents() {
 			if strings.EqualFold(candidate.InfoHash().HexString(), infoHash) {
 				t = candidate
 				break

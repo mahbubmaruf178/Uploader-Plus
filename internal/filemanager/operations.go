@@ -103,39 +103,52 @@ func (s *Service) Delete(basePath, name string) error {
 
 // BatchDelete removes multiple files or directories recursively.
 func (s *Service) BatchDelete(basePath string, names []string) (int, error) {
+	deletedCount, _, err := s.BatchDeleteDetailed(basePath, names)
+	return deletedCount, err
+}
+
+// BatchDeleteDetailed removes multiple files or directories recursively and returns
+// both the deleted count and per-item failure details.
+func (s *Service) BatchDeleteDetailed(basePath string, names []string) (int, []string, error) {
 	jailedBase, err := s.resolveAndValidateJail(basePath)
 	if err != nil {
-		logger.Errorf("[FileManager] Service.BatchDelete: s.resolveAndValidateJail failed: %v", err)
-		return 0, err
+		logger.Errorf("[FileManager] Service.BatchDeleteDetailed: s.resolveAndValidateJail failed: %v", err)
+		return 0, []string{err.Error()}, err
 	}
 
 	absRoot := s.absRoot()
 	deletedCount := 0
+	var errs []string
 	var lastErr error
 	for _, name := range names {
 		safeName, nErr := validateEntryName(name)
 		if nErr != nil {
 			lastErr = nErr
+			errs = append(errs, fmt.Sprintf("%s: %v", name, nErr))
 			continue
 		}
 		target, tErr := s.resolveAndValidateJail(filepath.Join(jailedBase, safeName))
 		if tErr != nil {
 			lastErr = tErr
+			errs = append(errs, fmt.Sprintf("%s: %v", name, tErr))
 			continue
 		}
 		if strings.EqualFold(target, absRoot) {
-			lastErr = fmt.Errorf("cannot delete root download directory")
+			rootErr := fmt.Errorf("cannot delete root download directory")
+			lastErr = rootErr
+			errs = append(errs, fmt.Sprintf("%s: %v", name, rootErr))
 			continue
 		}
 		if err := os.RemoveAll(target); err != nil {
-			logger.Errorf("[FileManager] Service.BatchDelete: os.RemoveAll failed: %v", err)
+			logger.Errorf("[FileManager] Service.BatchDeleteDetailed: os.RemoveAll failed: %v", err)
 			lastErr = err
+			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 		} else {
 			deletedCount++
 		}
 	}
 
-	return deletedCount, lastErr
+	return deletedCount, errs, lastErr
 }
 
 // Mkdir creates a directory and any required parent directories with 0755 permissions.

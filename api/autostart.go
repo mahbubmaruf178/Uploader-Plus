@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"uploaderplus/internal/autostart"
+	"uploaderplus/internal/notifications"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -126,6 +127,22 @@ func handleAutostartSet(c *sockr.Ctx) {
 	if resStatus.Enabled {
 		msg = fmt.Sprintf("Autorun on PC boot enabled (%s mode).", resStatus.Mode)
 	}
+
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeverityInfo,
+		Title:       "PC Startup Setting Updated",
+		Message:     msg,
+		ActionLabel: "Open Settings",
+		ActionHref:  "/settings",
+		Metadata: map[string]any{
+			"resource": "autostart",
+			"action":   "edit",
+			"enabled":  resStatus.Enabled,
+			"mode":     string(resStatus.Mode),
+		},
+	})
 
 	c.Write(sockr.Msg{
 		"status":    "ok",

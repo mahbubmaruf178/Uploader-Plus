@@ -21,9 +21,79 @@
       } catch (_) {}
     })();
   </script>
+  <style>
+    @keyframes up-boot-shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .up-boot-skel {
+      background: linear-gradient(90deg, rgba(30,41,59,0.55) 25%, rgba(51,65,85,0.75) 50%, rgba(30,41,59,0.55) 75%);
+      background-size: 200% 100%;
+      animation: up-boot-shimmer 1.4s ease-in-out infinite;
+      border-radius: 10px;
+    }
+    html[data-theme="light"] body, html[data-theme="light"] #app {
+      background-color: #f8fafc !important;
+      color: #0f172a !important;
+    }
+    html[data-theme="light"] .up-boot-side {
+      background-color: #ffffff !important;
+      border-color: #e2e8f0 !important;
+    }
+    html[data-theme="light"] .up-boot-card {
+      background-color: #ffffff !important;
+      border-color: #e2e8f0 !important;
+    }
+    html[data-theme="light"] .up-boot-skel {
+      background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+      background-size: 200% 100%;
+    }
+  </style>
 </head>
 <body class="bg-[#090D16] text-slate-100 overflow-hidden select-none">
-  <div id="app" class="w-full h-full h-dvh overflow-hidden bg-[#090D16] text-slate-100"></div>
+  <div id="app" class="w-full h-full h-dvh overflow-hidden bg-[#090D16] text-slate-100">
+    <!-- Instant 0ms pre-JS skeleton shell replaced as soon as SolidJS mounts -->
+    <div style="display:flex;height:100vh;width:100%;overflow:hidden;">
+      <div class="up-boot-side" style="width:256px;flex-shrink:0;background:#0B0F19;border-right:1px solid #1e293b;padding:20px 16px;display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;">
+          <div class="up-boot-skel" style="width:36px;height:36px;border-radius:10px;"></div>
+          <div style="flex:1;display:flex;flex-direction:column;gap:6px;">
+            <div class="up-boot-skel" style="height:14px;width:110px;"></div>
+            <div class="up-boot-skel" style="height:10px;width:72px;"></div>
+          </div>
+        </div>
+        <div class="up-boot-skel" style="height:36px;width:100%;"></div>
+        <div class="up-boot-skel" style="height:36px;width:100%;"></div>
+        <div class="up-boot-skel" style="height:36px;width:100%;"></div>
+        <div class="up-boot-skel" style="height:36px;width:100%;"></div>
+        <div class="up-boot-skel" style="height:36px;width:100%;"></div>
+        <div class="up-boot-skel" style="height:36px;width:100%;margin-top:8px;"></div>
+        <div class="up-boot-skel" style="height:36px;width:100%;"></div>
+      </div>
+      <div style="flex:1;padding:24px;display:flex;flex-direction:column;gap:20px;overflow:hidden;">
+        <div style="display:flex;justify-content:space-between;align-items:center;padding-bottom:16px;border-bottom:1px solid rgba(30,41,59,0.7);">
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="up-boot-skel" style="height:24px;width:210px;"></div>
+            <div class="up-boot-skel" style="height:12px;width:300px;"></div>
+          </div>
+          <div style="display:flex;gap:10px;">
+            <div class="up-boot-skel" style="height:34px;width:100px;"></div>
+            <div class="up-boot-skel" style="height:34px;width:110px;"></div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;">
+          <div class="up-boot-card" style="padding:18px;border-radius:16px;background:rgba(13,20,36,0.8);border:1px solid #1e293b;display:flex;flex-direction:column;gap:12px;"><div class="up-boot-skel" style="height:12px;width:85px;"></div><div class="up-boot-skel" style="height:28px;width:64px;"></div><div class="up-boot-skel" style="height:10px;width:120px;"></div></div>
+          <div class="up-boot-card" style="padding:18px;border-radius:16px;background:rgba(13,20,36,0.8);border:1px solid #1e293b;display:flex;flex-direction:column;gap:12px;"><div class="up-boot-skel" style="height:12px;width:85px;"></div><div class="up-boot-skel" style="height:28px;width:64px;"></div><div class="up-boot-skel" style="height:10px;width:120px;"></div></div>
+          <div class="up-boot-card" style="padding:18px;border-radius:16px;background:rgba(13,20,36,0.8);border:1px solid #1e293b;display:flex;flex-direction:column;gap:12px;"><div class="up-boot-skel" style="height:12px;width:85px;"></div><div class="up-boot-skel" style="height:28px;width:64px;"></div><div class="up-boot-skel" style="height:10px;width:120px;"></div></div>
+          <div class="up-boot-card" style="padding:18px;border-radius:16px;background:rgba(13,20,36,0.8);border:1px solid #1e293b;display:flex;flex-direction:column;gap:12px;"><div class="up-boot-skel" style="height:12px;width:85px;"></div><div class="up-boot-skel" style="height:28px;width:64px;"></div><div class="up-boot-skel" style="height:10px;width:120px;"></div></div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;flex:1;">
+          <div class="up-boot-card" style="padding:20px;border-radius:16px;background:rgba(13,20,36,0.8);border:1px solid #1e293b;display:flex;flex-direction:column;gap:14px;"><div class="up-boot-skel" style="height:16px;width:150px;"></div><div class="up-boot-skel" style="height:48px;width:100%;"></div><div class="up-boot-skel" style="height:48px;width:100%;"></div><div class="up-boot-skel" style="height:48px;width:100%;"></div></div>
+          <div class="up-boot-card" style="padding:20px;border-radius:16px;background:rgba(13,20,36,0.8);border:1px solid #1e293b;display:flex;flex-direction:column;gap:14px;"><div class="up-boot-skel" style="height:16px;width:150px;"></div><div class="up-boot-skel" style="height:48px;width:100%;"></div><div class="up-boot-skel" style="height:48px;width:100%;"></div><div class="up-boot-skel" style="height:48px;width:100%;"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
   <script type="module" src="/index.tsx"></script>
 </body>
 </html>

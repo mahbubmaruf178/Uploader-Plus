@@ -1,5 +1,6 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
+import { ListSkeleton } from "@/components/Skeleton";
 import {
   getFileFormatIcon,
   getFileFormatBadgeStyle,
@@ -30,6 +31,10 @@ export default function FileList(): JSX.Element {
 
   return (
     <Show
+      when={!fileStore.isLoading.value || visible().length > 0}
+      fallback={<ListSkeleton rows={6} />}
+    >
+    <Show
       when={visible().length > 0}
       fallback={
         <div class="flex flex-col items-center justify-center py-24 text-slate-500">
@@ -43,11 +48,15 @@ export default function FileList(): JSX.Element {
               />
             </svg>
           </div>
-          <p class="text-lg font-medium text-slate-400">No files found</p>
+          <p class="text-lg font-medium text-slate-400">
+            {fileStore.listError.value ? "Unable to load folder" : "No files found"}
+          </p>
           <p class="mt-1 text-center px-4 text-sm max-w-xs mx-auto">
-            {fileStore.query.value || fileStore.categoryFilter.value !== "ALL"
-              ? "No items match your active filters. Try resetting the search or category tab."
-              : "This folder is empty. Upload items or drag files here to start."}
+            {fileStore.listError.value
+              ? fileStore.listError.value
+              : fileStore.query.value || fileStore.categoryFilter.value !== "ALL"
+                ? "No items match your active filters. Try resetting the search or category tab."
+                : "This folder is empty. Upload items or drag files here to start."}
           </p>
         </div>
       }
@@ -423,6 +432,7 @@ export default function FileList(): JSX.Element {
           </Show>
         </div>
       </Show>
+    </Show>
     </Show>
   );
 }

@@ -11,27 +11,61 @@ import (
 	"uploaderplus/pkg/logger"
 )
 
-const maxL1CacheEntries = 500
+const (
+	maxL1CacheEntries       = 500
+	maxL1CacheBytes   int64 = 32 * 1024 * 1024 // 32 MiB L1 byte cap
+)
 
 var (
 	// L1 in-memory cache
-	hostListCacheMu   sync.RWMutex
-	hostListCacheMap  = make(map[string]hostListCacheEntry)
-	hostListInflightM = make(map[string]*hostListInflight)
+	hostListCacheMu    sync.RWMutex
+	hostListCacheMap   = make(map[string]hostListCacheEntry)
+	hostListCacheBytes int64
+	hostListInflightM  = make(map[string]*hostListInflight)
 )
 
-// putMemoryEntryLocked inserts an entry into L1 cache, evicting expired or oldest entries if at capacity.
+// deleteMemoryEntryLocked removes a single entry from L1 cache and adjusts byte accounting.
+// Caller must hold hostListCacheMu.Lock().
+func deleteMemoryEntryLocked(key string) {
+	if existing, ok := hostListCacheMap[key]; ok {
+		hostListCacheBytes -= int64(len(existing.RawJSON))
+		if hostListCacheBytes < 0 {
+			hostListCacheBytes = 0
+		}
+		delete(hostListCacheMap, key)
+	}
+}
+
+// clearMemoryCacheLocked clears all L1 entries and resets byte accounting.
+// Caller must hold hostListCacheMu.Lock().
+func clearMemoryCacheLocked() {
+	hostListCacheMap = make(map[string]hostListCacheEntry)
+	hostListCacheBytes = 0
+}
+
+// putMemoryEntryLocked inserts an entry into L1 cache, evicting expired or oldest entries
+// when either the entry count cap (500) or byte cap (32 MiB) would be exceeded.
 // Caller must hold hostListCacheMu.Lock().
 func putMemoryEntryLocked(cacheKey string, entry hostListCacheEntry, now time.Time) {
-	if _, exists := hostListCacheMap[cacheKey]; !exists && len(hostListCacheMap) >= maxL1CacheEntries {
+	newBytes := int64(len(entry.RawJSON))
+
+	// Remove any existing entry for this key first so byte accounting and count checks are exact
+	deleteMemoryEntryLocked(cacheKey)
+
+	// Do not pin an oversized single entry that exceeds the entire L1 byte budget
+	if newBytes > maxL1CacheBytes {
+		return
+	}
+
+	if len(hostListCacheMap) >= maxL1CacheEntries || hostListCacheBytes+newBytes > maxL1CacheBytes {
 		// First pass: remove all expired entries
 		for k, v := range hostListCacheMap {
 			if !now.Before(v.ExpiresAt) {
-				delete(hostListCacheMap, k)
+				deleteMemoryEntryLocked(k)
 			}
 		}
-		// Second pass: if still over cap, evict oldest entries by CachedAt
-		for len(hostListCacheMap) >= maxL1CacheEntries {
+		// Second pass: if still over count or byte cap, evict oldest entries by CachedAt
+		for len(hostListCacheMap) >= maxL1CacheEntries || hostListCacheBytes+newBytes > maxL1CacheBytes {
 			var oldestKey string
 			var oldestTime time.Time
 			first := true
@@ -45,10 +79,12 @@ func putMemoryEntryLocked(cacheKey string, entry hostListCacheEntry, now time.Ti
 			if first {
 				break
 			}
-			delete(hostListCacheMap, oldestKey)
+			deleteMemoryEntryLocked(oldestKey)
 		}
 	}
+
 	hostListCacheMap[cacheKey] = entry
+	hostListCacheBytes += newBytes
 }
 
 func lookupMemoryEntry[T any](cacheKey, canonHost, title, normFolder string, now time.Time) (val T, stale []byte, hit bool) {

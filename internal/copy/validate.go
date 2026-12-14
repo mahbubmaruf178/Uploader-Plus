@@ -19,13 +19,12 @@ import (
 
 // nonDownloadableHosts maps source providers that do not expose direct binary file download APIs.
 var nonDownloadableHosts = map[string]string{
-	"doodstream":  "doodstream does not allow direct file download/copy to other hosts (only doodstream -> doodstream cloning is supported)",
-	"voe":         "voe does not allow direct file download/copy via API",
-	"lulustream":  "lulustream does not allow direct file download/copy via API",
-	"mixdrop":     "mixdrop does not allow direct file download/copy via API",
-	"terabox":     "terabox does not allow direct file download/copy via API",
-	"protondrive": "protondrive does not support direct file download/copy via API",
-	"ftp":         "ftp does not support cross-host file copy",
+	"doodstream": "doodstream does not allow direct file download/copy to other hosts (only doodstream -> doodstream cloning is supported)",
+	"voe":        "voe does not allow direct file download/copy via API",
+	"lulustream": "lulustream does not allow direct file download/copy via API",
+	"mixdrop":    "mixdrop does not allow direct file download/copy via API",
+	"terabox":    "terabox does not allow direct file download/copy via API",
+	"ftp":        "ftp does not support cross-host file copy",
 }
 
 // checkSourceDownloadSupported returns ErrHostDownloadNotSupported if the source provider

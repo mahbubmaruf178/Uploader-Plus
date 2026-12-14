@@ -2,6 +2,7 @@ package engine
 
 import (
 	"sync"
+	"time"
 
 	"uploaderplus/internal/bandwidth"
 	"uploaderplus/internal/events"
@@ -22,7 +23,7 @@ type DownloadManager struct {
 
 	activeMu      sync.RWMutex
 	activeTasks   map[string]events.Task
-	terminalTasks map[string]bool
+	terminalTasks map[string]time.Time
 
 	mu sync.RWMutex
 }

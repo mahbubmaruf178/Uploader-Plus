@@ -52,7 +52,13 @@ func doodstreamServerSideClone(_ context.Context, req CopyFileRequest, isMove bo
 		return nil, false, nil
 	}
 	if isMove {
-		_ = deleteSourceFileAfterMove(req.SrcHostname, req.SrcTitle, req.FileID)
+		if delErr := deleteSourceFileAfterMove(req.SrcHostname, req.SrcTitle, req.FileID); delErr != nil {
+			logger.Warnf("[CrossHostCopy] Doodstream cloned %s, but deleting source failed: %v", req.FileID, delErr)
+			return &CopyMoveWarningResult{
+				Result:              apiResp.Result,
+				SourceDeleteWarning: delErr.Error(),
+			}, true, nil
+		}
 	}
 	return apiResp.Result, true, nil
 }
@@ -118,11 +124,17 @@ func googleDriveServerSideCopy(ctx context.Context, req CopyFileRequest, isMove 
 		"Content-Type":  "application/json",
 	}, b, 45*time.Second)
 	if err == nil && statusCode >= 200 && statusCode < 300 {
-		if isMove {
-			_ = mgr.DeleteFile(req.FileID)
-		}
 		var out any
 		_ = json.Unmarshal(respBody, &out)
+		if isMove {
+			if delErr := mgr.DeleteFile(req.FileID); delErr != nil {
+				logger.Warnf("[CrossHostCopy] Google Drive copied %s, but deleting source failed: %v", req.FileID, delErr)
+				return &CopyMoveWarningResult{
+					Result:              out,
+					SourceDeleteWarning: delErr.Error(),
+				}, true, nil
+			}
+		}
 		return out, true, nil
 	}
 	return nil, false, nil
@@ -267,10 +279,17 @@ func s3FamilyServerSideCopy(ctx context.Context, req CopyFileRequest, isMove boo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		out := map[string]any{"bucket": dstBucket, "key": dstKey}
 		if isMove {
-			_ = r2.DeleteFile(req.FileID)
+			if delErr := r2.DeleteFile(req.FileID); delErr != nil {
+				logger.Warnf("[CrossHostCopy] S3/R2 copied %s, but deleting source failed: %v", req.FileID, delErr)
+				return &CopyMoveWarningResult{
+					Result:              out,
+					SourceDeleteWarning: delErr.Error(),
+				}, true, nil
+			}
 		}
-		return map[string]any{"bucket": dstBucket, "key": dstKey}, true, nil
+		return out, true, nil
 	}
 	return nil, false, nil
 }

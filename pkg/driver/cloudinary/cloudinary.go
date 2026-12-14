@@ -659,13 +659,8 @@ func (c *CloudinaryManager) UploadFileFromFileWithContext(ctx context.Context, f
 		if chunkLen > cloudinaryChunkUploadSize {
 			chunkLen = cloudinaryChunkUploadSize
 		}
-
-		chunkBytes := make([]byte, chunkLen)
-		if chunkLen > 0 {
-			if _, err := io.ReadFull(f, chunkBytes); err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-				logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: io.ReadFull failed: %v", err)
-				return nil, fmt.Errorf("failed reading file chunk: %w", err)
-			}
+		if chunkLen < 0 {
+			chunkLen = 0
 		}
 
 		ts := strconv.FormatInt(time.Now().Unix(), 10)
@@ -682,32 +677,33 @@ func (c *CloudinaryManager) UploadFileFromFileWithContext(ctx context.Context, f
 		}
 		sig := computeCloudinarySignature(signParams, c.APISecret)
 
-		var bodyBuf bytes.Buffer
-		mw := multipart.NewWriter(&bodyBuf)
+		var headerBuf bytes.Buffer
+		mw := multipart.NewWriter(&headerBuf)
 		for k, v := range signParams {
 			_ = mw.WriteField(k, v)
 		}
 		_ = mw.WriteField("api_key", c.APIKey)
 		_ = mw.WriteField("signature", sig)
 
-		fw, err := mw.CreateFormFile("file", fileName)
-		if err != nil {
+		if _, err := mw.CreateFormFile("file", fileName); err != nil {
 			logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: mw.CreateFormFile failed: %v", err)
 			return nil, err
 		}
-		if _, err := fw.Write(chunkBytes); err != nil {
-			logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: fw.Write failed: %v", err)
-			return nil, err
-		}
-		_ = mw.Close()
+		headerBytes := headerBuf.Bytes()
+		footerBytes := []byte("\r\n--" + mw.Boundary() + "--\r\n")
+		contentLength := int64(len(headerBytes)) + chunkLen + int64(len(footerBytes))
 
-		progressTracker.Reader = bytes.NewReader(bodyBuf.Bytes())
+		progressTracker.Reader = io.MultiReader(
+			bytes.NewReader(headerBytes),
+			io.NewSectionReader(f, offset, chunkLen),
+			bytes.NewReader(footerBytes),
+		)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, progressTracker)
 		if err != nil {
 			logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
 			return nil, err
 		}
-		req.ContentLength = int64(bodyBuf.Len())
+		req.ContentLength = contentLength
 		req.Header.Set("Content-Type", mw.FormDataContentType())
 		if totalChunks > 1 {
 			req.Header.Set("X-Unique-Upload-Id", uniqueUploadID)

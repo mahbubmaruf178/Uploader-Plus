@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -91,6 +92,7 @@ func handleHostURLUpload(c *sockr.Ctx) {
 		"status":        "UPLOADING",
 		"createdAt":     task.CreatedAt.Format(time.RFC3339),
 	})
+	broadcastUploadTaskProgressThrottled(0)
 
 	req := copy2.URLMirrorRequest{
 		SourceURL:   sourceURL,
@@ -105,11 +107,8 @@ func handleHostURLUpload(c *sockr.Ctx) {
 		var lastBroadcast time.Time
 
 		res, err := copy2.StreamURLToCloud(ctx, req, func(uploaded, total int64, speed, percent float64) {
-			task.Uploaded = uploaded
-			task.Total = total
-			task.Speed = speed
-			task.Percent = percent
-			task.UpdatedAt = time.Now()
+			task.UpdateProgress(uploaded, total, speed, percent)
+			broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
 
 			now := time.Now()
 			if percent < 100 && now.Sub(lastBroadcast) < 1500*time.Millisecond {
@@ -133,26 +132,24 @@ func handleHostURLUpload(c *sockr.Ctx) {
 		})
 
 		if err != nil {
-			if ctx.Err() != nil {
-				task.Status = "PAUSED"
-				task.Error = "Cancelled by user"
-				task.Speed = 0
-				task.UpdatedAt = time.Now()
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				logger.Infof("[Host] URL upload canceled by user: %s (%s)", fileName, hostname)
+				task.MarkCancelled()
 				saveHostUploadTask(task)
+				broadcastUploadTaskProgressThrottled(0)
 				c.BroadcastEvent("host/upload-cancelled", sockr.Msg{
 					"event":     "host/upload-cancelled",
 					"upload_id": uploadID,
 					"hostname":  hostname,
 					"filePath":  sourceURL,
+					"message":   "Canceled by user",
 				})
 				return
 			}
 			logger.Errorf("[Host] handleHostURLUpload failed: %v", err)
-			task.Status = "FAILED"
-			task.Error = err.Error()
-			task.Speed = 0
-			task.UpdatedAt = time.Now()
+			task.MarkFailed(err.Error())
 			saveHostUploadTask(task)
+			broadcastUploadTaskProgressThrottled(0)
 			c.BroadcastEvent("host/upload-error", sockr.Msg{
 				"event":     "host/upload-error",
 				"upload_id": uploadID,
@@ -163,15 +160,14 @@ func handleHostURLUpload(c *sockr.Ctx) {
 			return
 		}
 
-		task.Status = "COMPLETED"
-		task.Percent = 100
-		task.Speed = 0
-		if task.Total > 0 {
-			task.Uploaded = task.Total
+		completedTotal := task.MarkCompleted(res)
+		if completedTotal > 0 {
+			task.mu.Lock()
+			task.Uploaded = completedTotal
+			task.mu.Unlock()
 		}
-		task.Result = res
-		task.UpdatedAt = time.Now()
 		saveHostUploadTask(task)
+		broadcastUploadTaskProgressThrottled(0)
 
 		c.BroadcastEvent("host/upload-complete", sockr.Msg{
 			"event":     "host/upload-complete",

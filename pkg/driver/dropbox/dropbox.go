@@ -291,7 +291,7 @@ func StartDropboxOAuthFlow(clientID, clientSecret, targetTitle string, onComplet
 	ln, err := net.Listen("tcp", DropboxOAuthListenAddr)
 	if err != nil {
 		logger.Errorf("[Dropbox] StartDropboxOAuthFlow: net.Listen failed: %v", err)
-		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by rclone or another process): %w", DropboxOAuthListenAddr, err)
+		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by another process): %w", DropboxOAuthListenAddr, err)
 	}
 
 	sess := DropboxOAuthSession{
@@ -1054,13 +1054,9 @@ func (d *DropboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 		})
 
 		err = pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, "Dropbox files/upload", func(attempt int) error {
-			if _, err := file.Seek(0, io.SeekStart); err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: file.Seek failed: %v", err)
-				return err
-			}
 			progressTracker.Uploaded = 0
 			progressTracker.LastBytes = 0
-			progressTracker.Reader = file
+			progressTracker.Reader = io.NewSectionReader(file, 0, fileSize)
 
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, dropboxContentBaseURL+"/files/upload", progressTracker)
 			if err != nil {

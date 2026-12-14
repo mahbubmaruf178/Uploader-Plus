@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"uploaderplus/internal/config"
 	copy2 "uploaderplus/internal/copy"
 	"uploaderplus/internal/host_regiester"
+	"uploaderplus/pkg/driver/s3"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -35,8 +37,9 @@ func resolveFolderParam(c *sockr.Ctx) string {
 
 func handleListProviders(c *sockr.Ctx) {
 	c.Write(sockr.Msg{
-		"status":    "ok",
-		"providers": host_regiester.ListDrivers(),
+		"status":       "ok",
+		"providers":    host_regiester.ListDrivers(),
+		"s3_providers": s3.ListProviders(),
 	})
 }
 
@@ -433,6 +436,31 @@ func handleHostCopyFile(c *sockr.Ctx) {
 		})
 
 		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+				logger.Infof("[Host] Cross-host copy canceled by user: %s (%s -> %s)", req.FileName, req.SrcHostname, req.DstHostname)
+				copyTask.Status = "CANCELLED"
+				copyTask.Error = ""
+				copyTask.Speed = 0
+				copyTask.UpdatedAt = time.Now()
+				saveHostUploadTask(copyTask)
+
+				c.BroadcastEvent("host/upload-cancelled", sockr.Msg{
+					"event":     "host/upload-cancelled",
+					"upload_id": taskID,
+					"hostname":  req.DstHostname,
+					"filePath":  virtualPath,
+					"message":   "Canceled by user",
+				})
+				c.BroadcastEvent("host/copyfile", sockr.Msg{
+					"status":       "cancelled",
+					"mode":         req.Mode,
+					"src_hostname": req.SrcHostname,
+					"dst_hostname": req.DstHostname,
+					"file_name":    req.FileName,
+					"message":      "Canceled by user",
+				})
+				return
+			}
 			logger.Errorf("[Host] handleHostCopyFile: copy2.CopyOrMoveFileBetweenHosts failed: %v", err)
 			copyTask.Status = "FAILED"
 			copyTask.Error = err.Error()
@@ -459,6 +487,18 @@ func handleHostCopyFile(c *sockr.Ctx) {
 			return
 		}
 
+		pastTense := "Copied"
+		if strings.EqualFold(req.Mode, "cut") || strings.EqualFold(req.Mode, "move") {
+			pastTense = "Moved"
+		}
+		msg := fmt.Sprintf("%s %q from %s to %s", pastTense, req.FileName, req.SrcHostname, req.DstHostname)
+		var warning string
+		if warnRes, ok := res.(*copy2.CopyMoveWarningResult); ok && warnRes != nil {
+			warning = warnRes.SourceDeleteWarning
+			res = warnRes.Result
+			msg = fmt.Sprintf("Copied to destination, but could not delete source file: %s", warning)
+		}
+
 		copyTask.Status = "COMPLETED"
 		copyTask.Percent = 100
 		copyTask.Speed = 0
@@ -477,11 +517,7 @@ func handleHostCopyFile(c *sockr.Ctx) {
 			"result":    res,
 		})
 
-		pastTense := "Copied"
-		if strings.EqualFold(req.Mode, "cut") || strings.EqualFold(req.Mode, "move") {
-			pastTense = "Moved"
-		}
-		c.BroadcastEvent("host/copyfile", sockr.Msg{
+		doneMsg := sockr.Msg{
 			"status":        "ok",
 			"mode":          req.Mode,
 			"src_hostname":  req.SrcHostname,
@@ -491,7 +527,11 @@ func handleHostCopyFile(c *sockr.Ctx) {
 			"dst_folder_id": req.DstFolderID,
 			"file_name":     req.FileName,
 			"data":          res,
-			"message":       fmt.Sprintf("%s %q from %s to %s", pastTense, req.FileName, req.SrcHostname, req.DstHostname),
-		})
+			"message":       msg,
+		}
+		if warning != "" {
+			doneMsg["warning"] = warning
+		}
+		c.BroadcastEvent("host/copyfile", doneMsg)
 	}()
 }

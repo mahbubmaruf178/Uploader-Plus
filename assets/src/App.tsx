@@ -1,37 +1,65 @@
-import { For, Show, createEffect, createSignal, onCleanup, type Component, type JSX } from "solid-js";
+import {
+  For,
+  Show,
+  Suspense,
+  createEffect,
+  createSignal,
+  lazy,
+  onCleanup,
+  type Component,
+  type JSX,
+} from "solid-js";
 import { A, Route, Router, useLocation, type RouteSectionProps } from "@solidjs/router";
 
-import DownloadManagerPage from "@/page/download-manager/page";
-import UploadManagerPage from "@/page/uploader-manager/page";
-import { FileManager } from "@/page/file-manager/page";
-import { HostManager } from "@/page/host-manager/page";
-import { VideoFileManager } from "@/page/video-file-manager/page";
-import { AutoMotionManager } from "@/page/automotion-manager/page";
-import { TaskRunnerPage } from "@/page/task-runner/page";
-import { SettingsManager } from "@/page/settings-manager/page";
-import NotificationPage from "@/page/notifications/page";
+import Dashboard from "@/page/dashboard/page";
 import { ToastContainer } from "@/page/notifications/components/ToastContainer";
 import { unreadCountSignal, initLogWebSocket } from "@/page/notifications/signals";
 import { initTelemetry } from "@/lib/telemetry";
 import { initProviders } from "@/lib/providers";
 
-import Dashboard from "@/page/dashboard/page";
 import Sidebar from "@/components/Sidebar";
 import AppLogo from "@/components/AppLogo";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { DialogHost } from "@/components/DialogHost";
+import { TooltipHost } from "@/components/TooltipHost";
+import { PageSkeleton } from "@/components/Skeleton";
 import { NavIcons, NAV_GROUPS } from "@/components/NavIcons";
 import { LoginPage } from "@/page/login/LoginPage";
 import { authRequiredSignal, isAuthenticatedSignal } from "@/lib/auth";
 import { themeSignal, toggleTheme } from "@/lib/theme";
 import { Icons } from "@/components/Icons";
 
+// Lazy-load secondary pages so the initial startup bundle stays lightweight and fast to parse.
+const DownloadManagerPage = lazy(() => import("@/page/download-manager/page"));
+const UploadManagerPage = lazy(() => import("@/page/uploader-manager/page"));
+const FileManager = lazy(() =>
+  import("@/page/file-manager/page").then((m) => ({ default: m.FileManager }))
+);
+const HostManager = lazy(() =>
+  import("@/page/host-manager/page").then((m) => ({ default: m.HostManager }))
+);
+const VideoFileManager = lazy(() =>
+  import("@/page/video-file-manager/page").then((m) => ({ default: m.VideoFileManager }))
+);
+const AutoMotionManager = lazy(() =>
+  import("@/page/automotion-manager/page").then((m) => ({ default: m.AutoMotionManager }))
+);
+const TaskRunnerPage = lazy(() =>
+  import("@/page/task-runner/page").then((m) => ({ default: m.TaskRunnerPage }))
+);
+const SettingsManager = lazy(() =>
+  import("@/page/settings-manager/page").then((m) => ({ default: m.SettingsManager }))
+);
+const NotificationPage = lazy(() => import("@/page/notifications/page"));
+
 function wrapRoute(Comp: Component<any>, routePath: string): Component<any> {
   return function WrappedRoute(props: any) {
     return (
       <main class="min-h-full w-full">
         <ErrorBoundary name={`Route:${routePath}`} route={routePath} variant="page">
-          <Comp {...props} />
+          <Suspense fallback={<PageSkeleton />}>
+            <Comp {...props} />
+          </Suspense>
         </ErrorBoundary>
       </main>
     );
@@ -48,10 +76,15 @@ function AppShell(props: RouteSectionProps): JSX.Element {
     const req = authRequiredSignal.value;
     const authed = isAuthenticatedSignal.value;
     if (req && !authed) return;
-    const unsubLogs = initLogWebSocket();
     const unsubTelemetry = initTelemetry();
     const unsubProviders = initProviders();
+    // Defer notification/log history hydration slightly so primary page data paints first
+    let unsubLogs: (() => void) | undefined;
+    const logTimer = setTimeout(() => {
+      unsubLogs = initLogWebSocket();
+    }, 350);
     onCleanup(() => {
+      clearTimeout(logTimer);
       if (unsubLogs) unsubLogs();
       if (unsubTelemetry) unsubTelemetry();
       if (unsubProviders) unsubProviders();
@@ -71,7 +104,17 @@ function AppShell(props: RouteSectionProps): JSX.Element {
 
   const allNavLinks = NAV_GROUPS.flatMap((g) => g.links);
   const currentUrl = () => location.pathname || "/";
-  const activeNav = () => allNavLinks.find((l) => l.href === currentUrl()) || allNavLinks[0];
+  const activeNav = () => {
+    if (currentUrl() === "/notifications") {
+      return {
+        href: "/notifications",
+        label: "Notifications",
+        shortLabel: "Alerts",
+        icon: NavIcons.bell,
+      };
+    }
+    return allNavLinks.find((l) => l.href === currentUrl()) || allNavLinks[0];
+  };
 
   return (
     <Show
@@ -153,7 +196,7 @@ function AppShell(props: RouteSectionProps): JSX.Element {
 
         <div class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
           <div ref={mainScrollRef} class="flex-1 overflow-y-auto overflow-x-hidden min-h-0 scrollbar-thin">
-            <ErrorBoundary name="AppRouter" route={currentUrl()} variant="page">
+            <ErrorBoundary name="AppRouter" route={currentUrl()} resetKey={currentUrl()} variant="page">
               {props.children}
             </ErrorBoundary>
           </div>
@@ -213,6 +256,7 @@ export function App(): JSX.Element {
         <Route path="*404" component={WrappedDashboard} />
       </Router>
       <DialogHost />
+      <TooltipHost />
     </ErrorBoundary>
   );
 }

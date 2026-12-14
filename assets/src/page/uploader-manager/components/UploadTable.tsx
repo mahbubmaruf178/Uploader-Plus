@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import type { UploadTask } from "@/types/app";
-import { formatBytes, formatSpeed } from "../helpers";
+import { formatBytes, formatSpeed, canRetryUpload } from "../helpers";
 import HostBadge from "./HostBadge";
 import {
   filteredUploadsComputed,
@@ -11,7 +11,6 @@ import {
   sortBySignal,
   contextMenuSignal,
   linkHealthMapSignal,
-  handleClearFinished,
   handleCancelUpload,
   handleRetryUpload,
   handleDeleteUpload,
@@ -71,26 +70,36 @@ export default function UploadTable(): JSX.Element {
     selectedTaskIdSignal.value = selectedTaskIdSignal.value === task.id ? null : task.id;
   };
 
+  const tableTitle = () => {
+    switch (statusFilterSignal.value) {
+      case "UPLOADING":
+        return "Uploading";
+      case "QUEUED":
+        return "Queued";
+      case "PAUSED":
+        return "Paused / Canceled";
+      case "COMPLETED":
+        return "Completed";
+      case "FAILED":
+        return "Failed";
+      default:
+        return "All Uploads";
+    }
+  };
+
   return (
     <div class="bg-[#0D1424]/60 border border-slate-800/80 rounded-2xl shadow-xl overflow-hidden">
       <div class="p-5 border-b border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 class="text-sm font-bold text-white flex items-center gap-2">
             <span class="inline-flex">{Icons.cloudUpload("w-4 h-4 text-indigo-400")}</span>
-            <span>All Uploads ({filteredUploads().length})</span>
+            <span>
+              {tableTitle()} ({filteredUploads().length})
+            </span>
           </h2>
           <p class="text-xs text-slate-400 mt-0.5">
             Unified queue and history of all automatic and manual host uploads.
           </p>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <button
-            onClick={handleClearFinished}
-            class="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            Clear Finished
-          </button>
         </div>
       </div>
 
@@ -126,6 +135,7 @@ export default function UploadTable(): JSX.Element {
                   const isUploading = () => task.status === "UPLOADING";
                   const isCompleted = () => task.status === "COMPLETED";
                   const isFailed = () => task.status === "FAILED";
+                  const isCancelled = () => task.status === "CANCELLED";
                   const isSelected = () => selectedTaskIdSignal.value === task.id;
                   const isCopy = () =>
                     task.source === "COPY" ||
@@ -169,7 +179,9 @@ export default function UploadTable(): JSX.Element {
                       </td>
 
                       <td class="py-3.5 px-4 whitespace-nowrap text-slate-300 font-mono">
-                        {formatBytes(task.size || task.total)}
+                        {(task.size || task.total || 0) > 0
+                          ? formatBytes(task.size || task.total)
+                          : "—"}
                       </td>
 
                       <td class="py-3.5 px-4 min-w-[220px]">
@@ -188,7 +200,7 @@ export default function UploadTable(): JSX.Element {
                                         : "text-amber-400"
                               }`}
                             >
-                              {task.status}
+                              {isCancelled() ? "USER CANCELED" : task.status}
                             </span>
                             <Show when={isUploading()}>
                               <span class="font-mono text-slate-400 text-[10px]">
@@ -218,7 +230,13 @@ export default function UploadTable(): JSX.Element {
                             </div>
                           </Show>
 
-                          <Show when={task.error}>
+                          <Show when={isCancelled()}>
+                            <div class="text-[10px] text-amber-400/80 truncate max-w-xs">
+                              Canceled by user
+                            </div>
+                          </Show>
+
+                          <Show when={isFailed() && task.error}>
                             <div
                               class="text-[10px] text-rose-400 truncate max-w-xs flex items-center gap-1"
                               title={task.error}
@@ -282,12 +300,7 @@ export default function UploadTable(): JSX.Element {
                               {Icons.pause("w-3.5 h-3.5")}
                             </button>
                           </Show>
-                          <Show
-                            when={
-                              (task.status === "PAUSED" || task.status === "FAILED") &&
-                              task.source === "AUTO"
-                            }
-                          >
+                          <Show when={canRetryUpload(task)}>
                             <button
                               onClick={() => handleRetryUpload(task)}
                               class="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 border border-indigo-500/20 text-[11px] font-bold transition-colors cursor-pointer"
@@ -297,7 +310,7 @@ export default function UploadTable(): JSX.Element {
                             </button>
                           </Show>
                           <button
-                            onClick={() => handleDeleteUpload(task)}
+                            onClick={() => void handleDeleteUpload(task)}
                             class="p-1.5 rounded-lg bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 border border-rose-500/20 text-[11px] transition-colors cursor-pointer"
                             title="Delete Task"
                           >

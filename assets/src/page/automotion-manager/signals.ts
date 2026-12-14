@@ -3,6 +3,7 @@
  */
 
 import { signal, computed, batch } from "@/lib/signal";
+import { showConfirm } from "@/lib/dialog";
 import ws from "@/lib/ws";
 import type { AutoMotionConfig, AutoMotionTarget, UploadTask } from "@/types/app";
 import { getAvailableHosts, DEFAULT_EXTS, normalizeExts, getDefaultAccountForHost, type AvailableHost } from "./helpers";
@@ -89,7 +90,11 @@ export const allTargetsEnabledComputed = computed(() => {
 
 export const allUniqueExtsComputed = computed(() => {
   return Array.from(
-    new Set((configSignal.value.targets || []).flatMap((t) => t.extensions || DEFAULT_EXTS))
+    new Set(
+      (configSignal.value.targets || [])
+        .filter((t) => t.enabled !== false)
+        .flatMap((t) => t.extensions || DEFAULT_EXTS)
+    )
   );
 });
 
@@ -113,17 +118,12 @@ export const taskMetricsComputed = computed(() => {
   };
 });
 
-// Helper to normalize incoming config
+// Helper to normalize incoming config (preserves rules for currently unconfigured hosts so nothing is silently dropped)
 export const normalizeIncomingConfig = (
   cfg: Record<string, any> | null | undefined,
   accList: Array<Record<string, any>> = accountsSignal.value
 ): void => {
   if (!cfg) return;
-  const configuredIds = new Set(
-    (accList || [])
-      .map((a) => String(a?.host || "").trim().toLowerCase())
-      .filter(Boolean)
-  );
 
   let rawTargets: Array<Record<string, any>> = [];
   if (Array.isArray(cfg.targets)) {
@@ -143,9 +143,7 @@ export const normalizeIncomingConfig = (
   const targets: AutoMotionTarget[] = rawTargets
     .filter((t) => {
       const h = String(t?.host || "").trim().toLowerCase();
-      if (!h) return false;
-      if (configuredIds.size === 0) return false;
-      return configuredIds.has(h);
+      return Boolean(h);
     })
     .map((t) => {
       const h = String(t.host || "").trim().toLowerCase();
@@ -172,7 +170,10 @@ export const fetchAll = (): void => {
   ws.send("automotion/history", {});
 };
 
-export const persistConfigPayload = async (nextCfg: AutoMotionConfig): Promise<void> => {
+export const persistConfigPayload = async (
+  nextCfg: AutoMotionConfig,
+  rollbackCfg?: AutoMotionConfig
+): Promise<void> => {
   const activeTargets = (nextCfg.targets || []).filter((t) => t && t.host);
   savingSignal.value = true;
   try {
@@ -184,9 +185,11 @@ export const persistConfigPayload = async (nextCfg: AutoMotionConfig): Promise<v
       showToast("AutoMotion configuration updated successfully!");
       if (res.config) normalizeIncomingConfig(res.config);
     } else {
+      if (rollbackCfg) configSignal.value = rollbackCfg;
       showToast(res?.message || "Failed to save configuration", "error");
     }
   } catch (err: any) {
+    if (rollbackCfg) configSignal.value = rollbackCfg;
     showToast(err?.message || "Failed to save configuration", "error");
   } finally {
     savingSignal.value = false;
@@ -199,6 +202,7 @@ export const handleSave = async (e?: Event): Promise<void> => {
 };
 
 export const setTargets = (nextTargets: AutoMotionTarget[], autoPersist = false): void => {
+  const prevCfg = configSignal.value;
   const safeTargets: AutoMotionTarget[] = (nextTargets || [])
     .filter((t) => t && String(t.host || "").trim() !== "")
     .map((t) => {
@@ -217,7 +221,7 @@ export const setTargets = (nextTargets: AutoMotionTarget[], autoPersist = false)
     });
   const nextCfg: AutoMotionConfig = { targets: safeTargets };
   configSignal.value = nextCfg;
-  if (autoPersist) void persistConfigPayload(nextCfg);
+  if (autoPersist) void persistConfigPayload(nextCfg, prevCfg);
 };
 
 export const isHostSelected = (hostName: string): boolean =>
@@ -261,14 +265,25 @@ export const startEditTarget = (idx: number): void => {
   });
 };
 
+const mergePendingExts = (existing: string[] | undefined, pendingRaw: string): string[] => {
+  const base = normalizeExts(existing);
+  const extras = String(pendingRaw || "")
+    .split(/[,\s]+/)
+    .map((s) => s.trim().toLowerCase().replace(/^\./, ""))
+    .filter(Boolean);
+  if (extras.length === 0) return base;
+  return normalizeExts([...base, ...extras]);
+};
+
 export const saveEditTarget = (idx: number): void => {
   const draft = editingTargetDraftSignal.value;
   if (!draft) return;
+  const mergedExts = mergePendingExts(draft.extensions, editTargetNewExtSignal.value);
   updateTarget(
     idx,
     {
       ...draft,
-      extensions: normalizeExts(draft.extensions),
+      extensions: mergedExts,
     },
     true
   );
@@ -317,6 +332,7 @@ export const submitAddTargetForm = (): void => {
   const draft = newTargetDraftSignal.value;
   const h = (draft.host || "doodstream").toLowerCase();
   const acc = draft.account_title || getDefaultAccountForHost(h, accountsSignal.value);
+  const mergedExts = mergePendingExts(draft.extensions, newTargetNewExtSignal.value);
   setTargets(
     [
       ...current,
@@ -325,7 +341,7 @@ export const submitAddTargetForm = (): void => {
         host: h,
         account_title: acc,
         folder_id: (draft.folder_id || "").trim(),
-        extensions: normalizeExts(draft.extensions),
+        extensions: mergedExts,
         rotate_accounts: Boolean(draft.rotate_accounts),
         fallback_host: (draft.fallback_host || "").trim().toLowerCase(),
         fallback_account_title: (draft.fallback_account_title || "").trim(),
@@ -340,9 +356,31 @@ export const submitAddTargetForm = (): void => {
   });
 };
 
-export const removeTargetRow = (idx: number): void => {
+export const removeTargetRow = async (idx: number): Promise<void> => {
+  const snapshot = configSignal.value.targets || [];
+  const target = snapshot[idx];
+  if (!target) return;
+
+  const ok = await showConfirm({
+    title: "Delete Target Rule",
+    message: `Are you sure you want to delete target rule #${idx + 1} (${target.host}${
+      target.account_title ? ` — ${target.account_title}` : ""
+    })?`,
+    confirmText: "Delete Rule",
+    variant: "danger",
+  });
+  if (!ok) return;
+
   const current = configSignal.value.targets || [];
-  if (editingTargetIdxSignal.value === idx) cancelEditTarget();
+  if (!current[idx]) return;
+
+  const editIdx = editingTargetIdxSignal.value;
+  if (editIdx === idx) {
+    cancelEditTarget();
+  } else if (editIdx !== null && editIdx > idx) {
+    editingTargetIdxSignal.value = editIdx - 1;
+  }
+
   setTargets(
     current.filter((_, i) => i !== idx),
     true

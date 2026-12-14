@@ -326,7 +326,7 @@ func (m *DownloadManager) ResumeTask(ctx context.Context, id string) error {
 	}
 
 	switch task.Status {
-	case events.StatusPaused, events.StatusFailed:
+	case events.StatusPaused, events.StatusFailed, events.StatusCancelled:
 	case events.StatusQueued, events.StatusStarting, events.StatusDownloading, events.StatusResuming:
 		return nil
 	default:
@@ -448,7 +448,7 @@ func (m *DownloadManager) ResumeAllTasks(ctx context.Context) int {
 	}
 	count := 0
 	for _, t := range tasks {
-		if t.Status == events.StatusPaused || t.Status == events.StatusFailed {
+		if t.Status == events.StatusPaused || t.Status == events.StatusFailed || t.Status == events.StatusCancelled {
 			if err := m.ResumeTask(ctx, t.ID); err == nil {
 				count++
 			}

@@ -172,7 +172,7 @@ export default function DiagnosticsSettings(): JSX.Element {
             <span class="text-xs font-bold font-mono text-slate-200">
               {systemInfoSignal.value
                 ? `${systemInfoSignal.value.os} / ${systemInfoSignal.value.arch}`
-                : "Windows"}
+                : "—"}
             </span>
           </div>
 
@@ -217,7 +217,11 @@ export default function DiagnosticsSettings(): JSX.Element {
                 {(log) => (
                   <div class="flex items-center justify-between p-2 rounded-lg bg-slate-950 border border-slate-800/80 text-[11px] font-mono">
                     <div class="flex items-center gap-2">
-                      <span class="text-emerald-400">●</span>
+                      <span
+                        class={`w-2 h-2 rounded-full shrink-0 ${
+                          log.status === "ok" ? "bg-emerald-500" : "bg-rose-500"
+                        }`}
+                      />
                       <span class="text-slate-300">{log.message}</span>
                     </div>
                     <div class="flex items-center gap-2.5 text-slate-500 text-[10px]">

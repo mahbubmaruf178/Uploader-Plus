@@ -110,6 +110,17 @@ func (p *HostProgressReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// Close closes the underlying Reader if it implements io.Closer.
+func (p *HostProgressReader) Close() error {
+	if p == nil || p.Reader == nil {
+		return nil
+	}
+	if closer, ok := p.Reader.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
 // SaveResponseToFile streams an HTTP response body to dstFilePath while reporting progress.
 func SaveResponseToFile(ctx context.Context, resp *http.Response, dstFilePath, hostLabel string, progressCb config.HostUploadProgressFunc) error {
 	defer resp.Body.Close()

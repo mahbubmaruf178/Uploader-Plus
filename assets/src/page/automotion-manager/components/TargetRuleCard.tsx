@@ -56,6 +56,11 @@ export default function TargetRuleCard(props: TargetRuleCardProps): JSX.Element 
     ];
   };
 
+  const isHostConfigured = () => {
+    const h = String(props.target.host || "").trim().toLowerCase();
+    return configuredHostsComputed.value.some((c) => c.id === h);
+  };
+
   const targetExts = () => normalizeExts(props.target.extensions);
 
   const addExtToDraft = () => {
@@ -127,6 +132,14 @@ export default function TargetRuleCard(props: TargetRuleCardProps): JSX.Element 
                 <span class={`am-host-badge ${getProviderBadge(props.target.host || "doodstream").cls}`}>
                   {hostBadgeLabel(props.target.host)}
                 </span>
+                <Show when={!isHostConfigured()}>
+                  <span
+                    class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-300"
+                    title="No account is currently configured for this host in Host Manager"
+                  >
+                    (Not Configured)
+                  </span>
+                </Show>
                 <div class="text-xs text-slate-200 font-semibold">
                   Account:{" "}
                   <span class="text-indigo-300 font-mono">
@@ -152,7 +165,7 @@ export default function TargetRuleCard(props: TargetRuleCardProps): JSX.Element 
                 </button>
                 <button
                   type="button"
-                  onClick={() => removeTargetRow(props.idx)}
+                  onClick={() => void removeTargetRow(props.idx)}
                   title="Delete target host"
                   class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-rose-400 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 transition-colors cursor-pointer flex items-center gap-1.5"
                 >
@@ -221,6 +234,7 @@ export default function TargetRuleCard(props: TargetRuleCardProps): JSX.Element 
                       ...draft(),
                       host: nextHost,
                       account_title: getDefaultAccountForHost(nextHost, accounts()),
+                      folder_id: "",
                     };
                   }}
                   class="am-input text-xs"
@@ -237,7 +251,7 @@ export default function TargetRuleCard(props: TargetRuleCardProps): JSX.Element 
 
               <div class="sm:col-span-4">
                 <label class="block text-[10px] font-bold text-indigo-300 uppercase tracking-wider mb-1">
-                  Account (host.json)
+                  Account
                 </label>
                 <select
                   value={draft().account_title}
@@ -363,6 +377,7 @@ export default function TargetRuleCard(props: TargetRuleCardProps): JSX.Element 
                         fallback_account_title: nextFb
                           ? getDefaultAccountForHost(nextFb, accounts())
                           : "",
+                        fallback_folder_id: "",
                       };
                     }}
                     class="am-input text-xs"

@@ -9,6 +9,10 @@ import (
 
 	"uploaderplus/internal/config"
 	"uploaderplus/internal/host_regiester"
+	"uploaderplus/internal/notifications"
+	"uploaderplus/pkg/driver/pikpak"
+	"uploaderplus/pkg/driver/protondrive"
+	"uploaderplus/pkg/driver/telegram"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -56,6 +60,15 @@ func InitHostRoutes(router *sockr.Router) {
 	router.On("host/pcloud-oauth-status", handlePCloudOAuthStatus)
 	router.On("host/pcloud-oauth-exchange", handlePCloudOAuthExchange)
 	router.On("host/pcloud-oauth-stop", handlePCloudOAuthStop)
+
+	// Telegram MTProto interactive authentication & chat picker routes.
+	router.On("host/telegram-send-code", handleTelegramSendCode)
+	router.On("host/telegram-verify-code", handleTelegramVerifyCode)
+	router.On("host/telegram-verify-2fa", handleTelegramVerify2FA)
+	router.On("host/telegram-cancel-auth", handleTelegramCancelAuth)
+	router.On("host/telegram-auth-status", handleTelegramAuthStatus)
+	router.On("host/telegram-list-chats", handleTelegramListChats)
+	router.On("host/telegram-logout", handleTelegramLogout)
 
 	router.On("host/createfolder", handleHostCreateFolder)
 	router.On("host/deletefile", handleHostDeleteFile)
@@ -150,6 +163,32 @@ func handleAddHost(c *sockr.Ctx) {
 		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
 		return
 	}
+	if strings.EqualFold(hostname, "pikpak") || strings.EqualFold(hostname, "pikpak_share") {
+		pikpak.InvalidateSessionCache()
+	}
+	if strings.EqualFold(hostname, "telegram") || strings.EqualFold(hostname, "tg") {
+		telegram.InvalidateAllClients()
+	}
+	if strings.EqualFold(hostname, "protondrive") || strings.EqualFold(hostname, "proton") || strings.EqualFold(hostname, "proton_drive") {
+		protondrive.InvalidateClientCache(true)
+	}
+
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeveritySuccess,
+		Title:       "Host Account Added",
+		Message:     fmt.Sprintf("Added %s account %q.", hostname, uploadConfig.Title),
+		Host:        hostname,
+		ActionLabel: "Open Host Manager",
+		ActionHref:  "/host",
+		Metadata: map[string]any{
+			"resource": "host",
+			"action":   "add",
+			"hostname": hostname,
+			"title":    uploadConfig.Title,
+		},
+	})
 
 	c.Write(sockr.Msg{"status": "ok", "message": "Host configuration added successfully"})
 }
@@ -169,6 +208,37 @@ func handleUpdateHost(c *sockr.Ctx) {
 		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
 		return
 	}
+	if strings.EqualFold(hostname, "pikpak") || strings.EqualFold(hostname, "pikpak_share") {
+		pikpak.InvalidateSessionCache()
+	}
+	if strings.EqualFold(hostname, "telegram") || strings.EqualFold(hostname, "tg") {
+		telegram.InvalidateAllClients()
+	}
+	if strings.EqualFold(hostname, "protondrive") || strings.EqualFold(hostname, "proton") || strings.EqualFold(hostname, "proton_drive") {
+		protondrive.InvalidateClientCache(true)
+	}
+
+	msg := fmt.Sprintf("Updated %s account %q.", hostname, uploadConfig.Title)
+	if oldTitle != uploadConfig.Title {
+		msg = fmt.Sprintf("Updated %s account %q → %q.", hostname, oldTitle, uploadConfig.Title)
+	}
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeverityInfo,
+		Title:       "Host Account Updated",
+		Message:     msg,
+		Host:        hostname,
+		ActionLabel: "Open Host Manager",
+		ActionHref:  "/host",
+		Metadata: map[string]any{
+			"resource":  "host",
+			"action":    "edit",
+			"hostname":  hostname,
+			"old_title": oldTitle,
+			"title":     uploadConfig.Title,
+		},
+	})
 
 	c.Write(sockr.Msg{"status": "ok", "message": "Host configuration updated successfully"})
 }
@@ -187,8 +257,33 @@ func handleDeleteHost(c *sockr.Ctx) {
 		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
 		return
 	}
+	if strings.EqualFold(hostname, "pikpak") || strings.EqualFold(hostname, "pikpak_share") {
+		pikpak.InvalidateSessionCache()
+	}
+	if strings.EqualFold(hostname, "telegram") || strings.EqualFold(hostname, "tg") {
+		telegram.InvalidateAllClients()
+	}
+	if strings.EqualFold(hostname, "protondrive") || strings.EqualFold(hostname, "proton") || strings.EqualFold(hostname, "proton_drive") {
+		protondrive.InvalidateClientCache(true)
+	}
 
 	logger.Audit("CONFIG", "delete_host_success", fmt.Sprintf("Deleted host account: hostname=%s, title=%s", hostname, title))
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeverityWarning,
+		Title:       "Host Account Deleted",
+		Message:     fmt.Sprintf("Deleted %s account %q.", hostname, title),
+		Host:        hostname,
+		ActionLabel: "Open Host Manager",
+		ActionHref:  "/host",
+		Metadata: map[string]any{
+			"resource": "host",
+			"action":   "delete",
+			"hostname": hostname,
+			"title":    title,
+		},
+	})
 	c.Write(sockr.Msg{"status": "ok", "message": "Host configuration deleted successfully"})
 }
 

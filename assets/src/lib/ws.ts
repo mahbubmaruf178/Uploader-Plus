@@ -1,5 +1,7 @@
 import type { WSGroupRouter, WSResponse } from "@/types/app";
 
+const MAX_QUEUE_SIZE = 100;
+
 interface PendingRequest {
   reqId: string;
   eventType: string;
@@ -88,6 +90,13 @@ class WebSocketEventHandler {
   addMessage(msg: string, type: "log" | "info" | "warn" | "error" = "log") {
     const fn = console[type] || console.log;
     fn(`[${type.toUpperCase()}] ${msg}`);
+  }
+
+  private _enqueue(item: [string, any, string?]) {
+    this.queue.push(item);
+    if (this.queue.length > MAX_QUEUE_SIZE) {
+      this.queue.splice(0, this.queue.length - MAX_QUEUE_SIZE);
+    }
   }
 
   _clearReconnectTimer() {
@@ -218,7 +227,7 @@ class WebSocketEventHandler {
             pending.sent = true;
             pending.sentOnConnId = connId;
           } catch (_) {
-            this.queue.push(item);
+            this._enqueue(item);
           }
         } else {
           this.send(eventType, data);
@@ -370,6 +379,11 @@ class WebSocketEventHandler {
         settled = true;
         this._pendingRequests.delete(reqId);
         clearTimeout(timer);
+        for (let i = this.queue.length - 1; i >= 0; i--) {
+          if (this.queue[i][2] === reqId) {
+            this.queue.splice(i, 1);
+          }
+        }
         resolve(resData || {});
       };
 
@@ -394,11 +408,11 @@ class WebSocketEventHandler {
           pending.sent = true;
           pending.sentOnConnId = this._connSeq;
         } catch (_) {
-          this.queue.push([eventType, data, reqId]);
+          this._enqueue([eventType, data, reqId]);
         }
       } else {
         this.addMessage(`WebSocket not open. Queuing: ${eventType}`, "warn");
-        this.queue.push([eventType, data, reqId]);
+        this._enqueue([eventType, data, reqId]);
       }
     });
   }
@@ -438,7 +452,7 @@ class WebSocketEventHandler {
       this.socket.send(payload);
     } else {
       this.addMessage(`WebSocket not open. Queuing: ${eventType}`, "warn");
-      this.queue.push([eventType, data]);
+      this._enqueue([eventType, data]);
     }
   }
 }

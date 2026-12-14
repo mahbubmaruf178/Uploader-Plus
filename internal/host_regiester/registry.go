@@ -21,6 +21,7 @@ import (
 	"uploaderplus/pkg/driver/s3"
 	"uploaderplus/pkg/driver/storj"
 	"uploaderplus/pkg/driver/streamtape"
+	"uploaderplus/pkg/driver/telegram"
 	"uploaderplus/pkg/driver/terabox"
 	"uploaderplus/pkg/driver/voe"
 	"uploaderplus/pkg/logger"
@@ -239,7 +240,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "google_drive",
 		DisplayName: "Google Drive",
-		OptionLabel: "Google Drive (AList / rclone Driver)",
+		OptionLabel: "Google Drive",
 		ShortLabel:  "GD",
 		Category:    "cloud",
 		AccentColor: "emerald",
@@ -267,7 +268,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "onedrive",
 		DisplayName: "Microsoft OneDrive",
-		OptionLabel: "Microsoft OneDrive (rclone Driver)",
+		OptionLabel: "Microsoft OneDrive",
 		ShortLabel:  "OD",
 		Category:    "cloud",
 		AccentColor: "sky",
@@ -295,7 +296,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "dropbox",
 		DisplayName: "Dropbox",
-		OptionLabel: "Dropbox (rclone Driver)",
+		OptionLabel: "Dropbox",
 		ShortLabel:  "DBX",
 		Category:    "cloud",
 		AccentColor: "blue",
@@ -322,7 +323,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "cloudflare_r2",
 		DisplayName: "Cloudflare R2",
-		OptionLabel: "Cloudflare R2 (rclone S3 Driver)",
+		OptionLabel: "Cloudflare R2 (S3)",
 		ShortLabel:  "R2",
 		Category:    "object",
 		AccentColor: "orange",
@@ -348,7 +349,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "netstorage",
 		DisplayName: "Akamai NetStorage",
-		OptionLabel: "Akamai NetStorage (rclone Driver)",
+		OptionLabel: "Akamai NetStorage",
 		ShortLabel:  "NS",
 		Category:    "object",
 		AccentColor: "teal",
@@ -370,18 +371,20 @@ func init() {
 
 	RegisterDriver(DriverInfo{
 		Name:        "s3",
-		DisplayName: "Amazon S3 / Compatible",
-		OptionLabel: "Amazon S3 / Compatible (rclone S3 Driver)",
+		DisplayName: "Amazon S3 & Compatible",
+		OptionLabel: "Amazon S3 & S3-Compatible (33 Providers)",
 		ShortLabel:  "S3",
 		Category:    "object",
 		AccentColor: "amber",
 		UploadURL:   "https://s3.amazonaws.com",
-		Aliases:     []string{"aws_s3"},
+		Aliases:     []string{"aws_s3", "s3_compatible"},
+		Description: "Supports 33 S3-compatible providers including Amazon S3, IDrive e2, Cloudflare R2, MinIO, Wasabi, DigitalOcean, GCS S3, Scaleway, Storj, Huawei OBS, Alibaba, Tencent, China Mobile, Qiniu, and more.",
 		Fields: []FieldSpec{
-			{Key: "host", Label: "S3 Endpoint URL / Region", Placeholder: "https://s3.amazonaws.com or custom endpoint", Required: true, Mono: true},
 			{Key: "api_key", Label: "Access Key ID", Placeholder: "Enter Access Key ID", Required: true, Mono: true},
 			{Key: "pass", Label: "Secret Access Key", Placeholder: "Enter Secret Access Key", Type: "password", Required: true, Mono: true},
-			{Key: "root_folder_id", Label: "Bucket Name", Placeholder: "Enter Bucket Name", Required: true},
+			{Key: "host", Label: "Endpoint URL", Placeholder: "https://s3.amazonaws.com or provider endpoint", Required: false, Mono: true},
+			{Key: "two_fa", Label: "Location Constraint / Region", Placeholder: "e.g. us-east-1 (required for China Mobile & Qiniu)", Required: false, Mono: true},
+			{Key: "root_folder_id", Label: "Bucket Name / Prefix (Optional)", Placeholder: "Leave blank to list all buckets, or enter bucket/prefix"},
 			{Key: "secure", Label: "Use SSL / TLS (HTTPS)", Type: "checkbox"},
 		},
 		NewDriver: func(cfg UploadConfig) HostDriver {
@@ -398,7 +401,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "cloudinary",
 		DisplayName: "Cloudinary",
-		OptionLabel: "Cloudinary (rclone Driver)",
+		OptionLabel: "Cloudinary",
 		ShortLabel:  "CLD",
 		Category:    "object",
 		AccentColor: "violet",
@@ -420,7 +423,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "pcloud",
 		DisplayName: "pCloud",
-		OptionLabel: "pCloud (rclone Driver)",
+		OptionLabel: "pCloud",
 		ShortLabel:  "PC",
 		Category:    "cloud",
 		AccentColor: "cyan",
@@ -444,17 +447,18 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "protondrive",
 		DisplayName: "Proton Drive",
-		OptionLabel: "Proton Drive (rclone Driver)",
+		OptionLabel: "Proton Drive",
 		ShortLabel:  "PD",
 		Category:    "cloud",
 		AccentColor: "fuchsia",
 		UploadURL:   "https://drive.proton.me/api",
 		Aliases:     []string{"proton_drive", "proton"},
 		Fields: []FieldSpec{
-			{Key: "username", Label: "Proton Email / Username", Placeholder: "Enter Proton username", Required: true},
-			{Key: "pass", Label: "Password", Placeholder: "Enter Proton password", Type: "password", Required: true},
-			{Key: "two_fa", Label: "2FA Secret / TOTP Key (Optional)", Placeholder: "Leave blank if no 2FA", Type: "password"},
-			{Key: "root_folder_id", Label: "Root Folder ID (Optional)", Placeholder: "/ (default)"},
+			{Key: "username", Label: "Proton Email / Username", Placeholder: "e.g. you@proton.me", Required: true},
+			{Key: "pass", Label: "Password", Placeholder: "Enter Proton account password", Type: "password", Required: true},
+			{Key: "two_fa", Label: "2FA Code or TOTP Secret (Optional)", Placeholder: "6-digit authenticator code or Base32 secret (blank if no 2FA)", Type: "password"},
+			{Key: "share_pwd", Label: "Mailbox Password (Optional — 2-Password Mode only)", Placeholder: "Leave blank for standard single-password Proton accounts", Type: "password"},
+			{Key: "root_folder_id", Label: "Root Folder Link ID (Optional)", Placeholder: "Leave blank for My Files root"},
 		},
 		NewDriver: func(cfg UploadConfig) HostDriver {
 			return protondrive.NewProtonDriveManager(&cfg)
@@ -470,7 +474,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "storj",
 		DisplayName: "Storj DCS",
-		OptionLabel: "Storj DCS (rclone S3 Gateway Driver)",
+		OptionLabel: "Storj DCS (S3 Gateway)",
 		ShortLabel:  "STJ",
 		Category:    "object",
 		AccentColor: "blue",
@@ -496,14 +500,16 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "pikpak",
 		DisplayName: "PikPak",
-		OptionLabel: "PikPak (rclone Driver)",
+		OptionLabel: "PikPak",
 		ShortLabel:  "PP",
 		Category:    "cloud",
 		AccentColor: "indigo",
 		UploadURL:   "https://api-drive.mypikpak.com/drive/v1/files",
 		Fields: []FieldSpec{
-			{Key: "username", Label: "Phone / Email", Placeholder: "Enter PikPak login account", Required: true},
-			{Key: "pass", Label: "Password", Placeholder: "Enter PikPak password", Type: "password", Required: true},
+			{Key: "refresh_token", Label: "Personal Access Token (PAT) / Refresh Token (Recommended)", Placeholder: "Paste PikPak Personal Access Token (eyJ...) from Settings -> Connected Apps", Type: "password", Mono: true},
+			{Key: "username", Label: "Phone / Email (Optional if using PAT / Token)", Placeholder: "Enter PikPak login account"},
+			{Key: "pass", Label: "Password (Optional if using PAT / Token)", Placeholder: "Enter PikPak password", Type: "password"},
+			{Key: "device_id", Label: "Device ID (Optional)", Placeholder: "Leave blank to auto-generate", Mono: true},
 			{Key: "root_folder_id", Label: "Parent Folder ID (Optional)", Placeholder: "Leave blank for root"},
 		},
 		NewDriver: func(cfg UploadConfig) HostDriver {
@@ -520,7 +526,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "pikpak_share",
 		DisplayName: "PikPak Share",
-		OptionLabel: "PikPak Share (AList Driver)",
+		OptionLabel: "PikPak Share",
 		ShortLabel:  "PK",
 		Category:    "cloud",
 		AccentColor: "blue",
@@ -544,7 +550,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "mega",
 		DisplayName: "MEGA",
-		OptionLabel: "MEGA (rclone Driver)",
+		OptionLabel: "MEGA",
 		ShortLabel:  "MEGA",
 		Category:    "cloud",
 		AccentColor: "rose",
@@ -566,7 +572,7 @@ func init() {
 	RegisterDriver(DriverInfo{
 		Name:        "terabox",
 		DisplayName: "TeraBox",
-		OptionLabel: "TeraBox (AList Driver)",
+		OptionLabel: "TeraBox",
 		ShortLabel:  "TB",
 		Category:    "cloud",
 		AccentColor: "amber",
@@ -700,6 +706,33 @@ func init() {
 				"files":   filesList,
 				"folders": foldersList,
 			}, nil
+		},
+	})
+
+	RegisterDriver(DriverInfo{
+		Name:        "telegram",
+		DisplayName: "Telegram",
+		OptionLabel: "Telegram (MTProto Cloud)",
+		ShortLabel:  "TG",
+		Category:    "cloud",
+		AccentColor: "sky",
+		UploadURL:   "mtproto://telegram",
+		Aliases:     []string{"tg", "telegram_mtproto"},
+		Description: "Use Telegram Saved Messages or a private channel as unlimited cloud storage (up to 2 GB per file, 4 GB with Telegram Premium).",
+		Fields: []FieldSpec{
+			{Key: "client_id", Label: "API ID (from my.telegram.org)", Placeholder: "e.g. 12345678", Required: true, Mono: true},
+			{Key: "client_secret", Label: "API Hash (from my.telegram.org)", Placeholder: "32-character hex API Hash", Type: "password", Required: true, Mono: true},
+			{Key: "username", Label: "Phone Number (International Format)", Placeholder: "e.g. +14155552671", Required: true, Mono: true},
+			{Key: "root_folder_id", Label: "Target Chat / Channel (Optional)", Placeholder: "me (Saved Messages) or -1001234567890 / @channel", Mono: true},
+		},
+		NewDriver: func(cfg UploadConfig) HostDriver {
+			return telegram.NewTelegramManager(cfg)
+		},
+		ListFiles: func(cfg UploadConfig, folderID string, noCache bool) (any, error) {
+			return telegram.GetTelegramFiles(cfg, folderID, noCache)
+		},
+		ListFilesPage: func(cfg UploadConfig, folderID, pageToken string, noCache bool) (any, error) {
+			return telegram.GetTelegramFilesPage(cfg, folderID, pageToken, noCache)
 		},
 	})
 }

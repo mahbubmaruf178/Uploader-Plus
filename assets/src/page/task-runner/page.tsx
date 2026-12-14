@@ -35,6 +35,7 @@ export interface SyncTask {
   transfers: number;
   checkers: number;
   max_retries: number;
+  disable_retries?: boolean;
   include_globs?: string[];
   exclude_globs?: string[];
   create_empty_dirs?: boolean;
@@ -107,6 +108,10 @@ export function TaskRunnerPage(): JSX.Element {
   >("size_mtime");
   const [deleteMode, setDeleteMode] = createSignal<"never" | "after" | "during" | "before">("never");
   const [transfers, setTransfers] = createSignal(4);
+  const [checkers, setCheckers] = createSignal(4);
+  const [maxRetries, setMaxRetries] = createSignal(3);
+  const [maxDelete, setMaxDelete] = createSignal(0);
+  const [createEmptyDirs, setCreateEmptyDirs] = createSignal(false);
   const [includeGlobs, setIncludeGlobs] = createSignal("");
   const [excludeGlobs, setExcludeGlobs] = createSignal("*.tmp, *.part, .DS_Store");
   const [srcAccountKey, setSrcAccountKey] = createSignal("");
@@ -115,9 +120,16 @@ export function TaskRunnerPage(): JSX.Element {
   const [dstAccountKey, setDstAccountKey] = createSignal("");
   const [dstFolderId, setDstFolderId] = createSignal("");
   const [runImmediately, setRunImmediately] = createSignal(true);
+  const [fallbackSrcAccount, setFallbackSrcAccount] = createSignal<CloudAccountOption | null>(null);
+  const [fallbackDstAccount, setFallbackDstAccount] = createSignal<CloudAccountOption | null>(null);
+
+  let formRef: HTMLFormElement | undefined;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Quick folder picker for Source
   const [browsingSrcFolders, setBrowsingSrcFolders] = createSignal(false);
+  const [showSrcPicker, setShowSrcPicker] = createSignal(false);
+  const [srcPickerStack, setSrcPickerStack] = createSignal<RemoteFolderOption[]>([]);
   const [srcFolders, setSrcFolders] = createSignal<RemoteFolderOption[]>([]);
 
   // Dry-run state per task
@@ -125,9 +137,17 @@ export function TaskRunnerPage(): JSX.Element {
   const [dryRunResult, setDryRunResult] = createSignal<{ taskId: string; summary: any } | null>(null);
 
   const notify = (text: string, type: "ok" | "error" = "ok") => {
+    if (toastTimer) clearTimeout(toastTimer);
     setToast({ text, type });
-    setTimeout(() => setToast(null), 4000);
+    toastTimer = setTimeout(() => {
+      setToast(null);
+      toastTimer = null;
+    }, 4500);
   };
+
+  onCleanup(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+  });
 
   const loadAccounts = async () => {
     try {
@@ -151,9 +171,32 @@ export function TaskRunnerPage(): JSX.Element {
           });
         }
         setAccounts(list);
-        if (!srcAccountKey() && list.length > 0) setSrcAccountKey(list[0].key);
-        if (!dstAccountKey() && list.length > 1) setDstAccountKey(list[1].key);
-        else if (!dstAccountKey() && list.length > 0) setDstAccountKey(list[0].key);
+        if (!editingId()) {
+          if (!srcAccountKey() && list.length > 0) setSrcAccountKey(list[0].key);
+          if (!dstAccountKey() && list.length > 1) setDstAccountKey(list[1].key);
+          else if (!dstAccountKey() && list.length > 0) setDstAccountKey(list[0].key);
+        } else {
+          const fbSrc = fallbackSrcAccount();
+          if (fbSrc) {
+            const matched = list.find(
+              (a) => a.hostname === fbSrc.hostname && (a.title || "") === (fbSrc.title || "")
+            );
+            if (matched && srcAccountKey() === fbSrc.key) {
+              setSrcAccountKey(matched.key);
+              setFallbackSrcAccount(null);
+            }
+          }
+          const fbDst = fallbackDstAccount();
+          if (fbDst) {
+            const matched = list.find(
+              (a) => a.hostname === fbDst.hostname && (a.title || "") === (fbDst.title || "")
+            );
+            if (matched && dstAccountKey() === fbDst.key) {
+              setDstAccountKey(matched.key);
+              setFallbackDstAccount(null);
+            }
+          }
+        }
       }
     } catch (err) {
       console.error("Failed to load host accounts:", err);
@@ -219,11 +262,33 @@ export function TaskRunnerPage(): JSX.Element {
     };
   });
 
+  const srcAccountOptions = createMemo(() => {
+    const base = accounts();
+    const fb = fallbackSrcAccount();
+    if (fb && !base.some((a) => a.key === fb.key)) {
+      return [fb, ...base];
+    }
+    return base;
+  });
+
+  const dstAccountOptions = createMemo(() => {
+    const base = accounts();
+    const fb = fallbackDstAccount();
+    if (fb && !base.some((a) => a.key === fb.key)) {
+      return [fb, ...base];
+    }
+    return base;
+  });
+
   const findAccountByKey = (key: string): CloudAccountOption | undefined =>
-    accounts().find((a) => a.key === key);
+    accounts().find((a) => a.key === key) ||
+    (fallbackSrcAccount()?.key === key ? fallbackSrcAccount() || undefined : undefined) ||
+    (fallbackDstAccount()?.key === key ? fallbackDstAccount() || undefined : undefined);
 
   const openNewForm = () => {
     setEditingId(null);
+    setFallbackSrcAccount(null);
+    setFallbackDstAccount(null);
     setName("");
     setRunMode("watch");
     setIntervalMinutes(15);
@@ -232,6 +297,10 @@ export function TaskRunnerPage(): JSX.Element {
     setCompareMode("size_mtime");
     setDeleteMode("never");
     setTransfers(4);
+    setCheckers(4);
+    setMaxRetries(3);
+    setMaxDelete(0);
+    setCreateEmptyDirs(false);
     setIncludeGlobs("");
     setExcludeGlobs("*.tmp, *.part, .DS_Store");
     setSrcFolderId("");
@@ -239,7 +308,16 @@ export function TaskRunnerPage(): JSX.Element {
     setDstFolderId("");
     setRunImmediately(true);
     setSrcFolders([]);
+    setSrcPickerStack([]);
+    setShowSrcPicker(false);
+    const list = accounts();
+    if (!srcAccountKey() && list.length > 0) setSrcAccountKey(list[0].key);
+    if (!dstAccountKey() && list.length > 1) setDstAccountKey(list[1].key);
+    else if (!dstAccountKey() && list.length > 0) setDstAccountKey(list[0].key);
     setShowForm(true);
+    queueMicrotask(() => {
+      formRef?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
 
   const openEditForm = (t: SyncTask) => {
@@ -252,49 +330,96 @@ export function TaskRunnerPage(): JSX.Element {
     setCompareMode(t.compare_mode || "size_mtime");
     setDeleteMode(t.delete_mode || "never");
     setTransfers(t.transfers || 4);
+    setCheckers(t.checkers || 4);
+    setMaxRetries(t.disable_retries ? 0 : t.max_retries ?? 3);
+    setMaxDelete(Math.max(0, t.max_delete || 0));
+    setCreateEmptyDirs(Boolean(t.create_empty_dirs));
     setIncludeGlobs((t.include_globs || []).join(", "));
     setExcludeGlobs((t.exclude_globs || []).join(", "));
+
     const srcMatch = accounts().find(
       (a) => a.hostname === t.src_hostname && (a.title || "") === (t.src_title || "")
     );
+    if (srcMatch) {
+      setFallbackSrcAccount(null);
+      setSrcAccountKey(srcMatch.key);
+    } else {
+      const badge = getProviderBadge(t.src_hostname);
+      const fb: CloudAccountOption = {
+        key: `${t.src_hostname}::${t.src_title || "__saved__"}`,
+        hostname: t.src_hostname,
+        title: t.src_title || "",
+        label: `${t.src_title || badge.label} (${badge.label})`,
+      };
+      setFallbackSrcAccount(fb);
+      setSrcAccountKey(fb.key);
+    }
+
     const dstMatch = accounts().find(
       (a) => a.hostname === t.dst_hostname && (a.title || "") === (t.dst_title || "")
     );
-    if (srcMatch) setSrcAccountKey(srcMatch.key);
-    if (dstMatch) setDstAccountKey(dstMatch.key);
+    if (dstMatch) {
+      setFallbackDstAccount(null);
+      setDstAccountKey(dstMatch.key);
+    } else {
+      const badge = getProviderBadge(t.dst_hostname);
+      const fb: CloudAccountOption = {
+        key: `${t.dst_hostname}::${t.dst_title || "__saved__"}`,
+        hostname: t.dst_hostname,
+        title: t.dst_title || "",
+        label: `${t.dst_title || badge.label} (${badge.label})`,
+      };
+      setFallbackDstAccount(fb);
+      setDstAccountKey(fb.key);
+    }
+
     setSrcFolderId(t.src_folder_id || "");
     setSrcFolderName(t.src_folder_name || "");
     setDstFolderId(t.dst_folder_id || "");
     setRunImmediately(false);
     setSrcFolders([]);
+    setSrcPickerStack([]);
+    setShowSrcPicker(false);
     setShowForm(true);
+    queueMicrotask(() => {
+      formRef?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   };
 
-  const loadSourceFolders = async () => {
+  const loadSourceFolders = async (targetFolderId?: string, nextStack?: RemoteFolderOption[]) => {
     const src = findAccountByKey(srcAccountKey());
     if (!src) return;
+    const fldId = targetFolderId !== undefined ? targetFolderId : srcFolderId().trim();
     setBrowsingSrcFolders(true);
+    setShowSrcPicker(true);
     try {
-      const res = await ws.request(`host/${src.hostname}-files`, {
-        title: src.title,
-        folder_id: srcFolderId().trim(),
-        fld_id: srcFolderId().trim(),
-        no_cache: true,
-      });
+      const res = await ws.request(
+        `host/${src.hostname}-files`,
+        {
+          title: src.title,
+          folder_id: fldId,
+          fld_id: fldId,
+          no_cache: true,
+        },
+        30000
+      );
       if (res?.status === "ok") {
         const items: RemoteFolderOption[] = [];
         if (Array.isArray(res.list)) {
           for (const item of res.list) {
             if (item?.type === "folder") {
-              const id = String(item.fld_id || item.id || item.code || "");
+              const id = String(item.fld_id ?? item.id ?? item.code ?? "");
               const label = String(item.name || item.title || id);
               if (id) items.push({ id, name: label });
             }
           }
         }
+        if (nextStack !== undefined) {
+          setSrcPickerStack(nextStack);
+        }
         setSrcFolders(items);
         if (items.length === 0) {
-          notify("No subfolders found in current source path");
+          notify("No subfolders found in this folder");
         }
       } else {
         notify(res?.message || "Failed to list source folders", "error");
@@ -321,6 +446,7 @@ export function TaskRunnerPage(): JSX.Element {
         .map((s) => s.trim())
         .filter(Boolean);
 
+    const clampedRetries = Math.max(0, Math.min(8, Number.isNaN(maxRetries()) ? 3 : maxRetries()));
     const payload: Record<string, any> = {
       id: editingId() || undefined,
       name: name().trim(),
@@ -330,9 +456,12 @@ export function TaskRunnerPage(): JSX.Element {
       mode: syncMode(),
       compare_mode: compareMode(),
       delete_mode: syncMode() === "sync" ? deleteMode() : "never",
+      max_delete: Math.max(0, Number(maxDelete()) || 0),
       transfers: Math.max(1, Math.min(16, Number(transfers()) || 4)),
-      checkers: 4,
-      max_retries: 3,
+      checkers: Math.max(1, Math.min(16, Number(checkers()) || 4)),
+      max_retries: clampedRetries,
+      disable_retries: clampedRetries === 0,
+      create_empty_dirs: createEmptyDirs(),
       include_globs: parseGlobs(includeGlobs()),
       exclude_globs: parseGlobs(excludeGlobs()),
       src_hostname: src.hostname,
@@ -353,7 +482,7 @@ export function TaskRunnerPage(): JSX.Element {
         if (Array.isArray(res.tasks)) setTasks(res.tasks);
         setShowForm(false);
         setEditingId(null);
-        notify(res.message || "Task saved");
+        notify(res.message || "Task saved", res.run_error ? "error" : "ok");
       } else {
         notify(res?.message || "Failed to save task", "error");
       }
@@ -394,7 +523,7 @@ export function TaskRunnerPage(): JSX.Element {
     setDryRunLoadingId(task.id);
     setDryRunResult(null);
     try {
-      const res = await ws.request("tasks/run", { id: task.id, dry_run: true });
+      const res = await ws.request("tasks/run", { id: task.id, dry_run: true }, 95000);
       if (res?.status === "ok" && res.summary) {
         setDryRunResult({ taskId: task.id, summary: res.summary });
       } else {
@@ -421,13 +550,19 @@ export function TaskRunnerPage(): JSX.Element {
         ...task,
         enabled: !task.enabled,
       });
-      if (res?.status === "ok" && Array.isArray(res.tasks)) {
-        setTasks(res.tasks);
+      if (res?.status === "ok") {
+        if (Array.isArray(res.tasks)) {
+          setTasks(res.tasks);
+        } else {
+          await loadTasks();
+        }
         notify(
           !task.enabled
             ? `Enabled folder watch for "${task.name}"`
             : `Paused folder watch for "${task.name}"`
         );
+      } else {
+        notify(res?.message || "Failed to toggle task", "error");
       }
     } catch (err: any) {
       notify(err?.message || "Failed to toggle task", "error");
@@ -496,17 +631,29 @@ export function TaskRunnerPage(): JSX.Element {
         </div>
       </div>
 
-      {/* Toast */}
+      {/* Fixed Bottom-Right Toast */}
       <Show when={toast()}>
         {(t) => (
           <div
-            class={`px-4 py-2.5 rounded-xl text-xs font-semibold border ${
+            class={`fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-xl text-xs font-semibold border shadow-2xl backdrop-blur-md flex items-center gap-2.5 animate-slideUp ${
               t().type === "ok"
-                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                ? "bg-emerald-950/95 border-emerald-500/40 text-emerald-200"
+                : "bg-rose-950/95 border-rose-500/40 text-rose-200"
             }`}
           >
-            {t().text}
+            <span class="inline-flex shrink-0">
+              {t().type === "ok"
+                ? Icons.checkCircle("w-4 h-4 text-emerald-400")
+                : Icons.alertTriangle("w-4 h-4 text-rose-400")}
+            </span>
+            <span class="flex-1">{t().text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              class="p-0.5 rounded hover:bg-white/10 text-current opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              {Icons.close("w-3.5 h-3.5")}
+            </button>
           </div>
         )}
       </Show>
@@ -538,6 +685,7 @@ export function TaskRunnerPage(): JSX.Element {
       {/* Add / Edit Task Form */}
       <Show when={showForm()}>
         <form
+          ref={formRef}
           onSubmit={(e) => void handleSaveTask(e)}
           class="bg-[#0D1424] border border-indigo-500/40 rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4 text-xs"
         >
@@ -656,11 +804,17 @@ export function TaskRunnerPage(): JSX.Element {
                 onChange={(e) => {
                   setSrcAccountKey(e.currentTarget.value);
                   setSrcFolders([]);
+                  setSrcPickerStack([]);
+                  setShowSrcPicker(false);
                 }}
                 class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
               >
-                <For each={accounts()}>
-                  {(a) => <option value={a.key}>{a.label}</option>}
+                <For each={srcAccountOptions()}>
+                  {(a) => (
+                    <option value={a.key} selected={a.key === srcAccountKey()}>
+                      {a.label}
+                    </option>
+                  )}
                 </For>
               </select>
 
@@ -674,7 +828,7 @@ export function TaskRunnerPage(): JSX.Element {
                 />
                 <button
                   type="button"
-                  onClick={() => void loadSourceFolders()}
+                  onClick={() => void loadSourceFolders(srcFolderId().trim(), [])}
                   disabled={browsingSrcFolders()}
                   class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-indigo-300 font-bold shrink-0 cursor-pointer"
                 >
@@ -682,25 +836,93 @@ export function TaskRunnerPage(): JSX.Element {
                 </button>
               </div>
 
-              <Show when={srcFolders().length > 0}>
-                <div class="max-h-32 overflow-y-auto rounded-lg bg-slate-950 border border-slate-800 divide-y divide-slate-800/60">
-                  <For each={srcFolders()}>
-                    {(f) => (
+              <Show when={showSrcPicker()}>
+                <div class="rounded-lg bg-slate-950 border border-slate-800 overflow-hidden">
+                  <div class="px-2.5 py-1.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
                       <button
                         type="button"
-                        onClick={() => {
-                          setSrcFolderId(f.id);
-                          setSrcFolderName(f.name);
-                        }}
-                        class="w-full text-left px-3 py-1.5 hover:bg-indigo-500/15 text-slate-200 flex items-center justify-between gap-2 cursor-pointer"
+                        disabled={browsingSrcFolders()}
+                        onClick={() => void loadSourceFolders("", [])}
+                        class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 font-semibold cursor-pointer"
+                        title="Jump to root folder"
                       >
-                        <span class="truncate">{f.name}</span>
-                        <span class="text-[10px] font-mono text-slate-500 truncate max-w-[120px]">
-                          {f.id}
-                        </span>
+                        Root
                       </button>
-                    )}
-                  </For>
+                      <Show when={srcPickerStack().length > 0}>
+                        <button
+                          type="button"
+                          disabled={browsingSrcFolders()}
+                          onClick={() => {
+                            const next = srcPickerStack().slice(0, -1);
+                            const parentId = next.length > 0 ? next[next.length - 1].id : "";
+                            void loadSourceFolders(parentId, next);
+                          }}
+                          class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+                          title="Go up one folder"
+                        >
+                          ↑ Up
+                        </button>
+                      </Show>
+                      <span class="text-slate-400 truncate font-mono text-[10px]">
+                        /
+                        {srcPickerStack()
+                          .map((s) => s.name)
+                          .join("/")}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowSrcPicker(false)}
+                      class="p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                      title="Close folder picker"
+                    >
+                      {Icons.close("w-3.5 h-3.5")}
+                    </button>
+                  </div>
+                  <div class="max-h-36 overflow-y-auto divide-y divide-slate-800/60">
+                    <Show
+                      when={srcFolders().length > 0}
+                      fallback={
+                        <div class="px-3 py-2.5 text-[11px] text-slate-500 text-center">
+                          {browsingSrcFolders() ? "Loading folders..." : "No subfolders here"}
+                        </div>
+                      }
+                    >
+                      <For each={srcFolders()}>
+                        {(f) => (
+                          <div class="px-2.5 py-1.5 hover:bg-indigo-500/10 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSrcFolderId(f.id);
+                                setSrcFolderName(f.name);
+                                setShowSrcPicker(false);
+                              }}
+                              class="flex-1 text-left text-slate-200 hover:text-white flex items-center justify-between gap-2 min-w-0 cursor-pointer"
+                              title="Select this folder"
+                            >
+                              <span class="truncate font-medium">{f.name}</span>
+                              <span class="text-[10px] font-mono text-slate-500 truncate max-w-[100px]">
+                                {f.id}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={browsingSrcFolders()}
+                              onClick={() =>
+                                void loadSourceFolders(f.id, [...srcPickerStack(), f])
+                              }
+                              class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 text-[10px] font-semibold shrink-0 cursor-pointer"
+                              title="Browse inside this folder"
+                            >
+                              Open →
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+                  </div>
                 </div>
               </Show>
 
@@ -722,8 +944,12 @@ export function TaskRunnerPage(): JSX.Element {
                 onChange={(e) => setDstAccountKey(e.currentTarget.value)}
                 class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-white"
               >
-                <For each={accounts()}>
-                  {(a) => <option value={a.key}>{a.label}</option>}
+                <For each={dstAccountOptions()}>
+                  {(a) => (
+                    <option value={a.key} selected={a.key === dstAccountKey()}>
+                      {a.label}
+                    </option>
+                  )}
                 </For>
               </select>
 
@@ -812,6 +1038,60 @@ export function TaskRunnerPage(): JSX.Element {
                 class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 font-mono text-white"
               />
             </div>
+          </div>
+
+          {/* Advanced Sync Options */}
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                Checkers (1–16)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={16}
+                value={checkers()}
+                onInput={(e) => setCheckers(Number(e.currentTarget.value) || 4)}
+                class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 font-mono text-white"
+              />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                Max Retries (0–8)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={8}
+                value={maxRetries()}
+                onInput={(e) => {
+                  const n = parseInt(e.currentTarget.value, 10);
+                  setMaxRetries(Number.isNaN(n) ? 3 : Math.max(0, Math.min(8, n)));
+                }}
+                class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 font-mono text-white"
+              />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-400 uppercase mb-1">
+                Max Delete (0=∞)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={maxDelete()}
+                onInput={(e) => setMaxDelete(Math.max(0, Number(e.currentTarget.value) || 0))}
+                class="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 font-mono text-white"
+              />
+            </div>
+            <label class="inline-flex items-center gap-2 text-slate-300 cursor-pointer pb-1.5 select-none">
+              <input
+                type="checkbox"
+                checked={createEmptyDirs()}
+                onChange={(e) => setCreateEmptyDirs(e.currentTarget.checked)}
+                class="accent-indigo-500"
+              />
+              <span>Mirror empty dirs</span>
+            </label>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
@@ -998,44 +1278,84 @@ export function TaskRunnerPage(): JSX.Element {
                       </div>
                     </div>
 
-                    {/* Live Progress Bar */}
-                    <Show when={isRunning() && task.live_progress}>
-                      {(lp) => (
-                        <div class="p-3 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-1.5">
-                          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                            <span class="text-indigo-200 font-semibold truncate">
-                              [{lp().phase.toUpperCase()}] {lp().current_file || "Working..."}
-                            </span>
-                            <span class="font-mono text-indigo-300">
-                              {lp().percent.toFixed(1)}% · {formatBytes(lp().bytes_transferred)} /{" "}
-                              {formatBytes(lp().total_bytes)}
-                              {lp().speed_bps > 0 ? ` · ${formatBytes(lp().speed_bps)}/s` : ""}
-                            </span>
+                    {/* Live Progress Bar (scanning, deleting, and transferring) */}
+                    <Show when={isRunning() && task.live_progress ? task.live_progress : null}>
+                      {(lp) => {
+                        const isTransferPhase = () =>
+                          lp().phase === "transferring" ||
+                          (lp().active_transfers?.length ?? 0) > 0 ||
+                          (lp().total_bytes || 0) > 0 ||
+                          (lp().bytes_transferred || 0) > 0;
+                        return (
+                          <div class="p-3 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-1.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span class="text-indigo-200 font-semibold truncate">
+                                [{(lp().phase || "working").toUpperCase()}]{" "}
+                                {lp().current_file || lp().current_folder || "Working..."}
+                              </span>
+                              <span class="font-mono text-indigo-300">
+                                <Show
+                                  when={isTransferPhase()}
+                                  fallback={
+                                    <>
+                                      {lp().phase === "deleting"
+                                        ? `${lp().deleted_files || 0} deleted`
+                                        : `${lp().checked_files || 0} file(s) checked`}
+                                    </>
+                                  }
+                                >
+                                  {(lp().percent || 0).toFixed(1)}% ·{" "}
+                                  {formatBytes(lp().bytes_transferred)} /{" "}
+                                  {formatBytes(lp().total_bytes)}
+                                  {lp().speed_bps > 0 ? ` · ${formatBytes(lp().speed_bps)}/s` : ""}
+                                </Show>
+                              </span>
+                            </div>
+                            <div class="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                              <Show
+                                when={isTransferPhase()}
+                                fallback={
+                                  <div class="h-1.5 w-1/3 rounded-full bg-indigo-500/80 animate-pulse" />
+                                }
+                              >
+                                <div
+                                  class="h-1.5 rounded-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 transition-all"
+                                  style={{ width: `${Math.max(4, Math.min(100, lp().percent))}%` }}
+                                />
+                              </Show>
+                            </div>
                           </div>
-                          <div class="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                            <div
-                              class="h-1.5 rounded-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 transition-all"
-                              style={{ width: `${Math.max(4, Math.min(100, lp().percent))}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
+                        );
+                      }}
                     </Show>
 
                     {/* Dry-Run Preview Box */}
                     <Show when={dryPlan()}>
                       {(plan) => (
-                        <div class="p-3 rounded-xl bg-slate-950/80 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                          <span class="font-bold text-indigo-300">Dry-Run Diff:</span>
-                          <div class="flex flex-wrap items-center gap-3 font-mono">
-                            <span class="text-emerald-400">New: {plan().to_copy_count}</span>
-                            <span class="text-sky-400">Update: {plan().to_update_count}</span>
-                            <span class="text-slate-400">Skip: {plan().skipped_files}</span>
-                            <span class="text-rose-400">Delete: {plan().to_delete_count}</span>
-                            <span class="text-indigo-300">
-                              Transfer: {formatBytes(plan().total_bytes)}
-                            </span>
+                        <div class="p-3 rounded-xl bg-slate-950/80 border border-indigo-500/30 space-y-2 text-[11px]">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="font-bold text-indigo-300">Dry-Run Diff:</span>
+                            <div class="flex flex-wrap items-center gap-3 font-mono">
+                              <span class="text-emerald-400">New: {plan().to_copy_count}</span>
+                              <span class="text-sky-400">Update: {plan().to_update_count}</span>
+                              <span class="text-slate-400">Skip: {plan().skipped_files}</span>
+                              <span class="text-rose-400">Delete: {plan().to_delete_count}</span>
+                              <span class="text-indigo-300">
+                                Transfer: {formatBytes(plan().total_bytes)}
+                              </span>
+                            </div>
                           </div>
+                          <Show when={Array.isArray(plan().errors) && plan().errors.length > 0}>
+                            <div class="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 space-y-1">
+                              <div class="font-bold flex items-center gap-1.5">
+                                {Icons.alertTriangle("w-3.5 h-3.5 shrink-0 text-rose-400")}
+                                <span>{plan().errors.length} error(s) during dry-run:</span>
+                              </div>
+                              <ul class="list-disc pl-4 space-y-0.5 text-[10px] font-mono text-rose-200/90 max-h-24 overflow-y-auto">
+                                <For each={plan().errors}>{(errLine: string) => <li>{errLine}</li>}</For>
+                              </ul>
+                            </div>
+                          </Show>
                         </div>
                       )}
                     </Show>
@@ -1050,6 +1370,11 @@ export function TaskRunnerPage(): JSX.Element {
                           Synced:{" "}
                           <strong class="text-emerald-400 font-mono">{task.total_files_synced}</strong>
                         </span>
+                        <Show when={task.last_failed > 0}>
+                          <span class="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 font-mono font-bold">
+                            Failed: {task.last_failed}
+                          </span>
+                        </Show>
                         <Show when={task.last_message}>
                           <span class="text-slate-300">{task.last_message}</span>
                         </Show>

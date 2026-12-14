@@ -24,11 +24,23 @@ export function formatSpeed(bytesPerSecond?: number | null): string {
  * Formats remaining download time into a countdown string.
  */
 export function formatETA(seconds?: number | null): string {
-  if (seconds === undefined || seconds === null || seconds < 0 || !isFinite(seconds)) return "∞";
+  if (seconds === undefined || seconds === null || seconds <= 0 || !isFinite(seconds)) return "—";
   if (seconds < 60) return `${Math.round(seconds)}s`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
   return `${Math.round(seconds / 86400)}d`;
+}
+
+export function isDownloadingStatus(status?: string | null): boolean {
+  return status === "DOWNLOADING" || status === "STARTING" || status === "RESUMING";
+}
+
+export function canPauseDownload(status?: string | null): boolean {
+  return isDownloadingStatus(status) || status === "QUEUED";
+}
+
+export function canResumeDownload(status?: string | null): boolean {
+  return status === "PAUSED" || status === "FAILED" || status === "CANCELLED";
 }
 
 export interface IDMCategory {

@@ -103,6 +103,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       const res = await ws.request("system/update-apply", { restart: true });
       if (res && res.status !== "ok") {
         setUpdateProgress({ stage: "error", percent: 0, message: res.message || "Update failed" });
+      } else if (res && res.updated === false) {
+        setUpdateProgress(null);
+        setUpdateInfo(null);
+        setUpdateStatusMsg({ type: "ok", text: res.message || "Already up to date" });
+        setTimeout(() => setUpdateStatusMsg(null), 4000);
       }
     } catch (err: any) {
       setUpdateProgress({ stage: "error", percent: 0, message: err?.message || "Update failed" });
@@ -132,7 +137,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             <div class="flex items-center gap-2 mt-1.5">
               <span class="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
               <span class="text-[9.5px] font-semibold font-mono tracking-wider uppercase text-slate-400 truncate">
-                v{appVersion()} • {appVersion().includes("-") ? "Beta" : "Stable"}
+                v{appVersion().split("-")[0]} • {appVersion().includes("-") ? appVersion().split("-").slice(1).join("-") : "Stable"}
               </span>
             </div>
           </div>

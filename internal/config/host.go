@@ -111,6 +111,7 @@ func ensureHostDefaults(hosts *HostsConfig) {
 	ensureServiceDefault(&hosts.Lulustream, "https://api.lulustream.com/api")
 	ensureServiceDefault(&hosts.VOE, "https://voe.sx/api")
 	ensureServiceDefault(&hosts.FTP, "ftp://ftp.lulustream.com")
+	ensureServiceDefault(&hosts.Telegram, "mtproto://telegram")
 }
 
 // GetAllHostConfig returns cached host configurations from memory.

@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, onCleanup, onMount, type JSX } from "solid-js";
+import { signal } from "@/lib/signal";
 import ws from "@/lib/ws";
 import { Icons } from "@/components/Icons";
 import { formatSpeed } from "../helpers";
@@ -50,74 +51,128 @@ const ACTION_OPTIONS: Array<{ value: ScheduleRule["action"]; label: string }> = 
   { value: "resume", label: "Resume Download Queue" },
 ];
 
-export default function BandwidthSchedulerCard(): JSX.Element {
-  const [config, setConfig] = createSignal<ScheduleConfig>({ enabled: false, rules: [] });
-  const [evaluation, setEvaluation] = createSignal<ScheduleStatus | null>(null);
-  const [loading, setLoading] = createSignal(true);
-  const [saving, setSaving] = createSignal(false);
-  const [feedback, setFeedback] = createSignal<{ type: "ok" | "error"; text: string } | null>(null);
+const schedulerConfigSignal = signal<ScheduleConfig>({ enabled: false, rules: [] });
+const schedulerEvaluationSignal = signal<ScheduleStatus | null>(null);
+const schedulerLoadingSignal = signal<boolean>(true);
+const schedulerLoadedSignal = signal<boolean>(false);
+const schedulerDirtySignal = signal<boolean>(false);
+const schedulerSavingSignal = signal<boolean>(false);
+const schedulerFeedbackSignal = signal<{ type: "ok" | "error"; text: string } | null>(null);
 
-  const loadSchedule = async () => {
-    setLoading(true);
+export default function BandwidthSchedulerCard(): JSX.Element {
+  const config = () => schedulerConfigSignal.value;
+  const setConfig = (
+    updater: ScheduleConfig | ((prev: ScheduleConfig) => ScheduleConfig),
+    markDirty = true
+  ) => {
+    const next =
+      typeof updater === "function" ? updater(schedulerConfigSignal.value) : updater;
+    schedulerConfigSignal.value = next;
+    if (markDirty) schedulerDirtySignal.value = true;
+  };
+  const evaluation = () => schedulerEvaluationSignal.value;
+  const loading = () => schedulerLoadingSignal.value;
+  const saving = () => schedulerSavingSignal.value;
+  const feedback = () => schedulerFeedbackSignal.value;
+
+  const loadSchedule = async (force = false) => {
+    if (!force && schedulerLoadedSignal.value && schedulerDirtySignal.value) {
+      schedulerLoadingSignal.value = false;
+      return;
+    }
+    if (!schedulerLoadedSignal.value) {
+      schedulerLoadingSignal.value = true;
+    }
     try {
       const res = await ws.request("scheduler/get", {});
       if (res?.status === "ok") {
-        if (res.config) {
-          setConfig({
-            enabled: Boolean(res.config.enabled),
-            rules: Array.isArray(res.config.rules) ? res.config.rules : [],
-          });
+        if (res.config && (!schedulerDirtySignal.value || force)) {
+          setConfig(
+            {
+              enabled: Boolean(res.config.enabled),
+              rules: Array.isArray(res.config.rules) ? res.config.rules : [],
+            },
+            false
+          );
+          schedulerLoadedSignal.value = true;
         }
         if (res.evaluation) {
-          setEvaluation(res.evaluation);
+          schedulerEvaluationSignal.value = res.evaluation;
         }
       }
     } catch (err) {
       console.error("Failed to load bandwidth schedule:", err);
     } finally {
-      setLoading(false);
+      schedulerLoadingSignal.value = false;
     }
   };
 
   onMount(() => {
-    void loadSchedule();
+    if (ws.socket && ws.socket.readyState === WebSocket.OPEN) {
+      void loadSchedule();
+    } else if (!schedulerLoadedSignal.value) {
+      void loadSchedule();
+    }
+    const handleOpen = () => {
+      void loadSchedule();
+    };
     const handleStatus = (msg: any) => {
-      if (msg?.evaluation) setEvaluation(msg.evaluation);
+      if (msg?.evaluation) schedulerEvaluationSignal.value = msg.evaluation;
     };
     const handleUpdated = (msg: any) => {
-      if (msg?.config) {
-        setConfig({
-          enabled: Boolean(msg.config.enabled),
-          rules: Array.isArray(msg.config.rules) ? msg.config.rules : [],
-        });
+      if (msg?.config && !schedulerDirtySignal.value) {
+        setConfig(
+          {
+            enabled: Boolean(msg.config.enabled),
+            rules: Array.isArray(msg.config.rules) ? msg.config.rules : [],
+          },
+          false
+        );
       }
-      if (msg?.evaluation) setEvaluation(msg.evaluation);
+      if (msg?.evaluation) schedulerEvaluationSignal.value = msg.evaluation;
     };
+    ws.on("ws/open", handleOpen);
     ws.on("scheduler/status", handleStatus);
     ws.on("scheduler/updated", handleUpdated);
     onCleanup(() => {
+      ws.off("ws/open", handleOpen);
       ws.off("scheduler/status", handleStatus);
       ws.off("scheduler/updated", handleUpdated);
     });
   });
 
   const saveSchedule = async () => {
-    setSaving(true);
-    setFeedback(null);
+    schedulerSavingSignal.value = true;
+    schedulerFeedbackSignal.value = null;
     try {
       const res = await ws.request("scheduler/save", config());
       if (res?.status === "ok") {
-        if (res.config) setConfig(res.config);
-        if (res.evaluation) setEvaluation(res.evaluation);
-        setFeedback({ type: "ok", text: res.message || "Schedule saved & applied" });
-        setTimeout(() => setFeedback(null), 3500);
+        schedulerDirtySignal.value = false;
+        schedulerLoadedSignal.value = true;
+        if (res.config) setConfig(res.config, false);
+        if (res.evaluation) schedulerEvaluationSignal.value = res.evaluation;
+        schedulerFeedbackSignal.value = {
+          type: "ok",
+          text: res.message || "Schedule saved & applied",
+        };
+        setTimeout(() => {
+          if (schedulerFeedbackSignal.value?.type === "ok") {
+            schedulerFeedbackSignal.value = null;
+          }
+        }, 3500);
       } else {
-        setFeedback({ type: "error", text: res?.message || "Failed to save schedule" });
+        schedulerFeedbackSignal.value = {
+          type: "error",
+          text: res?.message || "Failed to save schedule",
+        };
       }
     } catch (err: any) {
-      setFeedback({ type: "error", text: err?.message || "Failed to save schedule" });
+      schedulerFeedbackSignal.value = {
+        type: "error",
+        text: err?.message || "Failed to save schedule",
+      };
     } finally {
-      setSaving(false);
+      schedulerSavingSignal.value = false;
     }
   };
 

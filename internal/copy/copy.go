@@ -14,6 +14,13 @@ import (
 	"uploaderplus/pkg/logger"
 )
 
+// CopyMoveWarningResult wraps a successful destination upload when a move/cut
+// operation could not delete the original source file.
+type CopyMoveWarningResult struct {
+	Result              any    `json:"result,omitempty"`
+	SourceDeleteWarning string `json:"source_delete_warning"`
+}
+
 func normalizeCopyRequest(req *CopyFileRequest) error {
 	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
 	if req.Mode != "cut" && req.Mode != "move" {
@@ -131,6 +138,10 @@ func CopyOrMoveFileBetweenHosts(ctx context.Context, req CopyFileRequest, progre
 		if req.Mode == "cut" || req.Mode == "move" {
 			if err := os.Remove(localPath); err != nil {
 				logger.Warnf("[LocalToHostCopy] File uploaded to %s, but deleting local file %s failed: %v", req.DstHostname, localPath, err)
+				uploadRes = &CopyMoveWarningResult{
+					Result:              uploadRes,
+					SourceDeleteWarning: err.Error(),
+				}
 			}
 		}
 		cache.InvalidateHostAccountCache(req.DstHostname, req.DstTitle)
@@ -217,6 +228,10 @@ func CopyOrMoveFileBetweenHosts(ctx context.Context, req CopyFileRequest, progre
 		if delErr := deleteSourceFileAfterMove(req.SrcHostname, req.SrcTitle, req.FileID); delErr != nil {
 			logger.Warnf("[CrossHostCopy] File uploaded to %s, but deleting source file %s on %s failed: %v",
 				req.DstHostname, req.FileID, req.SrcHostname, delErr)
+			uploadRes = &CopyMoveWarningResult{
+				Result:              uploadRes,
+				SourceDeleteWarning: delErr.Error(),
+			}
 		}
 		cache.InvalidateHostAccountCache(req.SrcHostname, req.SrcTitle)
 	}

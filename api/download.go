@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -309,10 +308,10 @@ func handleDLAdd(c *sockr.Ctx) {
 	for _, item := range items {
 		targetURL := item.URL
 		if item.FileDataB64 != "" && item.Name != "" {
-			data, err := base64.StdEncoding.DecodeString(item.FileDataB64)
+			data, err := decodeTorrentBase64(item.FileDataB64)
 			if err != nil {
-				logger.Errorf("[Download] handleDLAdd: base64.StdEncoding.DecodeString failed: %v", err)
-				itemErrors = append(itemErrors, fmt.Sprintf("%s: invalid base64 file data: %v", item.Name, err))
+				logger.Errorf("[Download] handleDLAdd: decodeTorrentBase64 failed: %v", err)
+				itemErrors = append(itemErrors, fmt.Sprintf("%s: invalid torrent file data: %v", item.Name, err))
 				continue
 			}
 			tmpPath := filepath.Join(config.GetDownloadDir(), filepath.Base(item.Name))
@@ -432,11 +431,16 @@ func extractHeadersFromPayload(payload *sockr.Message) map[string]string {
 	return headers
 }
 
+const (
+	maxDLResolveBatchSize   = 50
+	maxDLResolveConcurrency = 8
+)
+
 // handleDLResolve probes one or multiple HTTP URLs using Gopeed-style resource resolution
 // (RFC 6266 Content-Disposition filename, Content-Length, Accept-Ranges, MIME type).
 func handleDLResolve(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 
@@ -461,7 +465,16 @@ func handleDLResolve(c *sockr.Ctx) {
 	}
 
 	if len(httpURLs) == 0 {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing valid HTTP/HTTPS url parameter"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing valid HTTP/HTTPS url parameter", "message": "missing valid HTTP/HTTPS url parameter"})
+		return
+	}
+	if len(httpURLs) > maxDLResolveBatchSize {
+		msg := fmt.Sprintf("too many URLs in resolve batch (got %d, max %d)", len(httpURLs), maxDLResolveBatchSize)
+		c.JSON(http.StatusBadRequest, map[string]any{
+			"status":  "error",
+			"error":   msg,
+			"message": msg,
+		})
 		return
 	}
 	headers := extractHeadersFromPayload(c.Payload)
@@ -488,44 +501,56 @@ func handleDLResolve(c *sockr.Ctx) {
 	}
 
 	results := make([]resolvedEntry, len(httpURLs))
-	sem := make(chan struct{}, 6)
+	numWorkers := len(httpURLs)
+	if numWorkers > maxDLResolveConcurrency {
+		numWorkers = maxDLResolveConcurrency
+	}
+	jobs := make(chan int, len(httpURLs))
+	for i := range httpURLs {
+		jobs <- i
+	}
+	close(jobs)
+
 	var wg sync.WaitGroup
-
-	for i, targetURL := range httpURLs {
+	for w := 0; w < numWorkers; w++ {
 		wg.Add(1)
-		go func(idx int, u string) {
+		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			res, err := engine.Instance.ResolveHTTP(ctx, u, headers)
-			if err != nil {
-				logger.Errorf("[Download] handleDLResolve: engine.Instance.ResolveHTTP failed: %v", err)
-				results[idx] = resolvedEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
-				return
+			for idx := range jobs {
+				u := httpURLs[idx]
+				if err := ctx.Err(); err != nil {
+					results[idx] = resolvedEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
+					continue
+				}
+				res, err := engine.Instance.ResolveHTTP(ctx, u, headers)
+				if err != nil {
+					logger.Errorf("[Download] handleDLResolve: engine.Instance.ResolveHTTP failed: %v", err)
+					results[idx] = resolvedEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
+					continue
+				}
+				results[idx] = resolvedEntry{
+					URL:           u,
+					Name:          res.Name,
+					Size:          res.Size,
+					SupportsRange: res.SupportsRange,
+					ContentType:   res.ContentType,
+					FinalURL:      res.FinalURL,
+					Extractor:     res.Extractor,
+					Title:         res.Title,
+					Thumbnail:     res.Thumbnail,
+					Duration:      res.Duration,
+					Formats:       res.Formats,
+					PlaylistURLs:  res.PlaylistURLs,
+					Headers:       res.Headers,
+					IsHLS:         res.IsHLS,
+				}
 			}
-			results[idx] = resolvedEntry{
-				URL:           u,
-				Name:          res.Name,
-				Size:          res.Size,
-				SupportsRange: res.SupportsRange,
-				ContentType:   res.ContentType,
-				FinalURL:      res.FinalURL,
-				Extractor:     res.Extractor,
-				Title:         res.Title,
-				Thumbnail:     res.Thumbnail,
-				Duration:      res.Duration,
-				Formats:       res.Formats,
-				PlaylistURLs:  res.PlaylistURLs,
-				Headers:       res.Headers,
-				IsHLS:         res.IsHLS,
-			}
-		}(i, targetURL)
+		}()
 	}
 	wg.Wait()
 
 	if len(results) == 1 && results[0].Error != "" {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": results[0].Error})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": results[0].Error, "message": results[0].Error})
 		return
 	}
 

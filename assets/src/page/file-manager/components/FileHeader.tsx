@@ -29,7 +29,14 @@ export default function FileHeader(): JSX.Element {
       });
 
       if (!resp.ok) {
-        throw new Error("Upload failed: " + resp.statusText);
+        let serverMsg = resp.statusText || `HTTP ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (errJson?.message) serverMsg = String(errJson.message);
+        } catch {
+          // non-JSON response body
+        }
+        throw new Error(serverMsg);
       }
 
       const result = await resp.json();
@@ -72,7 +79,7 @@ export default function FileHeader(): JSX.Element {
             <input
               type="text"
               placeholder="Search in folder..."
-              class="w-full py-1.5 pl-9 pr-4 rounded-lg bg-slate-800 border border-slate-700 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-sm placeholder-slate-500 transition-all text-white"
+              class="w-full py-1.5 pl-9 pr-8 rounded-lg bg-slate-800 border border-slate-700 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 text-sm placeholder-slate-500 transition-all text-white"
               value={fileStore.query.value}
               onInput={(e) => {
                 fileStore.query.value = e.currentTarget.value;
@@ -91,6 +98,25 @@ export default function FileHeader(): JSX.Element {
                 d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
               />
             </svg>
+            <Show when={fileStore.query.value}>
+              <button
+                type="button"
+                title="Clear search"
+                onClick={() => {
+                  fileStore.query.value = "";
+                }}
+                class="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-700 cursor-pointer"
+              >
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                    d="M6 18L18 6M6 6l12 12"
+                  />
+                </svg>
+              </button>
+            </Show>
           </div>
         </div>
 
@@ -152,7 +178,11 @@ export default function FileHeader(): JSX.Element {
                 class="p-1.5 rounded-md hover:bg-slate-700 disabled:opacity-40 transition-colors cursor-pointer"
                 title="Up"
                 onClick={actions.goUp}
-                disabled={!fileStore.currentPath.value || fileStore.currentPath.value === "."}
+                disabled={
+                  !fileStore.currentPath.value ||
+                  fileStore.currentPath.value === "." ||
+                  fileStore.currentPath.value === "/"
+                }
               >
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path

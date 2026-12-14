@@ -40,10 +40,11 @@ export function formatSpeed(bytesPerSec: number | string | null | undefined): st
 }
 
 export function formatDuration(sec: number | null | undefined): string {
-  if (!sec) return "—";
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "—";
+  const whole = Math.floor(sec);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m ${s}s`;
   return `${s}s`;
@@ -52,7 +53,57 @@ export function formatDuration(sec: number | null | undefined): string {
 export function formatUnixMs(ms: number | string | null | undefined): string {
   if (!ms) return "—";
   const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return String(ms);
   return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+export function formatCreatedAt(val: number | string | null | undefined): string {
+  if (val === null || val === undefined || val === "") return "—";
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || val <= 0) return "—";
+    return formatUnixMs(val < 1e12 ? val * 1000 : val);
+  }
+  const str = String(val).trim();
+  if (!str) return "—";
+  if (/^\d+$/.test(str)) {
+    const num = Number(str);
+    if (Number.isFinite(num) && num > 0) {
+      return formatUnixMs(num < 1e12 ? num * 1000 : num);
+    }
+  }
+  return str;
+}
+
+const NON_DOWNLOADABLE_LOCAL_HOSTS = new Set([
+  "doodstream",
+  "dood",
+  "voe",
+  "lulustream",
+  "mixdrop",
+  "terabox",
+  "ftp",
+  "mega",
+  "netstorage",
+]);
+
+const NON_SYNCABLE_SOURCE_HOSTS = new Set([
+  "doodstream",
+  "dood",
+  "voe",
+  "lulustream",
+  "mixdrop",
+  "terabox",
+  "ftp",
+]);
+
+export function canDownloadToLocal(hostname: string): boolean {
+  const h = (hostname || "").toLowerCase().trim();
+  return Boolean(h) && !NON_DOWNLOADABLE_LOCAL_HOSTS.has(h);
+}
+
+export function canSyncFromSource(hostname: string): boolean {
+  const h = (hostname || "").toLowerCase().trim();
+  return Boolean(h) && !NON_SYNCABLE_SOURCE_HOSTS.has(h);
 }
 
 export const FAVORITES_STORAGE_KEY = "up_vfm_favorites_v1";
@@ -94,10 +145,12 @@ export function resolveItemID(item: RemoteItem | null | undefined): string {
 }
 
 export function resolveItemShareURL(hostname: string, item: RemoteItem | null | undefined): string {
-  if (!item) return "";
-  if (item.url) return item.url;
-  if (item.watch_url) return item.watch_url;
-  if (item.link) return item.link;
+  if (!item || item._type === "folder") return "";
+  const isHttp = (v: unknown): v is string =>
+    typeof v === "string" && /^https?:\/\//i.test(v.trim());
+  if (isHttp(item.url)) return item.url.trim();
+  if (isHttp(item.watch_url)) return item.watch_url.trim();
+  if (isHttp(item.link)) return item.link.trim();
   const code = resolveItemID(item);
   if (!code) return "";
   const h = (hostname || "").toLowerCase();

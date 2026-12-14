@@ -8,9 +8,10 @@
  * - Interactive connection tester and recent activity logs.
  */
 
-import { For, Show, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, onMount, type JSX } from "solid-js";
 import { useNavigate } from "@solidjs/router";
 import { Icons } from "@/components/Icons";
+import { DashboardSkeleton } from "@/components/Skeleton";
 import { getProviderBadge } from "@/lib/providers";
 import ws from "@/lib/ws";
 
@@ -102,11 +103,12 @@ interface DashboardStats {
   };
   hosts: {
     total_accounts: number;
-    doodstream_count: number;
-    streamtape_count: number;
+    doodstream_count?: number;
+    streamtape_count?: number;
     google_drive_count?: number;
     pikpak_share_count?: number;
     terabox_count?: number;
+    counts?: Record<string, number>;
     providers_count: number;
     accounts: DashboardHostAccount[];
     [key: string]: any;
@@ -211,9 +213,8 @@ export function Dashboard(): JSX.Element {
     },
     hosts: {
       total_accounts: 0,
-      doodstream_count: 0,
-      streamtape_count: 0,
-      providers_count: 2,
+      counts: {},
+      providers_count: 0,
       accounts: [],
     },
     storage: {
@@ -225,6 +226,7 @@ export function Dashboard(): JSX.Element {
     config: null,
     timestamp: "",
   });
+  const [initialLoaded, setInitialLoaded] = createSignal(false);
 
   const fetchDashboardStats = () => {
     if (ws.socket && ws.socket.readyState === WebSocket.OPEN) {
@@ -243,6 +245,7 @@ export function Dashboard(): JSX.Element {
 
     const onStats = (data: any) => {
       if (data && data.status === "ok") {
+        setInitialLoaded(true);
         setDashStats((prev) => ({
           downloads: data.downloads || prev.downloads,
           uploads: data.uploads || prev.uploads,
@@ -254,6 +257,8 @@ export function Dashboard(): JSX.Element {
         }));
       }
     };
+
+    const fallbackTimer = setTimeout(() => setInitialLoaded(true), 2000);
 
     ws.on("ws/open", onOpen);
     ws.on("dashboard/stats", onStats);
@@ -270,6 +275,7 @@ export function Dashboard(): JSX.Element {
     const interval = setInterval(fetchDashboardStats, 2000);
 
     onCleanup(() => {
+      clearTimeout(fallbackTimer);
       clearInterval(interval);
       ws.unsubscribe("automotion");
       ws.unsubscribe("uploads");
@@ -290,7 +296,25 @@ export function Dashboard(): JSX.Element {
   const hm = () => dashStats().hosts;
   const st = () => dashStats().storage;
 
+  const configuredProviders = createMemo(() => {
+    const counts = hm().counts || {};
+    return Object.entries(counts)
+      .filter(([, count]) => Number(count) > 0)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .map(([key, count]) => {
+        const badge = getProviderBadge(key);
+        return {
+          key,
+          count: Number(count),
+          label: badge.label,
+          short: badge.short,
+          icon: badge.icon,
+        };
+      });
+  });
+
   return (
+    <Show when={initialLoaded()} fallback={<DashboardSkeleton />}>
     <div class="p-3 sm:p-5 lg:p-6 mx-auto space-y-5 sm:space-y-6">
       {/* Page Header */}
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 pb-4 sm:pb-5 border-b border-slate-800">
@@ -418,30 +442,26 @@ export function Dashboard(): JSX.Element {
               <span class="text-xs text-slate-400 ml-1.5">accounts</span>
             </div>
             <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-purple-500/10 text-purple-300 border border-purple-500/25">
-              {hm().providers_count || 5} Providers
+              {hm().providers_count || 0} Providers
             </span>
           </div>
-          <div class="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-400 font-mono">
-            <span title="Doodstream" class="flex items-center gap-1">
-              {Icons.doodstream("w-3.5 h-3.5 text-purple-400")}{" "}
-              <strong class="text-purple-300">{hm().doodstream_count || 0}</strong>
-            </span>
-            <span title="Streamtape" class="flex items-center gap-1">
-              {Icons.streamtape("w-3.5 h-3.5 text-sky-400")}{" "}
-              <strong class="text-sky-300">{hm().streamtape_count || 0}</strong>
-            </span>
-            <span title="Google Drive" class="flex items-center gap-1">
-              {Icons.google_drive("w-3.5 h-3.5 text-emerald-400")}{" "}
-              <strong class="text-emerald-300">{hm().google_drive_count || 0}</strong>
-            </span>
-            <span title="PikPak Share" class="flex items-center gap-1">
-              {Icons.pikpak_share("w-3.5 h-3.5 text-amber-400")}{" "}
-              <strong class="text-amber-300">{hm().pikpak_share_count || 0}</strong>
-            </span>
-            <span title="TeraBox" class="flex items-center gap-1">
-              {Icons.terabox("w-3.5 h-3.5 text-cyan-400")}{" "}
-              <strong class="text-cyan-300">{hm().terabox_count || 0}</strong>
-            </span>
+          <div class="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-slate-400 font-mono">
+            <Show
+              when={configuredProviders().length > 0}
+              fallback={<span class="text-slate-500 font-sans">No providers configured yet</span>}
+            >
+              <For each={configuredProviders().slice(0, 4)}>
+                {(prov) => (
+                  <span title={`${prov.label}: ${prov.count}`} class="flex items-center gap-1">
+                    <span class="text-purple-300 flex items-center">{prov.icon("w-3.5 h-3.5")}</span>
+                    <strong class="text-slate-200">{prov.count}</strong>
+                  </span>
+                )}
+              </For>
+              <Show when={configuredProviders().length > 4}>
+                <span class="text-slate-500">+{configuredProviders().length - 4} more</span>
+              </Show>
+            </Show>
           </div>
         </div>
       </div>
@@ -646,9 +666,23 @@ export function Dashboard(): JSX.Element {
                 <span>Host Manager Accounts ({hm().total_accounts || 0} Total)</span>
               </h3>
               <p class="text-[11px] text-slate-400">
-                Doodstream: {hm().doodstream_count || 0} · Streamtape: {hm().streamtape_count || 0} · GDrive:{" "}
-                {hm().google_drive_count || 0} · PikPak: {hm().pikpak_share_count || 0} · TeraBox:{" "}
-                {hm().terabox_count || 0}
+                <Show
+                  when={configuredProviders().length > 0}
+                  fallback={
+                    <>
+                      0 of {hm().providers_count || 0} supported providers configured
+                    </>
+                  }
+                >
+                  {configuredProviders()
+                    .slice(0, 5)
+                    .map((p) => `${p.label}: ${p.count}`)
+                    .join(" · ")}
+                  {configuredProviders().length > 5
+                    ? ` · +${configuredProviders().length - 5} more`
+                    : ""}
+                  {hm().providers_count ? ` (${configuredProviders().length}/${hm().providers_count} providers)` : ""}
+                </Show>
               </p>
             </div>
             <div class="flex items-center gap-2">
@@ -673,7 +707,7 @@ export function Dashboard(): JSX.Element {
             when={(hm().accounts || []).length > 0}
             fallback={
               <div class="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl">
-                No host accounts found in host.json.
+                No host accounts configured yet.
               </div>
             }
           >
@@ -853,6 +887,7 @@ export function Dashboard(): JSX.Element {
         </div>
       </div>
     </div>
+    </Show>
   );
 }
 

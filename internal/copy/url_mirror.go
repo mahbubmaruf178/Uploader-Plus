@@ -127,6 +127,7 @@ func StreamURLToCloud(ctx context.Context, req URLMirrorRequest, progressCb host
 	// Path 1: Zero-Disk io.Pipe Streaming directly into destination host
 	if SupportsZeroDiskStreamUpload(dstHost) {
 		pr, pw := io.Pipe()
+		defer pr.Close()
 		go func() {
 			defer pw.Close()
 			buf := make([]byte, 128*1024)
@@ -138,6 +139,7 @@ func StreamURLToCloud(ctx context.Context, req URLMirrorRequest, progressCb host
 		logger.Infof("[URLMirror] Zero-disk streaming %q (%d bytes) from %s -> %s", fileName, contentLen, rawURL, dstHost)
 		res, err := UploadStreamToDestination(ctx, dstHost, req.DstTitle, pr, fileName, contentLen, req.DstFolderID, progressCb)
 		if err != nil {
+			_ = pr.CloseWithError(err)
 			return nil, fmt.Errorf("zero-disk upload to %s failed: %w", dstHost, err)
 		}
 		cache.InvalidateHostAccountCache(dstHost, req.DstTitle)

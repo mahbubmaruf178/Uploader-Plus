@@ -25,13 +25,20 @@ func newSPAHandler() http.HandlerFunc {
 	embedFS := http.FileServer(http.FS(assets.FS))
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		setNoCacheHeaders(w)
-
 		cleanURL := path.Clean("/" + r.URL.Path)
 		relPath := strings.TrimPrefix(cleanURL, "/")
 		if relPath == "" || relPath == "index.html" {
+			setNoCacheHeaders(w)
 			serveIndexHTML(w, r)
 			return
+		}
+
+		// Hashed Vite bundles under /assets/ are immutable — let WebView2/browsers cache them on disk
+		// (including V8 bytecode cache) for near-instant repeat launches.
+		if strings.HasPrefix(relPath, "assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			setNoCacheHeaders(w)
 		}
 
 		// 1. Prefer live on-disk ./assets file when running inside the source tree (dev mode).
@@ -49,7 +56,8 @@ func newSPAHandler() http.HandlerFunc {
 			return
 		}
 
-		// 3. Fallback to index.html for client-side SPA routes (e.g. /downloads, /settings).
+		// 3. Fallback to index.html for client-side SPA routes (e.g. /download, /settings).
+		setNoCacheHeaders(w)
 		serveIndexHTML(w, r)
 	}
 }

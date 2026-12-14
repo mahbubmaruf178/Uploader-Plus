@@ -1,6 +1,6 @@
 import { Show, createSignal, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
-import { formatBytes, formatETA, formatSpeed, getHostBadgeMeta } from "../helpers";
+import { formatBytes, formatETA, formatSpeed, getHostBadgeMeta, canRetryUpload } from "../helpers";
 import {
   selectedTaskComputed,
   selectedTaskIdSignal,
@@ -67,14 +67,16 @@ export default function UploadInspector(): JSX.Element {
                       class={`px-2 py-0.5 rounded text-[9px] font-bold uppercase ${
                         task().status === "UPLOADING"
                           ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
-                          : task().status === "COMPLETED"
-                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                            : task().status === "PAUSED" || task().status === "CANCELLED"
-                              ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                              : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
+                          : task().status === "QUEUED"
+                            ? "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20"
+                            : task().status === "COMPLETED"
+                              ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                              : task().status === "PAUSED" || task().status === "CANCELLED"
+                                ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                                : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
                       }`}
                     >
-                      {task().status}
+                      {task().status === "CANCELLED" ? "USER CANCELED" : task().status}
                     </span>
                   </div>
                   <h3 class="font-bold text-slate-200 text-sm break-all leading-snug pt-1">
@@ -112,7 +114,9 @@ export default function UploadInspector(): JSX.Element {
                     <div>
                       TOTAL:{" "}
                       <span class="text-slate-200 font-bold">
-                        {formatBytes(task().total || task().size)}
+                        {(task().total || task().size || 0) > 0
+                          ? formatBytes(task().total || task().size)
+                          : "—"}
                       </span>
                     </div>
                     <div>
@@ -138,7 +142,9 @@ export default function UploadInspector(): JSX.Element {
                       ETA
                     </span>
                     <span class="text-xs font-extrabold text-indigo-400 font-mono mt-1">
-                      {formatETA(task().eta)}
+                      {task().status === "UPLOADING" && (task().eta || 0) > 0
+                        ? formatETA(task().eta)
+                        : "—"}
                     </span>
                   </div>
                 </div>
@@ -153,14 +159,7 @@ export default function UploadInspector(): JSX.Element {
                       <span>Pause / Cancel</span>
                     </button>
                   </Show>
-                  <Show
-                    when={
-                      (task().status === "PAUSED" ||
-                        task().status === "FAILED" ||
-                        task().status === "CANCELLED") &&
-                      task().source === "AUTO"
-                    }
-                  >
+                  <Show when={canRetryUpload(task())}>
                     <button
                       onClick={() => handleRetryUpload(task())}
                       class="flex-1 py-2.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 text-xs font-bold rounded-xl border border-indigo-500/30 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
@@ -170,7 +169,7 @@ export default function UploadInspector(): JSX.Element {
                     </button>
                   </Show>
                   <button
-                    onClick={() => handleDeleteUpload(task())}
+                    onClick={() => void handleDeleteUpload(task())}
                     class="px-4 py-2.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-bold rounded-xl border border-rose-500/30 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     {Icons.trash("w-3.5 h-3.5")}
@@ -216,7 +215,16 @@ export default function UploadInspector(): JSX.Element {
                     </p>
                   </div>
 
-                  <Show when={task().error}>
+                  <Show when={task().status === "CANCELLED"}>
+                    <div class="bg-amber-500/10 border border-amber-500/30 p-3 rounded-xl text-amber-300 space-y-1">
+                      <div class="text-[10px] font-bold uppercase tracking-wider">
+                        Status
+                      </div>
+                      <p class="text-[11px] font-mono">Canceled by user</p>
+                    </div>
+                  </Show>
+
+                  <Show when={task().status === "FAILED" && task().error}>
                     <div class="bg-rose-500/10 border border-rose-500/30 p-3 rounded-xl text-rose-300 space-y-1">
                       <div class="text-[10px] font-bold uppercase tracking-wider">
                         Status / Error Details

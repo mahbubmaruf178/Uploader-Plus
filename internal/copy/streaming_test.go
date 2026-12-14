@@ -133,7 +133,7 @@ func TestRejectHTMLAndJSONErrorPayloadsOnBinaryCopy(t *testing.T) {
 }
 
 func TestRejectNonDownloadableHostsAndWebViewerURLs(t *testing.T) {
-	for _, host := range []string{"doodstream", "voe", "lulustream", "mixdrop", "terabox", "protondrive", "ftp"} {
+	for _, host := range []string{"doodstream", "voe", "lulustream", "mixdrop", "terabox", "ftp"} {
 		_, err := CopyOrMoveFileBetweenHosts(context.Background(), CopyFileRequest{
 			SrcHostname: host,
 			DstHostname: "google_drive",

@@ -120,6 +120,7 @@ func (m *Manager) failTask(task *AutoUploadTask, errMsg string) {
 		"filePath":  filePath,
 		"message":   errMsg,
 	})
+	m.pruneFinishedTasks()
 }
 
 // checkAndDeleteLocalFile safely removes the local file from disk only when all target uploads for that file have completed.

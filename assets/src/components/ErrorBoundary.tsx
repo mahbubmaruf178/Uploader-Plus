@@ -14,6 +14,7 @@ export interface ErrorBoundaryProps {
 function ErrorFallback(props: {
   err: any;
   reset: () => void;
+  resetKey?: any;
   name: string;
   route: string;
   variant: "page" | "panel" | "inline" | "silent";
@@ -22,6 +23,15 @@ function ErrorFallback(props: {
   const [savedId, setSavedId] = createSignal<number | string | null>(null);
   const [saving, setSaving] = createSignal(true);
   const [showDetails, setShowDetails] = createSignal(false);
+
+  let prevResetKey = props.resetKey;
+  createEffect(() => {
+    const nextResetKey = props.resetKey;
+    if (nextResetKey !== prevResetKey) {
+      prevResetKey = nextResetKey;
+      props.reset();
+    }
+  });
 
   createEffect(() => {
     const err = props.err;
@@ -181,6 +191,7 @@ export function ErrorBoundary(props: ErrorBoundaryProps): JSX.Element {
         <ErrorFallback
           err={err}
           reset={reset}
+          resetKey={props.resetKey}
           name={props.name || "Component"}
           route={props.route || ""}
           variant={props.variant || "panel"}

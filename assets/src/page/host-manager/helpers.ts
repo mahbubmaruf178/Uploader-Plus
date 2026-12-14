@@ -45,6 +45,52 @@ export interface OAuthFlowState {
   showManual: boolean;
 }
 
+export interface TelegramUserInfo {
+  id: number;
+  username?: string;
+  first_name?: string;
+  last_name?: string;
+  phone?: string;
+  is_premium?: boolean;
+  max_file_size_bytes?: number;
+}
+
+export interface TelegramChatItem {
+  id: string;
+  title: string;
+  username?: string;
+  type: "saved" | "channel" | "group" | "user" | string;
+  can_post?: boolean;
+}
+
+export interface TelegramAuthFlowState {
+  stage: "idle" | "sending" | "code_sent" | "verifying" | "2fa_required" | "authorized" | "error";
+  authId: string;
+  deliveryType: string;
+  code: string;
+  password: string;
+  passwordHint: string;
+  error: string;
+  user: TelegramUserInfo | null;
+  chats: TelegramChatItem[];
+  loadingChats: boolean;
+  checkingStatus: boolean;
+}
+
+export const INITIAL_TELEGRAM_AUTH: TelegramAuthFlowState = {
+  stage: "idle",
+  authId: "",
+  deliveryType: "",
+  code: "",
+  password: "",
+  passwordHint: "",
+  error: "",
+  user: null,
+  chats: [],
+  loadingChats: false,
+  checkingStatus: false,
+};
+
 export const getHostMeta = (key: string): HostMetaEntry => {
   const b = getProviderBadge(key);
   return {

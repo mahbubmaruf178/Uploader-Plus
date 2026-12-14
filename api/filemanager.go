@@ -39,7 +39,8 @@ func handleFileManagerList(c *sockr.Ctx) {
 		return
 	}
 
-	c.JSONMap(http.StatusOK, "status", "ok", "path", resolvedPath, "files", items)
+	relPath := fileManagerService.RelativePath(resolvedPath)
+	c.JSONMap(http.StatusOK, "status", "ok", "path", relPath, "abs_path", resolvedPath, "files", items)
 }
 
 // handleFileManagerRename handles file/directory rename operations.
@@ -84,14 +85,25 @@ func handleFileManagerBatchDelete(c *sockr.Ctx) {
 		return
 	}
 
-	count, err := fileManagerService.BatchDelete(basePath, names)
+	count, errs, err := fileManagerService.BatchDeleteDetailed(basePath, names)
 	if err != nil && count == 0 {
-		logger.Errorf("[FileManager] handleFileManagerBatchDelete: fileManagerService.BatchDelete failed: %v", err)
-		c.JSONMap(http.StatusBadRequest, "status", "error", "message", err.Error())
+		logger.Errorf("[FileManager] handleFileManagerBatchDelete: fileManagerService.BatchDeleteDetailed failed: %v", err)
+		c.JSONMap(http.StatusBadRequest, "status", "error", "message", err.Error(), "deleted", 0, "failed", len(names), "errors", errs)
 		return
 	}
 
-	c.JSONMap(http.StatusOK, "status", "ok", "deleted", count)
+	if len(errs) > 0 {
+		c.JSONMap(http.StatusOK,
+			"status", "partial",
+			"deleted", count,
+			"failed", len(errs),
+			"errors", errs,
+			"message", fmt.Sprintf("Deleted %d item(s), %d failed", count, len(errs)),
+		)
+		return
+	}
+
+	c.JSONMap(http.StatusOK, "status", "ok", "deleted", count, "failed", 0)
 }
 
 // handleFileManagerMkdir creates a new directory.
@@ -134,7 +146,9 @@ func HandleUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 10<<30)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		logger.Errorf("[FileManager] HandleUpload: r.ParseMultipartForm failed: %v", err)
-		http.Error(w, fmt.Sprintf(`{"status":"error","message":%q}`, err.Error()), http.StatusBadRequest)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"status":"error","message":%q}`, err.Error())))
 		return
 	}
 	defer func() {

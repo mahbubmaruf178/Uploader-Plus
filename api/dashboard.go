@@ -58,11 +58,11 @@ func handleDashboardStats(c *sockr.Ctx) {
 					ulTorrentSpeed += t.SpeedUL
 				case "QUEUED":
 					dlQueued++
-				case "PAUSED", "PAUSING":
+				case "PAUSED", "PAUSING", "CANCELLED":
 					dlPaused++
 				case "COMPLETED":
 					dlCompleted++
-				case "FAILED", "CANCELLED":
+				case "FAILED":
 					dlFailed++
 				default:
 					dlQueued++
@@ -118,7 +118,7 @@ func handleDashboardStats(c *sockr.Ctx) {
 				dlDownloading++
 				dlSpeed += ts.DownloadSpeed
 				ulTorrentSpeed += ts.UploadSpeed
-			case "PAUSED":
+			case "PAUSED", "CANCELLED":
 				dlPaused++
 			case "COMPLETED":
 				dlCompleted++
@@ -148,6 +148,7 @@ func handleDashboardStats(c *sockr.Ctx) {
 	// 2. Upload Stats (AutoMotion + Manual Host Uploads persisted in SQLite)
 	upTotal := 0
 	upAutoTotal := 0
+	upAutoActive := 0
 	upManualTotal := 0
 	upUploading := 0
 	upQueued := 0
@@ -184,9 +185,11 @@ func handleDashboardStats(c *sockr.Ctx) {
 		switch st {
 		case "UPLOADING":
 			upUploading++
+			upAutoActive++
 			upSpeed += at.Speed
 		case "QUEUED":
 			upQueued++
+			upAutoActive++
 		case "PAUSED", "CANCELLED":
 			upPaused++
 		case "COMPLETED":
@@ -374,7 +377,7 @@ func handleDashboardStats(c *sockr.Ctx) {
 			"config_count":   autoConfigCount,
 			"active_count":   autoActiveConfigCount,
 			"disabled_count": autoDisabledConfigCount,
-			"active_uploads": upUploading + upQueued,
+			"active_uploads": upAutoActive,
 			"targets":        autoTargets,
 		},
 		"hosts": map[string]any{

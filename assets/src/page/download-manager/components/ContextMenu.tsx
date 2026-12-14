@@ -10,6 +10,7 @@ import {
   handleTorrentAction,
   showNotification,
 } from "../signals";
+import { canPauseDownload, canResumeDownload } from "../helpers";
 
 export function ContextMenu(): JSX.Element {
   const closeMenu = () => {
@@ -21,6 +22,16 @@ export function ContextMenu(): JSX.Element {
       {(menu) => {
         const task = () => menu().task;
         const isSelected = () => selectedTaskIdSignal.value === task().id;
+        const canPause = () => canPauseDownload(task().status);
+        const canResume = () => canResumeDownload(task().status);
+        const isCompleted = () => task().status === "COMPLETED";
+        const copyableLink = () => task().magnet || task().url || "";
+        const copyLinkLabel = () =>
+          task().magnet
+            ? "Copy Magnet URI"
+            : task().engine === "TORRENT"
+              ? "Copy Torrent Path"
+              : "Copy Download URL";
 
         return (
           <div
@@ -48,29 +59,35 @@ export function ContextMenu(): JSX.Element {
               <span>{isSelected() ? "Hide Details" : "Show Details"}</span>
             </button>
 
-            <div class="border-t border-slate-800 my-1" />
+            <Show when={canResume() || canPause() || (task().engine === "HTTP" && !isCompleted())}>
+              <div class="border-t border-slate-800 my-1" />
+            </Show>
 
-            <button
-              onClick={() => {
-                void handleResume(task().id);
-                closeMenu();
-              }}
-              class="w-full px-3 py-2 text-left hover:bg-slate-800/80 flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              {Icons.play("w-3.5 h-3.5 text-emerald-400")} <span>Resume / Force Start</span>
-            </button>
+            <Show when={canResume()}>
+              <button
+                onClick={() => {
+                  void handleResume(task().id);
+                  closeMenu();
+                }}
+                class="w-full px-3 py-2 text-left hover:bg-slate-800/80 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {Icons.play("w-3.5 h-3.5 text-emerald-400")} <span>Resume / Force Start</span>
+              </button>
+            </Show>
 
-            <button
-              onClick={() => {
-                void handlePause(task().id);
-                closeMenu();
-              }}
-              class="w-full px-3 py-2 text-left hover:bg-slate-800/80 flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              {Icons.pause("w-3.5 h-3.5 text-amber-400")} <span>Pause</span>
-            </button>
+            <Show when={canPause()}>
+              <button
+                onClick={() => {
+                  void handlePause(task().id);
+                  closeMenu();
+                }}
+                class="w-full px-3 py-2 text-left hover:bg-slate-800/80 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {Icons.pause("w-3.5 h-3.5 text-amber-400")} <span>Pause</span>
+              </button>
+            </Show>
 
-            <Show when={task().engine === "HTTP"}>
+            <Show when={task().engine === "HTTP" && !isCompleted()}>
               <button
                 onClick={() => {
                   openRefreshUrlModal(task());
@@ -124,16 +141,20 @@ export function ContextMenu(): JSX.Element {
 
             <div class="border-t border-slate-800 my-1" />
 
-            <button
-              onClick={() => {
-                void navigator.clipboard.writeText(task().url || task().magnet || "");
-                showNotification("Link copied to clipboard!");
-                closeMenu();
-              }}
-              class="w-full px-3 py-2 text-left hover:bg-slate-800/80 flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              {Icons.copy("w-3.5 h-3.5 text-slate-400")} <span>Copy Download / Magnet Link</span>
-            </button>
+            <Show when={copyableLink()}>
+              <button
+                onClick={() => {
+                  const link = copyableLink();
+                  if (!link) return;
+                  void navigator.clipboard.writeText(link);
+                  showNotification("Link copied to clipboard!");
+                  closeMenu();
+                }}
+                class="w-full px-3 py-2 text-left hover:bg-slate-800/80 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                {Icons.copy("w-3.5 h-3.5 text-slate-400")} <span>{copyLinkLabel()}</span>
+              </button>
+            </Show>
 
             <button
               onClick={() => {

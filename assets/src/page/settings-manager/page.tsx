@@ -137,7 +137,7 @@ export default function SettingsManagerPage(): JSX.Element {
                 You have unsaved changes
               </span>
               <span class="text-[10px] text-slate-400 hidden sm:block truncate">
-                Save to apply new configuration to running engines
+                Save to apply configuration (BitTorrent changes require restart)
               </span>
             </div>
           </div>

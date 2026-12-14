@@ -266,7 +266,7 @@ func StartGoogleDriveOAuthFlow(clientID, clientSecret, targetTitle string, onCom
 	ln, err := net.Listen("tcp", GDriveOAuthListenAddr)
 	if err != nil {
 		logger.Errorf("[GoogleDrive] StartGoogleDriveOAuthFlow: net.Listen failed: %v", err)
-		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by rclone or another process): %w", GDriveOAuthListenAddr, err)
+		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by another process): %w", GDriveOAuthListenAddr, err)
 	}
 
 	sess := GDriveOAuthSession{

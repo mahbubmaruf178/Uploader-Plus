@@ -17,6 +17,7 @@ const (
 	hydrateLimit             = 500
 	maxPersistedRows         = 5000
 	dbQueueCapacity          = 512
+	dispatchQueueCapacity    = 512
 	pruneEveryInserts        = 200
 )
 
@@ -25,12 +26,21 @@ type dbOp struct {
 	done chan struct{}
 }
 
+type dispatchItem struct {
+	notif     Notification
+	typed     []Handler
+	wildcards []Handler
+}
+
 // Bus is a dedicated, thread-safe EventBus and persistent store for user-facing notifications.
 // It is completely decoupled from pkg/logger so developer/system logs never pollute user notifications.
 type Bus struct {
 	subMu       sync.RWMutex
 	subscribers map[EventType][]Handler
 	allSubs     []Handler
+
+	dispatchCh         chan dispatchItem
+	dispatchWorkerOnce sync.Once
 
 	itemsMu sync.RWMutex
 	items   []Notification
@@ -50,8 +60,35 @@ var DefaultBus = NewBus()
 func NewBus() *Bus {
 	return &Bus{
 		subscribers: make(map[EventType][]Handler),
+		dispatchCh:  make(chan dispatchItem, dispatchQueueCapacity),
 		dbOps:       make(chan dbOp, dbQueueCapacity),
 	}
+}
+
+func (b *Bus) ensureDispatchWorker() {
+	b.dispatchWorkerOnce.Do(func() {
+		if b.dispatchCh == nil {
+			b.dispatchCh = make(chan dispatchItem, dispatchQueueCapacity)
+		}
+		go func() {
+			invokeSafe := func(fn Handler, notif Notification) {
+				defer func() {
+					if r := recover(); r != nil {
+						logger.Errorf("[Notifications] Subscriber panic recovered for %s: %v", notif.Type, r)
+					}
+				}()
+				fn(notif)
+			}
+			for item := range b.dispatchCh {
+				for _, fn := range item.typed {
+					invokeSafe(fn, item.notif)
+				}
+				for _, fn := range item.wildcards {
+					invokeSafe(fn, item.notif)
+				}
+			}
+		}()
+	})
 }
 
 func (b *Bus) ensureDBWorker() {
@@ -211,7 +248,12 @@ func (b *Bus) hydrateFromDB(db *sql.DB) {
 	}
 	merged = append(merged, b.items...)
 	if len(merged) > maxInMemoryNotifications {
-		merged = merged[len(merged)-maxInMemoryNotifications:]
+		excess := len(merged) - maxInMemoryNotifications
+		copy(merged, merged[excess:])
+		for i := maxInMemoryNotifications; i < len(merged); i++ {
+			merged[i] = Notification{}
+		}
+		merged = merged[:maxInMemoryNotifications]
 	}
 	b.items = merged
 	b.itemsMu.Unlock()
@@ -283,7 +325,12 @@ func (b *Bus) Publish(n Notification) Notification {
 	b.itemsMu.Lock()
 	b.items = append(b.items, n)
 	if len(b.items) > maxInMemoryNotifications {
-		b.items = b.items[len(b.items)-maxInMemoryNotifications:]
+		excess := len(b.items) - maxInMemoryNotifications
+		copy(b.items, b.items[excess:])
+		for i := maxInMemoryNotifications; i < len(b.items); i++ {
+			b.items[i] = Notification{}
+		}
+		b.items = b.items[:maxInMemoryNotifications]
 	}
 	b.itemsMu.Unlock()
 
@@ -296,20 +343,13 @@ func (b *Bus) Publish(n Notification) Notification {
 	copy(wildcards, b.allSubs)
 	b.subMu.RUnlock()
 
-	invokeSafe := func(fn Handler, notif Notification) {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.Errorf("[Notifications] Subscriber panic recovered for %s: %v", notif.Type, r)
-			}
-		}()
-		fn(notif)
-	}
-
-	for _, fn := range typed {
-		go invokeSafe(fn, n)
-	}
-	for _, fn := range wildcards {
-		go invokeSafe(fn, n)
+	if len(typed) > 0 || len(wildcards) > 0 {
+		b.ensureDispatchWorker()
+		select {
+		case b.dispatchCh <- dispatchItem{notif: n, typed: typed, wildcards: wildcards}:
+		default:
+			logger.Warnf("[Notifications] Dispatch queue full; dropping subscriber delivery for %s", n.ID)
+		}
 	}
 
 	return n
@@ -493,7 +533,9 @@ func (b *Bus) List(page, limit int, category, severity, search string) ([]Notifi
 	if end > total {
 		end = total
 	}
-	return filtered[start:end], total, counts
+	out := make([]Notification, end-start)
+	copy(out, filtered[start:end])
+	return out, total, counts
 }
 
 // Clear removes all notifications from memory and SQLite (serialized after any queued inserts).

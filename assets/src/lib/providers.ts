@@ -21,6 +21,17 @@ export interface ProviderFieldSpec {
   col?: "host" | "port" | string;
 }
 
+export interface S3ProviderSpec {
+  id: string;
+  name: string;
+  endpoint_required: boolean;
+  location_constraint_required: boolean;
+  default_endpoint?: string;
+  endpoint_placeholder: string;
+  default_region?: string;
+  location_placeholder?: string;
+}
+
 export interface ProviderInfo {
   id: string;
   display_name: string;
@@ -159,7 +170,7 @@ const FALLBACK_PROVIDERS: ProviderInfo[] = [
   { id: "dropbox", display_name: "Dropbox", short_label: "DBX", category: "cloud", accent_color: "blue", has_oauth: true, oauth_title: "Dropbox App Console" },
   { id: "cloudflare_r2", display_name: "Cloudflare R2", short_label: "R2", category: "object", accent_color: "orange", aliases: ["r2", "s3_r2"] },
   { id: "netstorage", display_name: "Akamai NetStorage", short_label: "NS", category: "object", accent_color: "teal", aliases: ["akamai", "akamai_netstorage"] },
-  { id: "s3", display_name: "Amazon S3 / Compatible", short_label: "S3", category: "object", accent_color: "amber", aliases: ["aws_s3"] },
+  { id: "s3", display_name: "Amazon S3 & Compatible", option_label: "Amazon S3 & S3-Compatible (33 Providers)", short_label: "S3", category: "object", accent_color: "amber", aliases: ["aws_s3", "s3_compatible"] },
   { id: "cloudinary", display_name: "Cloudinary", short_label: "CLD", category: "object", accent_color: "violet" },
   { id: "pcloud", display_name: "pCloud", short_label: "PC", category: "cloud", accent_color: "cyan", has_oauth: true, oauth_title: "pCloud App Console" },
   { id: "protondrive", display_name: "Proton Drive", short_label: "PD", category: "cloud", accent_color: "fuchsia", aliases: ["proton_drive", "proton"] },
@@ -172,16 +183,70 @@ const FALLBACK_PROVIDERS: ProviderInfo[] = [
   { id: "lulustream", display_name: "LuluStream", short_label: "LULU", category: "video", accent_color: "pink", aliases: ["lulu_stream", "lulu"] },
   { id: "voe", display_name: "VOE", short_label: "VOE", category: "video", accent_color: "amber", aliases: ["voe_sx", "voesx"] },
   { id: "ftp", display_name: "FTP / FTPS", short_label: "FTP", category: "protocol", accent_color: "indigo", aliases: ["ftps"] },
+  { id: "telegram", display_name: "Telegram", short_label: "TG", category: "cloud", accent_color: "sky", aliases: ["tg", "telegram_mtproto"] },
+];
+
+// Complete fallback catalog of all 33 supported S3-compatible providers.
+// Synced live with `res.s3_providers` from the Go backend (`host/providers`).
+const FALLBACK_S3_PROVIDERS: S3ProviderSpec[] = [
+  { id: "aws", name: "Amazon S3", endpoint_required: false, location_constraint_required: false, default_endpoint: "https://s3.amazonaws.com", endpoint_placeholder: "https://s3.amazonaws.com (optional — auto-derived from region)", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "idrive", name: "IDrive e2", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://xxxx.la.idrivee2-2.com", default_region: "us-east-1", location_placeholder: "Region (optional)" },
+  { id: "cloudflare", name: "Cloudflare R2", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "https://<account_id>.r2.cloudflarestorage.com", default_region: "auto", location_placeholder: "auto (optional)" },
+  { id: "minio", name: "MinIO", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://play.min.io or http://127.0.0.1:9000", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "stackpath", name: "StackPath", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.us-east-2.stackpathstorage.com", default_region: "us-east-1", location_placeholder: "us-east-2 (optional)" },
+  { id: "ceph", name: "Ceph", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.your-ceph-rgw.example.com", default_region: "us-east-1", location_placeholder: "Region (optional)" },
+  { id: "other", name: "Other S3 Compatible", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "https://s3.example.com", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "ionos", name: "IONOS", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3-eu-central-1.ionoscloud.com", default_region: "eu-central-1", location_placeholder: "eu-central-1 (optional)" },
+  { id: "huaweiobs", name: "Huawei OBS", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://obs.ap-southeast-1.myhuaweicloud.com", default_region: "ap-southeast-1", location_placeholder: "ap-southeast-1 (optional)" },
+  { id: "alibaba", name: "Alibaba Cloud OSS", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://oss-cn-hangzhou.aliyuncs.com", default_region: "cn-hangzhou", location_placeholder: "oss-cn-hangzhou (optional)" },
+  { id: "tencentcos", name: "Tencent Cloud COS", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://cos.ap-guangzhou.myqcloud.com", default_region: "ap-guangzhou", location_placeholder: "ap-guangzhou (optional)" },
+  { id: "linode", name: "Linode", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://us-east-1.linodeobjects.com", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "gcs", name: "Google Cloud Storage S3", endpoint_required: true, location_constraint_required: false, default_endpoint: "https://storage.googleapis.com", endpoint_placeholder: "https://storage.googleapis.com", default_region: "auto", location_placeholder: "US / EU / ASIA (optional)" },
+  { id: "digitalocean", name: "DigitalOcean", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://nyc3.digitaloceanspaces.com", default_region: "nyc3", location_placeholder: "nyc3 / sgp1 / fra1 (optional)" },
+  { id: "ibmcos", name: "IBM COS", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.us-south.cloud-object-storage.appdomain.cloud", default_region: "us-south", location_placeholder: "us-south-standard (optional)" },
+  { id: "synologyc2", name: "Synology C2", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://us-001.s3.synologyc2.net", default_region: "us-001", location_placeholder: "us-001 / eu-001 (optional)" },
+  { id: "lyvecloud", name: "Seagate Lyve", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.us-east-1.lyvecloud.seagate.com", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "arvan", name: "Arvan", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.ir-thr-at1.arvanstorage.ir", default_region: "ir-thr-at1", location_placeholder: "ir-thr-at1 (optional)" },
+  { id: "wasabi", name: "Wasabi", endpoint_required: true, location_constraint_required: false, default_endpoint: "https://s3.wasabisys.com", endpoint_placeholder: "e.g. https://s3.wasabisys.com or https://s3.eu-central-1.wasabisys.com", default_region: "us-east-1", location_placeholder: "us-east-1 / eu-central-1 (optional)" },
+  { id: "scaleway", name: "Scaleway", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.fr-par.scw.cloud", default_region: "fr-par", location_placeholder: "fr-par / nl-ams / pl-waw (optional)" },
+  { id: "selectel", name: "Selectel", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.storage.selcloud.ru", default_region: "ru-1", location_placeholder: "ru-1 (optional)" },
+  { id: "storj", name: "Storj", endpoint_required: true, location_constraint_required: false, default_endpoint: "https://gateway.storjshare.io", endpoint_placeholder: "https://gateway.storjshare.io", default_region: "global", location_placeholder: "global (optional)" },
+  { id: "outscale", name: "Outscale", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://oos.eu-west-2.outscale.com", default_region: "eu-west-2", location_placeholder: "eu-west-2 (optional)" },
+  { id: "magalu", name: "Magalu", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://br-se1.magaluobjects.com", default_region: "br-se1", location_placeholder: "br-se1 (optional)" },
+  { id: "leviia", name: "Leviia", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.leviia.com", default_region: "fr-par", location_placeholder: "fr-par (optional)" },
+  { id: "liara", name: "Liara", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://storage.iran.liara.space", default_region: "us-east-1", location_placeholder: "Region (optional)" },
+  { id: "rackcorp", name: "RackCorp", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.rackcorp.com", default_region: "us-east-1", location_placeholder: "Region (optional)" },
+  { id: "seaweedfs", name: "SeaweedFS", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. http://127.0.0.1:8333", default_region: "us-east-1", location_placeholder: "Region (optional)" },
+  { id: "dreamhost", name: "DreamHost", endpoint_required: true, location_constraint_required: false, default_endpoint: "https://objects-us-east-1.dream.io", endpoint_placeholder: "https://objects-us-east-1.dream.io", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "petabox", name: "Petabox", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. https://s3.petabox.io", default_region: "us-east-1", location_placeholder: "Region (optional)" },
+  { id: "s3_server", name: "Custom S3 Server", endpoint_required: true, location_constraint_required: false, endpoint_placeholder: "e.g. http://127.0.0.1:9000 or https://s3.mydomain.com", default_region: "us-east-1", location_placeholder: "us-east-1 (optional)" },
+  { id: "chinamobile", name: "China Mobile", endpoint_required: true, location_constraint_required: true, endpoint_placeholder: "e.g. https://eos-beijing-1.cmecloud.cn", default_region: "beijing-1", location_placeholder: "Required — e.g. beijing-1 / guangzhou-3" },
+  { id: "qiniu", name: "Qiniu", endpoint_required: true, location_constraint_required: true, endpoint_placeholder: "e.g. https://s3.cn-east-1.qiniucs.com", default_region: "cn-east-1", location_placeholder: "Required — e.g. cn-east-1 / cn-north-1 / cn-south-1" },
 ];
 
 export const providersSignal = signal<ProviderInfo[]>(FALLBACK_PROVIDERS);
+export const s3ProvidersSignal = signal<S3ProviderSpec[]>(FALLBACK_S3_PROVIDERS);
 export const providersLoadedSignal = signal<boolean>(false);
+
+export const getS3ProviderSpec = (idOrName?: string | null): S3ProviderSpec => {
+  const list = s3ProvidersSignal.value;
+  const norm = String(idOrName || "").trim().toLowerCase();
+  if (!norm) return list[0] || FALLBACK_S3_PROVIDERS[0];
+  return (
+    list.find((p) => p.id === norm || p.name.toLowerCase() === norm) ||
+    list[0] ||
+    FALLBACK_S3_PROVIDERS[0]
+  );
+};
 
 export const fetchProviders = async (): Promise<ProviderInfo[]> => {
   try {
     const res = await ws.request("host/providers", {});
     if (res && res.status === "ok" && Array.isArray(res.providers) && res.providers.length > 0) {
       providersSignal.value = res.providers as ProviderInfo[];
+      if (Array.isArray(res.s3_providers) && res.s3_providers.length > 0) {
+        s3ProvidersSignal.value = res.s3_providers as S3ProviderSpec[];
+      }
       providersLoadedSignal.value = true;
       return providersSignal.value;
     }

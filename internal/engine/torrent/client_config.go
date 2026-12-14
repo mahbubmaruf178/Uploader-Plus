@@ -18,9 +18,9 @@ const (
 	defaultEstablishedConns = 100
 	minHalfOpenConns        = 40
 	minTotalHalfOpenConns   = 160
-	defaultPeersHighWater   = 1000
+	defaultPeersHighWater   = 400
 	defaultPeersLowWater    = 100
-	defaultUnverifiedBytes  = 128 << 20 // 128 MiB
+	defaultUnverifiedBytes  = 48 << 20 // 48 MiB
 	minRateLimiterBurst     = 64 << 10  // 64 KiB (>= 16 KiB chunk size)
 )
 

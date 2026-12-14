@@ -1,9 +1,12 @@
 import { For, Show, createMemo, onCleanup, onMount, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { CardsGridSkeleton } from "@/components/Skeleton";
+import { s3ProvidersSignal, getS3ProviderSpec } from "@/lib/providers";
 import {
   hostsSignal,
   loadingSignal,
+  searchQuerySignal,
   fetchHosts,
   getServicesList,
   initWebSocketListeners,
@@ -19,6 +22,35 @@ import { ImportModal } from "./components/ImportModal";
 
 export function HostManager(): JSX.Element {
   const services = createMemo(() => getServicesList());
+  const visibleServices = createMemo(() => {
+    const query = searchQuerySignal.value.trim().toLowerCase();
+    const list = services();
+    if (!query) return list;
+    return list.filter((s) => {
+      if (s.name.toLowerCase().includes(query) || s.key.toLowerCase().includes(query)) {
+        return true;
+      }
+      if (
+        s.key === "s3" &&
+        s3ProvidersSignal.value.some(
+          (sp) => sp.name.toLowerCase().includes(query) || sp.id.toLowerCase().includes(query)
+        )
+      ) {
+        return true;
+      }
+      return (s.upload || []).some((u) => {
+        if ((u.title || "").toLowerCase().includes(query)) return true;
+        if (s.key === "s3") {
+          const sp = getS3ProviderSpec(u.device_id);
+          if (sp.name.toLowerCase().includes(query) || sp.id.toLowerCase().includes(query)) {
+            return true;
+          }
+          if ((u.host || "").toLowerCase().includes(query)) return true;
+        }
+        return false;
+      });
+    });
+  });
   let cleanup: (() => void) | undefined;
 
   onMount(() => {
@@ -36,24 +68,7 @@ export function HostManager(): JSX.Element {
 
       {/* Loading State */}
       <Show when={loadingSignal.value && !hostsSignal.value}>
-        <div class="flex flex-col items-center justify-center py-20 text-slate-500">
-          <svg class="animate-spin h-8 w-8 text-indigo-500 mb-3" fill="none" viewBox="0 0 24 24">
-            <circle
-              class="opacity-25"
-              cx="12"
-              cy="12"
-              r="10"
-              stroke="currentColor"
-              stroke-width="4"
-            />
-            <path
-              class="opacity-75"
-              fill="currentColor"
-              d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-            />
-          </svg>
-          <span class="text-xs font-medium">Reading host configuration from server...</span>
-        </div>
+        <CardsGridSkeleton count={6} />
       </Show>
 
       {/* Disconnected / Retry State */}
@@ -76,19 +91,42 @@ export function HostManager(): JSX.Element {
 
       {/* Host Providers List */}
       <Show when={hostsSignal.value}>
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 items-start">
-          <For each={services()}>
-            {(service) => (
-              <ErrorBoundary
-                name={`HostCard:${service.key}`}
-                resetKey={service.key}
-                variant="inline"
+        <Show
+          when={visibleServices().length > 0}
+          fallback={
+            <div class="bg-[#0D1424] border border-dashed border-slate-800 rounded-2xl p-10 text-center space-y-2">
+              <div class="flex justify-center text-slate-500">{Icons.search("w-8 h-8")}</div>
+              <h3 class="text-sm font-bold text-white">No accounts match your search</h3>
+              <p class="text-xs text-slate-400">
+                No configured host accounts matched{" "}
+                <span class="font-mono text-indigo-300">&quot;{searchQuerySignal.value.trim()}&quot;</span>.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  searchQuerySignal.value = "";
+                }}
+                class="mt-1 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
               >
-                <HostCard service={service} />
-              </ErrorBoundary>
-            )}
-          </For>
-        </div>
+                Clear Search
+              </button>
+            </div>
+          }
+        >
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6 items-start">
+            <For each={visibleServices()}>
+              {(service) => (
+                <ErrorBoundary
+                  name={`HostCard:${service.key}`}
+                  resetKey={service.key}
+                  variant="inline"
+                >
+                  <HostCard service={service} />
+                </ErrorBoundary>
+              )}
+            </For>
+          </div>
+        </Show>
       </Show>
 
       {/* Modals */}

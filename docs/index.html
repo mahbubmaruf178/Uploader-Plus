@@ -3,148 +3,506 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Uploader Plus — Fast Downloader, Cloud Copy &amp; Auto-Upload App</title>
-  <meta name="description" content="Download faster with multi-part HTTP, video links, and BitTorrent, copy files and folders between 20 cloud &amp; video hosts, and auto-upload finished downloads — all in one simple desktop and web app." />
+  <title>Uploader Plus — The All-In-One GUI for Fast Downloads, Cloud Copy &amp; Auto-Upload</title>
+  <meta name="description" content="Download torrents, videos, and multi-part files at full speed, copy and sync folders across 50+ cloud, video, and S3-compatible providers, and auto-upload finished downloads — 100% free and open source." />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="bg-glow" aria-hidden="true"></div>
-
-  <!-- Top Navigation -->
+  <!-- Sticky Top Navigation -->
   <header class="navbar" id="navbar">
     <div class="container nav-inner">
-      <a href="#top" class="brand">
+      <a href="#top" class="brand" aria-label="Uploader Plus Home">
         <img src="./favicon.svg" alt="Uploader Plus Logo" />
-        <span class="brand-name">Uploader Plus</span>
-        <span class="brand-tag">v1.0-beta</span>
+        <span class="brand-wordmark">Uploader<strong>Plus</strong></span>
+        <span class="brand-badge">v1.0-beta</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="#showcase">Preview</a>
+        <a href="#providers">Providers</a>
         <a href="#features">Features</a>
-        <a href="#hosts">20 Clouds</a>
-        <a href="#setup">Download</a>
+        <a href="#showcase">Preview</a>
+        <a href="#download">Download</a>
         <a href="#docs">User Guide</a>
       </nav>
 
       <div class="nav-actions">
-        <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">
+        <button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch color theme" title="Switch Light / Dark Mode">
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.18-.02-2.14-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.7 1.25 3.36.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .96-.31 3.15 1.18a10.9 10.9 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
-          GitHub
+          <span>GitHub</span>
         </a>
-        <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="btn btn-primary">Download Free</a>
+        <a href="#download" class="btn btn-primary">Download Free</a>
         <button type="button" class="nav-toggle" id="navToggle" aria-label="Toggle Menu">☰</button>
       </div>
     </div>
   </header>
 
   <main id="top">
-    <!-- Hero Section -->
+    <!-- Split Masthead Hero -->
     <section class="hero">
-      <div class="hero-backdrop" aria-hidden="true">
+      <div class="hero-ambient" aria-hidden="true">
         <img src="./screenshots/dashboard.svg" alt="" />
       </div>
 
-      <div class="container">
-        <div class="hero-pill">
-          <span class="pulse-dot"></span>
-          <span>Torrent &amp; Video Downloader · Cloud-to-Cloud Copy · Auto-Upload to 20 Hosts · Free &amp; Open Source</span>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-kicker">
+            Download, Copy &amp; Auto-Upload Across Clouds in a Single Click!
+          </div>
+
+          <div class="hero-logo-lockup">
+            <img src="./favicon.svg" alt="" class="hero-mark" />
+            <span class="hero-title-brand">Uploader<span class="accent-text">Plus</span></span>
+          </div>
+
+          <h1 class="hero-heading">
+            The ultimate GUI for <strong>Fast Downloads</strong>, <strong>Cloud Copy</strong> &amp; <strong>Auto-Upload</strong>.
+          </h1>
+
+          <p class="hero-lead">
+            Effortlessly download torrents, video links &amp; multi-part files, sync folders across 50+ cloud &amp; S3 providers, and auto-upload finished files — all from one clean app.
+          </p>
+
+          <p class="free-hook">
+            <span class="free-hook-badge">100% FREE</span>
+            <a href="#feature-downloader" class="free-hook-link">Torrent &amp; 32x Downloader</a>,
+            <a href="#feature-cloud-copy" class="free-hook-link">Cloud-to-Cloud Copy</a>
+            &amp;
+            <a href="#feature-automotion" class="free-hook-link">Auto-Upload Rules</a>
+          </p>
+
+          <!-- Primary Split OS Download CTA -->
+          <div class="hero-cta-row">
+            <div class="download-pill" role="group" aria-label="Download Uploader Plus">
+              <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="download-pill-main">
+                Get Uploader Plus Free
+              </a>
+              <span class="download-pill-sep" aria-hidden="true"></span>
+              <a href="#download" data-jump-setup="windows" class="download-os-btn" title="Windows Desktop (64-bit / ARM64)" aria-label="Download for Windows">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.35 4.5v7.1H3V5.55Zm0 12.9 7.35 1.05v-7.05H3v6Zm8.25 1.18L21 21v-8.55h-9.75v7.18Zm0-15.26v7.23H21V3l-9.75 1.37Z"/></svg>
+              </a>
+              <a href="#download" data-jump-setup="linux" class="download-os-btn" title="Linux Desktop & Headless VPS" aria-label="Download for Linux">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M13 15h4"/><path d="M8 21h8"/></svg>
+              </a>
+              <a href="#download" data-jump-setup="remote" class="download-os-btn" title="Web Console / Phone & LAN Access" aria-label="Web & LAN Access">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18"/></svg>
+              </a>
+            </div>
+
+            <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer" class="btn btn-outline-soft btn-lg">
+              Open Source · MIT
+            </a>
+          </div>
+
+          <div class="hero-trust-row">
+            <span>✓ Runs 100% Locally</span>
+            <span>✓ Zero Tracking or Subscriptions</span>
+            <span>✓ Single Portable Binary</span>
+          </div>
         </div>
 
-        <h1>
-          Torrent Downloader,
-          <span class="gradient-text">Cloud Copy &amp; Auto Upload</span>
-          to 20 Hosts
-        </h1>
+        <!-- Right Visual App Window + Floating Interactive Demo Pill -->
+        <div class="hero-visual">
+          <div class="hero-window" data-zoom-index="0" role="button" tabindex="0" aria-label="Zoom Uploader Plus Dashboard Preview">
+            <div class="window-bar">
+              <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+              <div class="window-title">Uploader Plus — Desktop Workspace</div>
+              <span class="window-pill">Live UI</span>
+            </div>
+            <div class="window-body">
+              <img src="./screenshots/dashboard.svg" alt="Uploader Plus Dashboard interface preview" />
+            </div>
+          </div>
 
-        <p class="hero-sub">
-          <strong>Uploader Plus</strong> puts a fast <strong>BitTorrent, video &amp; multi-part file downloader</strong>,
-          direct <strong>cloud-to-cloud copy &amp; folder sync</strong>, and <strong>automatic cloud uploads</strong> across 20 platforms
-          into one clean desktop &amp; web app — no subscriptions, no plugins, and runs 100% privately on your PC or server.
-        </p>
-
-        <div class="hero-highlights" aria-label="Core capabilities">
-          <span class="hero-highlight-chip hero-chip-torrent">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            <strong>Fast Downloads</strong> · Torrents, Video Links &amp; 32x Parallel Parts
-          </span>
-          <span class="hero-highlight-chip hero-chip-copy">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <strong>Cloud Copy &amp; Sync</strong> · Drive, OneDrive, MEGA, Dropbox, R2 &amp; S3
-          </span>
-          <span class="hero-highlight-chip hero-chip-upload">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2.2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <strong>Auto-Upload Everywhere</strong> · Set Rules Once &amp; Let It Run
-          </span>
-        </div>
-
-        <div class="hero-cta">
-          <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-lg">Download v1.0.0-beta →</a>
-          <a href="#showcase" class="btn btn-secondary btn-lg">See App Preview</a>
-          <a href="#docs" class="btn btn-secondary btn-lg">How It Works</a>
-        </div>
-
-        <div class="metrics-strip">
-          <div class="metric-card">
-            <div class="metric-val">Torrents + 32x Speed</div>
-            <div class="metric-label">Magnet links, video pages &amp; pause/resume</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">Cloud Copy &amp; Sync</div>
-            <div class="metric-label">Move files &amp; folders between clouds easily</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">Auto-Upload</div>
-            <div class="metric-label">Automatically send finished files to 20 hosts</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">One Simple App</div>
-            <div class="metric-label">Desktop &amp; Web UI for Windows &amp; Linux</div>
-          </div>
-        </div>
-
-        <!-- Hero Live Spotlight Preview -->
-        <div class="browser-frame">
-          <div class="browser-chrome">
-            <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <div class="chrome-url">Uploader Plus — Dashboard</div>
-            <button type="button" class="chrome-zoom-btn" data-zoom-index="0">⤢ Zoom</button>
-          </div>
-          <div class="browser-viewport" data-zoom-index="0">
-            <img src="./screenshots/dashboard.svg" alt="Uploader Plus Dashboard screenshot" />
-          </div>
+          <a href="#showcase" class="demo-float-card" aria-label="Explore interactive app screens">
+            <span class="demo-live-dot" aria-hidden="true"></span>
+            <span class="demo-float-text">
+              <span class="demo-float-title">Interactive Preview</span>
+              <span class="demo-float-sub">Explore all 6 screens</span>
+            </span>
+            <span class="demo-float-arrow" aria-hidden="true">→</span>
+          </a>
         </div>
       </div>
     </section>
 
-    <!-- Showcase Screenshots Section -->
-    <section class="section" id="showcase">
+    <!-- Supported Providers Section (Light Band, directly under Hero) -->
+    <section class="section section-alt" id="providers">
       <div class="container">
         <div class="section-header">
-          <span class="section-eyebrow">App Preview</span>
-          <h2>Clean, Fast &amp; Easy to Use</h2>
-          <p>
-            Manage your downloads, torrents, local files, cloud accounts, and automatic uploads from one modern desktop window — with both Dark and Light mode built in. Click any screen to enlarge.
+          <h2 class="section-title">Supported Providers</h2>
+          <p class="section-subtitle">
+            Connect multiple accounts across <strong>50+ cloud drives, 33 S3-compatible object storages, encrypted vaults, video hosts, and FTP servers</strong> — all in one unified Host Manager.
+          </p>
+        </div>
+
+        <div class="provider-filter-row" id="hostFilterBar" role="tablist" aria-label="Filter supported providers">
+          <button type="button" class="pill-tab active" data-host-filter="all">All Providers (51)</button>
+          <button type="button" class="pill-tab" data-host-filter="cloud">Cloud Drives (10)</button>
+          <button type="button" class="pill-tab" data-host-filter="s3">S3 Compatible (33)</button>
+          <button type="button" class="pill-tab" data-host-filter="video">Video Hosts (5)</button>
+          <button type="button" class="pill-tab" data-host-filter="network">FTP &amp; CDN (3)</button>
+        </div>
+
+        <div class="provider-search-wrap">
+          <input type="search" id="providerSearch" class="provider-search" placeholder="Search provider (e.g. Google Drive, Proton, Telegram, Wasabi, MinIO, Qiniu, MEGA...)" aria-label="Search supported providers" />
+        </div>
+
+        <div class="providers-logo-grid" id="hostsGrid"></div>
+
+        <div class="providers-footer-note">
+          <button type="button" class="btn btn-outline-soft" id="toggleAllProvidersBtn">Show All 51 Providers</button>
+          <a href="#doc-oauth" class="text-link">See connection setup guide →</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Alternating Feature Showcase Rows -->
+    <section class="section" id="features">
+      <div class="container">
+
+        <!-- Feature Row 1: Fast Downloader + BitTorrent -->
+        <article class="feature-row" id="feature-downloader">
+          <div class="feature-visual">
+            <div class="ui-panel" aria-label="Download Manager preview panel">
+              <div class="ui-panel-head">
+                <span class="ui-panel-kicker">Download Manager</span>
+                <span class="ui-panel-status">2 active · 42.8 MB/s</span>
+              </div>
+              <div class="ui-list">
+                <div class="ui-item">
+                  <div class="ui-item-top">
+                    <span class="ui-item-name">Ubuntu-24.04-Desktop-amd64.iso</span>
+                    <span class="ui-pill ui-pill-blue">32 Segments</span>
+                  </div>
+                  <div class="ui-bar"><span style="width: 78%"></span></div>
+                  <div class="ui-item-meta">
+                    <span>4.52 GB / 5.80 GB</span>
+                    <span class="ui-speed">31.4 MB/s · ETA 41s</span>
+                  </div>
+                </div>
+                <div class="ui-item">
+                  <div class="ui-item-top">
+                    <span class="ui-item-name">4K-Nature-Documentary.mkv</span>
+                    <span class="ui-pill ui-pill-emerald">BitTorrent · 18 Peers</span>
+                  </div>
+                  <div class="ui-bar ui-bar-emerald"><span style="width: 64%"></span></div>
+                  <div class="ui-item-meta">
+                    <span>3 of 5 files selected · Auto-Upload queued</span>
+                    <span class="ui-speed">11.4 MB/s</span>
+                  </div>
+                </div>
+                <div class="ui-item">
+                  <div class="ui-item-top">
+                    <span class="ui-item-name">Conference-Keynote-1080p.mp4</span>
+                    <span class="ui-pill ui-pill-violet">Video Link</span>
+                  </div>
+                  <div class="ui-bar ui-bar-violet"><span style="width: 100%"></span></div>
+                  <div class="ui-item-meta">
+                    <span>Extracted automatically · Ready</span>
+                    <span class="ui-done">Completed ✓</span>
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="ui-panel-foot-btn" data-zoom-index="1">
+                <span>View full Download Manager screen</span>
+                <span>⤢</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="feature-content">
+            <div class="tag-pill tag-free">100% FREE</div>
+            <h2 class="feature-heading">Fast Multi-Part, Video &amp; BitTorrent Downloader</h2>
+            <div class="title-line"></div>
+            <p class="feature-desc">
+              Accelerate HTTP/HTTPS downloads with up to 32 parallel work-stealing segments, grab videos from 40+ popular websites with quality picker, and download magnet links or <code>.torrent</code> files right inside one unified workspace.
+            </p>
+            <ul class="feature-points">
+              <li>Pick individual files inside multi-file torrents and control seeding limits.</li>
+              <li>Paste YouTube, TikTok, X, Instagram, Reddit &amp; 40+ video site links directly.</li>
+              <li>Refresh expired download URLs and resume interrupted transfers safely.</li>
+              <li>Right-click any Cloud file to pull it locally at full multi-segment speed.</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Feature Row 2: Cloud Copy, Folder Sync & Zero-Disk URL Mirror -->
+        <article class="feature-row feature-row-reverse" id="feature-cloud-copy">
+          <div class="feature-visual">
+            <div class="ui-panel" aria-label="Cross-Cloud Copy and Sync preview panel">
+              <div class="ui-panel-head">
+                <span class="ui-panel-kicker">Cross-Cloud Transfer</span>
+                <span class="ui-panel-status">Direct Streaming Bridge</span>
+              </div>
+              <div class="sync-route-card">
+                <div class="sync-node">
+                  <span class="sync-badge sync-gd">GD</span>
+                  <div>
+                    <div class="sync-node-title">Google Drive</div>
+                    <div class="sync-node-sub">/Studio/Raw-Footage</div>
+                  </div>
+                </div>
+                <div class="sync-arrow">⟶</div>
+                <div class="sync-node">
+                  <span class="sync-badge sync-s3">S3</span>
+                  <div>
+                    <div class="sync-node-title">Wasabi S3 / MEGA</div>
+                    <div class="sync-node-sub">/Archive/2026-Backup</div>
+                  </div>
+                </div>
+              </div>
+              <div class="ui-mini-table">
+                <div class="ui-mini-row ui-mini-head">
+                  <span>Status</span>
+                  <span>Action</span>
+                  <span>Disk Used</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="status-dot is-ok">Copied</span>
+                  <span>Episode-01.mp4 (1.8 GB)</span>
+                  <span class="mono-dim">0 MB (Stream)</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="status-dot is-run">Syncing</span>
+                  <span>Episode-02.mp4 (2.1 GB)</span>
+                  <span class="mono-dim">0 MB (Stream)</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="status-dot is-skip">Skipped</span>
+                  <span>Episode-00.mp4 (Exists)</span>
+                  <span class="mono-dim">Deduplicated</span>
+                </div>
+              </div>
+              <button type="button" class="ui-panel-foot-btn" data-zoom-index="4">
+                <span>View Cloud Files &amp; Folder Sync screen</span>
+                <span>⤢</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="feature-content">
+            <div class="tag-pill tag-blue">CLOUD COPY &amp; SYNC</div>
+            <h2 class="feature-heading">Copy &amp; Sync Across 50+ Cloud &amp; S3 Providers</h2>
+            <div class="title-line"></div>
+            <p class="feature-desc">
+              Browse all your cloud drives side by side in <strong>Cloud Files</strong>. Copy or move single files and entire folder trees between Google Drive, OneDrive, Dropbox, MEGA, Proton Drive, Telegram, Cloudflare R2, and 33 S3-compatible providers.
+            </p>
+            <ul class="feature-points">
+              <li>Zero-disk streaming bridge copies files straight between clouds without filling your drive.</li>
+              <li><strong>Dry-Run Preview</strong> shows exactly what will be copied, skipped, or deleted before running.</li>
+              <li><strong>URL → Cloud Mirror</strong> streams direct HTTP or HLS links straight into cloud storage.</li>
+              <li>Automatic skip-if-exists deduplication saves bandwidth on large folder syncs.</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Feature Row 3: AutoMotion Auto-Upload Pipeline -->
+        <article class="feature-row" id="feature-automotion">
+          <div class="feature-visual">
+            <div class="ui-panel" aria-label="AutoMotion Pipeline preview panel">
+              <div class="ui-panel-head">
+                <span class="ui-panel-kicker">AutoMotion Pipeline</span>
+                <span class="ui-panel-status is-active">● Active Rules</span>
+              </div>
+              <ul class="pipeline-steps">
+                <li class="pipeline-step is-done">
+                  <span class="step-icon">✓</span>
+                  <div class="step-body">
+                    <div class="step-title">Download Finished (.mp4 / .mkv)</div>
+                    <div class="step-sub">Each torrent file triggers automatically as soon as it finishes</div>
+                  </div>
+                  <span class="step-state state-done">Ready</span>
+                </li>
+                <li class="pipeline-step is-done">
+                  <span class="step-icon">↑</span>
+                  <div class="step-body">
+                    <div class="step-title">Upload to Google Drive + Doodstream + MEGA</div>
+                    <div class="step-sub">Parallel multi-host upload with live speed &amp; link capture</div>
+                  </div>
+                  <span class="step-state state-run">Uploading</span>
+                </li>
+                <li class="pipeline-step is-warn">
+                  <span class="step-icon">↻</span>
+                  <div class="step-body">
+                    <div class="step-title">Smart Account Failover</div>
+                    <div class="step-sub">Auto-rotates to Backup Account if quota or rate limit is hit</div>
+                  </div>
+                  <span class="step-state state-backup">Standby</span>
+                </li>
+                <li class="pipeline-step">
+                  <span class="step-icon">🛡</span>
+                  <div class="step-body">
+                    <div class="step-title">Safe Local Auto-Cleanup</div>
+                    <div class="step-sub">Deletes local file only after every target confirms success</div>
+                  </div>
+                  <span class="step-state">Guarded</span>
+                </li>
+              </ul>
+              <button type="button" class="ui-panel-foot-btn" data-zoom-index="2">
+                <span>View AutoMotion &amp; Upload Queue screen</span>
+                <span>⤢</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="feature-content">
+            <div class="tag-pill tag-violet">AUTOMATION</div>
+            <h2 class="feature-heading">Auto-Upload Finished Downloads with Failover</h2>
+            <div class="title-line"></div>
+            <p class="feature-desc">
+              Configure rules once in <strong>Auto Motion</strong> and let Uploader Plus do the rest. Every finished HTTP, video, or torrent file automatically uploads to your chosen cloud and video hosts concurrently.
+            </p>
+            <ul class="feature-points">
+              <li>Route by file extension — send videos to streaming hosts and archives to S3 or Drive.</li>
+              <li>Built-in account rotation and backup failover when a host hits rate or quota limits.</li>
+              <li>Multi-file torrents upload each completed video right away without waiting for the whole torrent.</li>
+              <li>Optional auto-cleanup never deletes your local copy unless every upload succeeds.</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Feature Row 4: Task Runner (Beta) -->
+        <article class="feature-row feature-row-reverse" id="feature-task-runner">
+          <div class="feature-visual">
+            <div class="ui-panel" aria-label="Task Runner preview panel">
+              <div class="ui-panel-head">
+                <span class="ui-panel-kicker">Task Runner · Beta</span>
+                <span class="ui-panel-status">3 Scheduled Tasks</span>
+              </div>
+              <div class="ui-mini-table">
+                <div class="ui-mini-row ui-mini-head">
+                  <span>Task Name</span>
+                  <span>Schedule</span>
+                  <span>Status</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="task-name-cell">Drive → Wasabi Backup</span>
+                  <span class="mono-dim">Every 6h</span>
+                  <span class="status-dot is-ok">Watching</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="task-name-cell">MEGA → Telegram Vault</span>
+                  <span class="mono-dim">Every 1h</span>
+                  <span class="status-dot is-run">Syncing (42%)</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="task-name-cell">OneDrive → Proton Drive</span>
+                  <span class="mono-dim">1-Time Sync</span>
+                  <span class="status-dot is-ok">Completed</span>
+                </div>
+              </div>
+              <div class="ui-notice-bar">
+                <span>Live transfer progress appears automatically in both Download &amp; Upload Manager.</span>
+              </div>
+              <button type="button" class="ui-panel-foot-btn" data-zoom-index="4">
+                <span>Preview Cloud Sync &amp; Task Runner</span>
+                <span>⤢</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="feature-content">
+            <div class="tag-pill tag-amber">TASK RUNNER · BETA</div>
+            <h2 class="feature-heading">Automated Folder Sync &amp; New-File Watching</h2>
+            <div class="title-line"></div>
+            <p class="feature-desc">
+              Run quick 1-time folder copies or save recurring sync tasks in <strong>Task Runner</strong> to automatically detect and transfer newly added files whenever a source cloud folder changes.
+            </p>
+            <ul class="feature-points">
+              <li>Supports Copy, Sync (Mirror), and Move modes with safe Dry-Run inspection.</li>
+              <li>Tracks active sync progress live across Upload Manager and Download Manager.</li>
+              <li>Pause, stop cleanly, or re-run any saved sync task in a single click.</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Feature Row 5: Quotas, Speed Schedules & Privacy -->
+        <article class="feature-row" id="feature-control">
+          <div class="feature-visual">
+            <div class="ui-panel" aria-label="Storage Quotas and Speed Schedule panel">
+              <div class="ui-panel-head">
+                <span class="ui-panel-kicker">Quotas &amp; Bandwidth Control</span>
+                <span class="ui-panel-status">Night Mode · Full Speed</span>
+              </div>
+              <div class="quota-list">
+                <div class="quota-row">
+                  <div class="quota-meta"><span>Google Drive (Primary)</span><span class="mono-dim">1.12 TB / 2.00 TB</span></div>
+                  <div class="ui-bar ui-bar-emerald"><span style="width: 56%"></span></div>
+                </div>
+                <div class="quota-row">
+                  <div class="quota-meta"><span>Proton Drive (Encrypted)</span><span class="mono-dim">184 GB / 500 GB</span></div>
+                  <div class="ui-bar ui-bar-violet"><span style="width: 37%"></span></div>
+                </div>
+                <div class="quota-row">
+                  <div class="quota-meta"><span>Telegram MTProto Vault</span><span class="mono-dim">Unlimited · 2/4 GB/file</span></div>
+                  <div class="ui-bar"><span style="width: 22%"></span></div>
+                </div>
+              </div>
+              <div class="schedule-chips">
+                <span class="sched-chip is-fast">00:00 – 08:00 · Unlimited</span>
+                <span class="sched-chip">08:00 – 23:59 · 5 MB/s Cap</span>
+              </div>
+              <button type="button" class="ui-panel-foot-btn" data-zoom-index="3">
+                <span>View Host Manager &amp; Quotas screen</span>
+                <span>⤢</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="feature-content">
+            <div class="tag-pill tag-emerald">PRIVACY &amp; CONTROL</div>
+            <h2 class="feature-heading">Live Quotas, Speed Schedules &amp; 100% Local Privacy</h2>
+            <div class="title-line"></div>
+            <p class="feature-desc">
+              Uploader Plus runs strictly on your own PC or server — no middleman servers ever touch your credentials or files. Monitor storage usage, schedule bandwidth windows, and protect your web dashboard with a login lock.
+            </p>
+            <ul class="feature-points">
+              <li><strong>Bandwidth Scheduler:</strong> Full speed overnight, automatic throttling during work hours.</li>
+              <li><strong>Live Cloud Quotas &amp; Link Checker:</strong> See free space per account and check uploaded links for dead files.</li>
+              <li><strong>End-to-End Encrypted Drives:</strong> Native Proton Drive (SRP + 2FA) and MEGA support built right in.</li>
+              <li><strong>System Tray &amp; 1-Click Updates:</strong> Runs silently in the background with optional Start on PC Boot.</li>
+            </ul>
+          </div>
+        </article>
+
+      </div>
+    </section>
+
+    <!-- Full Interactive App Preview Gallery -->
+    <section class="section section-alt" id="showcase">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">Interactive Preview</span>
+          <h2 class="section-title">Explore Every Screen of Uploader Plus</h2>
+          <p class="section-subtitle">
+            Switch between screens below or click any preview to inspect it fullscreen. Both crisp Light Mode and sleek Dark Mode are built right into the desktop &amp; web app.
           </p>
         </div>
 
         <div class="showcase-tabs" id="showcaseTabs" role="tablist">
-          <button type="button" class="tab-btn active" data-slide="0">Dashboard</button>
-          <button type="button" class="tab-btn" data-slide="1">Download Manager</button>
-          <button type="button" class="tab-btn" data-slide="2">Auto-Upload &amp; Queue</button>
-          <button type="button" class="tab-btn" data-slide="3">Cloud Accounts</button>
-          <button type="button" class="tab-btn" data-slide="4">Files &amp; Cloud Copy</button>
-          <button type="button" class="tab-btn" data-slide="5">Settings &amp; Schedules</button>
+          <button type="button" class="pill-tab active" data-slide="0">Dashboard</button>
+          <button type="button" class="pill-tab" data-slide="1">Download Manager</button>
+          <button type="button" class="pill-tab" data-slide="2">Auto-Upload &amp; Queue</button>
+          <button type="button" class="pill-tab" data-slide="3">Host Manager</button>
+          <button type="button" class="pill-tab" data-slide="4">Files &amp; Cloud Copy</button>
+          <button type="button" class="pill-tab" data-slide="5">Settings &amp; Security</button>
         </div>
 
-        <div class="browser-frame">
-          <div class="browser-chrome">
-            <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <div class="chrome-url" id="showcaseUrl">Uploader Plus — Dashboard</div>
-            <button type="button" class="chrome-zoom-btn" id="showcaseZoomBtn">⤢ Fullscreen</button>
+        <div class="showcase-frame">
+          <div class="window-bar">
+            <div class="window-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="window-title" id="showcaseUrl">Uploader Plus — Dashboard</div>
+            <button type="button" class="zoom-btn" id="showcaseZoomBtn">⤢ Fullscreen</button>
           </div>
-          <div class="browser-viewport" id="showcaseViewport">
+          <div class="showcase-viewport" id="showcaseViewport">
             <img id="showcaseImg" src="./screenshots/dashboard.svg" alt="Uploader Plus App Preview" />
           </div>
           <div class="showcase-caption">
@@ -153,9 +511,9 @@
               <p id="showcaseDesc">See your live download &amp; upload speeds, active tasks, free disk space, and auto-upload status at a single glance.</p>
             </div>
             <div class="caption-badges" id="showcaseBadges">
-              <span class="badge">Live Speeds</span>
-              <span class="badge badge-emerald">Disk Monitor</span>
-              <span class="badge badge-sky">Dark &amp; Light Mode</span>
+              <span class="cap-badge">Live Speeds</span>
+              <span class="cap-badge cap-emerald">Disk Monitor</span>
+              <span class="cap-badge cap-blue">Dark &amp; Light Mode</span>
             </div>
           </div>
         </div>
@@ -174,8 +532,8 @@
             <span>Auto-Upload</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="3">
-            <img src="./screenshots/host-manager.svg" alt="Cloud Accounts thumbnail" loading="lazy" />
-            <span>Cloud Accounts</span>
+            <img src="./screenshots/host-manager.svg" alt="Host Manager thumbnail" loading="lazy" />
+            <span>Host Manager</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="4">
             <img src="./screenshots/file-explorer.svg" alt="Files &amp; Cloud Copy thumbnail" loading="lazy" />
@@ -189,172 +547,22 @@
       </div>
     </section>
 
-    <!-- Core Features Section -->
-    <section class="section" id="features">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-eyebrow">Why You'll Love It</span>
-          <h2>Everything You Need in One App</h2>
-          <p>
-            Stop juggling separate torrent apps, download accelerators, browser extensions, and cloud tabs. Uploader Plus handles the whole workflow automatically.
-          </p>
-        </div>
-
-        <div class="features-grid">
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-            </div>
-            <h3>Faster File &amp; Video Downloads</h3>
-            <p>Splits downloads into up to 32 parallel parts for top speed, grabs videos from popular sites, and resumes smoothly if your internet drops.</p>
-            <ul class="feature-list">
-              <li>Paste YouTube, TikTok, X, Instagram &amp; 40+ site links</li>
-              <li>Pick your preferred video quality before downloading</li>
-              <li>Refresh expired download links without starting over</li>
-              <li>Right-click any cloud file to download at full speed</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 15l-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/></svg>
-            </div>
-            <h3>Built-In BitTorrent Client</h3>
-            <p>Drop a magnet link or <code>.torrent</code> file right into Download Manager — choose only the files you want and watch them finish fast.</p>
-            <ul class="feature-list">
-              <li>Choose individual files inside multi-file torrents</li>
-              <li>Uploads each finished video immediately (no waiting)</li>
-              <li>Control seeding, peer limits, and download order</li>
-              <li>Automatically resumes where you left off after restart</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/></svg>
-            </div>
-            <h3>Auto-Upload After Download</h3>
-            <p>Set simple rules once in <strong>Auto Motion</strong> so every finished download is automatically uploaded to your favorite cloud &amp; video accounts.</p>
-            <ul class="feature-list">
-              <li>Filter by file type (e.g. videos to Drive, archives to MEGA)</li>
-              <li>Automatic backup failover if an account hits a limit</li>
-              <li>Optional auto-delete local copy only after all uploads finish</li>
-              <li>Pick up right where it left off if your PC restarts</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
-            </div>
-            <h3>Cloud Copy, Folder Sync &amp; URL Mirror</h3>
-            <p>Copy files and entire folders between Google Drive, OneDrive, MEGA, Dropbox, R2, S3 &amp; more — or stream any link straight to the cloud.</p>
-            <ul class="feature-list">
-              <li>Copy &amp; paste files directly between different clouds</li>
-              <li>1-time folder copy/sync with safe preview before running</li>
-              <li><strong>Task Runner (Beta)</strong>: watch folders for new files automatically</li>
-              <li><strong>URL → Cloud</strong>: save direct links without using local disk space</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-            </div>
-            <h3>Speed Limits, Schedules &amp; Quotas</h3>
-            <p>Stay in control of your internet connection and cloud storage with live speed charts, time-based speed schedules, and storage meters.</p>
-            <ul class="feature-list">
-              <li>Schedule fast speeds overnight and slower speeds during work</li>
-              <li>See free &amp; used storage right on each cloud account card</li>
-              <li>Check whether your uploaded share links are still alive</li>
-              <li>Live CPU, RAM, Disk, and speed monitors in the sidebar</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </div>
-            <h3>Private, Safe &amp; Easy to Access</h3>
-            <p>Everything runs privately on your own computer or VPS — no third-party servers see your files or accounts, with optional login lock.</p>
-            <ul class="feature-list">
-              <li>Optional username &amp; password lock for your dashboard</li>
-              <li>One-click browser sign-in for Drive, OneDrive, Dropbox &amp; pCloud</li>
-              <li>Preview videos &amp; browse local files right inside the app</li>
-              <li>Control downloads from your phone on Wi-Fi or remote server</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            </div>
-            <h3>Desktop App &amp; System Tray</h3>
-            <p>Double-click and start using it right away — no installer clutter, no background black terminal window, and smooth Dark &amp; Light themes.</p>
-            <ul class="feature-list">
-              <li>Runs quietly in your System Tray while transfers finish</li>
-              <li>Switch between Dark Mode and Light Mode anytime</li>
-              <li>Right-click any local file → <strong>Upload to Host</strong> submenu</li>
-              <li>Works as a desktop app on PC or web console on Linux VPS</li>
-            </ul>
-          </article>
-
-          <article class="feature-card">
-            <div class="feature-icon">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-            </div>
-            <h3>1-Click Updates &amp; Auto-Start</h3>
-            <p>Start automatically when your PC turns on, and check for new versions whenever you want — never interrupts you with forced popups.</p>
-            <ul class="feature-list">
-              <li>Manual <strong>Check for Updates</strong> button in sidebar &amp; tray</li>
-              <li>Downloads, verifies, and updates itself in one click</li>
-              <li>Toggle <strong>Start on PC Boot</strong> from Tray or Settings</li>
-              <li>Zero external runtime or database setup required</li>
-            </ul>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Supported Hosts Section -->
-    <section class="section" id="hosts">
-      <div class="container">
-        <div class="section-header">
-          <span class="section-eyebrow">Works With Your Accounts</span>
-          <h2>20 Cloud Storage &amp; Video Platforms Built In</h2>
-          <p>
-            Connect multiple accounts across all your favorite cloud drives, object storage buckets, FTP servers, and video hosts. Filter by category below.
-          </p>
-        </div>
-
-        <div class="filter-bar" id="hostFilterBar">
-          <button type="button" class="tab-btn active" data-host-filter="all">All (20)</button>
-          <button type="button" class="tab-btn" data-host-filter="cloud">Cloud Storage (9)</button>
-          <button type="button" class="tab-btn" data-host-filter="s3">Object Storage (3)</button>
-          <button type="button" class="tab-btn" data-host-filter="video">Video Hosts (5)</button>
-          <button type="button" class="tab-btn" data-host-filter="network">CDN &amp; FTP (3)</button>
-        </div>
-
-        <div class="hosts-grid" id="hostsGrid"></div>
-      </div>
-    </section>
-
-    <!-- Quick Start / Download Section -->
-    <section class="section" id="setup">
+    <!-- Download & Quick Setup Section -->
+    <section class="section" id="download">
       <div class="container">
         <div class="section-header">
           <span class="section-eyebrow">Get Started in 30 Seconds</span>
-          <h2>Download &amp; Run — No Setup Required</h2>
-          <p>
-            Pick your device below. Everything is packed into a single ready-to-run file — no database, no extra plugins, and no coding needed.
+          <h2 class="section-title">Download Uploader Plus Free</h2>
+          <p class="section-subtitle">
+            One self-contained binary — no database installation, no browser extensions, and no dependencies. Pick your platform below.
           </p>
         </div>
 
         <div class="setup-shell">
           <div class="setup-tabs" id="setupTabs" role="tablist">
-            <button type="button" class="tab-btn active" data-setup="windows">Windows Desktop</button>
-            <button type="button" class="tab-btn" data-setup="linux">Linux Desktop &amp; VPS</button>
-            <button type="button" class="tab-btn" data-setup="remote">Phone / LAN Access</button>
+            <button type="button" class="pill-tab active" data-setup="windows">Windows Desktop</button>
+            <button type="button" class="pill-tab" data-setup="linux">Linux Desktop &amp; VPS</button>
+            <button type="button" class="pill-tab" data-setup="remote">Phone / LAN Access</button>
           </div>
 
           <!-- Windows Panel -->
@@ -363,29 +571,29 @@
               <div class="step-box">
                 <div class="step-num">STEP 01 · DOWNLOAD</div>
                 <h3>Download the Windows App</h3>
-                <p>Get <code>uploaderplus-windows-amd64.exe</code> (for most 64-bit Windows PCs) from the <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" style="color:#a5b4fc;text-decoration:underline;">GitHub Releases page</a>. ARM64 and 32-bit versions are also available.</p>
+                <p>Grab <code>uploaderplus-windows-amd64.exe</code> (ARM64 and 32-bit also available) from the <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="text-link">GitHub Releases page</a>.</p>
               </div>
 
               <div class="step-box">
                 <div class="step-num">STEP 02 · OPEN</div>
                 <h3>Double-Click to Launch</h3>
-                <p>Put the file in any folder you like (e.g. <code>C:\UploaderPlus\</code>) and double-click it. The desktop app opens right away with no black terminal window.</p>
+                <p>Save it in any folder (e.g. <code>C:\UploaderPlus\</code>) and double-click. The native desktop window opens right away with no black terminal window.</p>
               </div>
 
               <div class="step-box">
                 <div class="step-num">STEP 03 · CONNECT ACCOUNTS</div>
-                <h3>Add Your Cloud or Video Hosts</h3>
-                <p>Click <strong>Host Manager</strong> in the sidebar to connect Google Drive, OneDrive, Dropbox, MEGA, TeraBox, or any of the 20 supported platforms.</p>
+                <h3>Add Your Cloud, S3 or Video Hosts</h3>
+                <p>Open <strong>Host Manager</strong> to connect Google Drive, OneDrive, Dropbox, Proton Drive, Telegram, MEGA, or any of the 33 S3-compatible providers.</p>
               </div>
 
               <div class="step-box">
                 <div class="step-num">STEP 04 · OPTIONAL SHORTCUTS</div>
                 <h3>Auto-Start &amp; Updates</h3>
-                <p>Right-click the System Tray icon to enable <strong>Start on PC Boot</strong> or check for updates, or use quick commands if you prefer:</p>
+                <p>Right-click the System Tray icon to toggle <strong>Start on PC Boot</strong> or check for updates, or run:</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>PowerShell (Optional)</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus-windows-amd64.exe autostart enable   # Start minimized on PC boot
-.\uploaderplus-windows-amd64.exe update --check     # Check for a newer version</code></pre>
+                  <pre><code>.\uploaderplus-windows-amd64.exe autostart enable
+.\uploaderplus-windows-amd64.exe update --check</code></pre>
                 </div>
               </div>
             </div>
@@ -397,13 +605,13 @@
               <div class="step-box">
                 <div class="step-num">STEP 01 · DOWNLOAD</div>
                 <h3>Grab Your Linux Binary</h3>
-                <p>Download <code>uploaderplus-linux-amd64</code> for Linux Desktop, or <code>uploaderplus-linux-amd64-headless</code> (also available for ARM64) for a VPS or server from <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" style="color:#a5b4fc;text-decoration:underline;">GitHub Releases</a>.</p>
+                <p>Download <code>uploaderplus-linux-amd64</code> for Linux Desktop, or <code>uploaderplus-linux-amd64-headless</code> (AMD64/ARM64) for a VPS from <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="text-link">GitHub Releases</a>.</p>
               </div>
 
               <div class="step-box">
                 <div class="step-num">STEP 02 · RUN</div>
                 <h3>Make Executable &amp; Start</h3>
-                <p>Give the file permission to run and start it — on a server, open <code>http://YOUR-SERVER-IP:8080</code> in your browser.</p>
+                <p>Start the web console and open <code>http://YOUR-SERVER-IP:8080</code> in your browser.</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>Linux Terminal</span><button type="button" class="copy-btn">Copy</button></div>
                   <pre><code>chmod +x uploaderplus-linux-amd64-headless
@@ -413,8 +621,8 @@
 
               <div class="step-box">
                 <div class="step-num">STEP 03 · BACKGROUND MODE</div>
-                <h3>Keep It Running After You Close SSH</h3>
-                <p>Use the built-in background mode or boot auto-start so downloads keep running even when you disconnect.</p>
+                <h3>Keep Running After Closing SSH</h3>
+                <p>Use the built-in background service or boot auto-start so transfers finish unattended:</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>Linux Terminal</span><button type="button" class="copy-btn">Copy</button></div>
                   <pre><code>./uploaderplus-linux-amd64-headless daemon start
@@ -425,7 +633,7 @@
               <div class="step-box">
                 <div class="step-num">STEP 04 · PROTECT YOUR SERVER</div>
                 <h3>Set a Login Password</h3>
-                <p>Open the web dashboard in your browser and go to <strong>Settings → Security</strong> to set a username and password before sharing your server IP.</p>
+                <p>Go to <strong>Settings → Security</strong> inside the web dashboard to enable username &amp; password protection before exposing your server IP.</p>
               </div>
             </div>
           </div>
@@ -435,22 +643,22 @@
             <div class="steps-grid">
               <div class="step-box">
                 <div class="step-num">STEP 01 · TURN ON NETWORK ACCESS</div>
-                <h3>Open From Your Phone or Another PC</h3>
-                <p>By default, Uploader Plus only listens on your own PC. Run one command to allow access from other devices on your Wi-Fi or server IP:</p>
+                <h3>Control From Your Phone or Another PC</h3>
+                <p>By default, Uploader Plus listens only on your own PC. Run one command to allow access across your Wi-Fi or server IP:</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus.exe public              # Turn on LAN/IP access &amp; show your links
-.\uploaderplus.exe public -p 9090 --run  # Use custom port 9090 &amp; start now</code></pre>
+                  <pre><code>.\uploaderplus.exe public
+.\uploaderplus.exe public -p 9090 --run</code></pre>
                 </div>
               </div>
 
               <div class="step-box">
                 <div class="step-num">STEP 02 · SWITCH BACK ANYTIME</div>
                 <h3>Return to Private Mode</h3>
-                <p>Want to make Uploader Plus private to just your PC again? Run one command:</p>
+                <p>Restrict access back to only your own computer at any time:</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus.exe private             # Restrict back to this PC only</code></pre>
+                  <pre><code>.\uploaderplus.exe private</code></pre>
                 </div>
               </div>
             </div>
@@ -460,13 +668,13 @@
     </section>
 
     <!-- User Guide Section -->
-    <section class="section" id="docs">
+    <section class="section section-alt" id="docs">
       <div class="container">
         <div class="section-header">
           <span class="section-eyebrow">User Guide</span>
-          <h2>Simple Step-by-Step Guides</h2>
-          <p>
-            Learn how to connect your cloud drives, copy folders, automate uploads, schedule speeds, and see every supported video website. Use the search box to find anything quickly.
+          <h2 class="section-title">Simple Step-by-Step Guides</h2>
+          <p class="section-subtitle">
+            Everything you need to connect accounts, configure S3 providers, automate uploads, sync folders, and check supported video websites.
           </p>
         </div>
 
@@ -477,7 +685,7 @@
               <a href="#doc-start" class="active">1. Everyday Settings &amp; Speeds</a>
               <a href="#doc-automotion">2. Auto-Upload (AutoMotion)</a>
               <a href="#doc-cloud-copy">3. Cloud Copy, Sync &amp; Task Runner</a>
-              <a href="#doc-oauth">4. Connecting Cloud Accounts</a>
+              <a href="#doc-oauth">4. Connecting Cloud &amp; S3 Accounts</a>
               <a href="#doc-security">5. Privacy &amp; Password Lock</a>
               <a href="#doc-shortcuts">6. Startup, Updates &amp; Tips</a>
               <a href="#doc-extractors">7. Supported Video Websites</a>
@@ -485,13 +693,10 @@
           </aside>
 
           <div class="docs-content" id="docsContent">
-            <!-- Guide 1: Everyday Settings -->
+            <!-- Guide 1 -->
             <article class="doc-card" id="doc-start" data-doc-card>
               <h3>1. Everyday Settings &amp; Speed Controls</h3>
-              <p>
-                Everything can be changed directly inside the <strong>Settings</strong> page without editing any files — changes apply right away.
-              </p>
-
+              <p>Every preference can be updated live in the <strong>Settings</strong> page — changes take effect immediately.</p>
               <div class="table-wrap">
                 <table>
                   <thead>
@@ -500,104 +705,92 @@
                   <tbody>
                     <tr><td><strong>Download Folder</strong></td><td>Settings → Storage</td><td>Choose where downloaded files are saved on your PC or server.</td></tr>
                     <tr><td><strong>Speed Limits</strong></td><td>Settings → Limits</td><td>Cap maximum download or upload speed so browsing and gaming stay smooth.</td></tr>
-                    <tr><td><strong>Speed Schedule</strong></td><td>Settings → Limits</td><td>Automatically switch between full speed (e.g. overnight) and throttled/paused windows.</td></tr>
-                    <tr><td><strong>Parallel Connections</strong></td><td>Settings → HTTP Engine</td><td>Split each download into up to 32 parts for faster transfers on big files.</td></tr>
-                    <tr><td><strong>Dark / Light Mode</strong></td><td>Bottom of Sidebar</td><td>Toggle between Dark Mode and crisp Light Mode in one click.</td></tr>
+                    <tr><td><strong>Speed Schedule</strong></td><td>Settings → Limits</td><td>Switch automatically between full speed (e.g. overnight) and throttled/paused windows.</td></tr>
+                    <tr><td><strong>Parallel Connections</strong></td><td>Settings → HTTP Engine</td><td>Split each download into up to 32 parts for faster transfers on large files.</td></tr>
+                    <tr><td><strong>Dark / Light Mode</strong></td><td>Bottom of Sidebar</td><td>Toggle between sleek Dark Mode and crisp Light Mode in one click.</td></tr>
                   </tbody>
                 </table>
               </div>
             </article>
 
-            <!-- Guide 2: AutoMotion -->
+            <!-- Guide 2 -->
             <article class="doc-card" id="doc-automotion" data-doc-card>
               <h3>2. Auto-Upload Finished Downloads (AutoMotion)</h3>
-              <p>
-                Want finished downloads or torrent videos to upload straight to your cloud drives without lifting a finger? Set up a rule in <strong>Auto Motion</strong>:
-              </p>
-              <ul class="feature-list">
-                <li><strong>Pick Your Accounts:</strong> Add one or more connected cloud/video accounts as upload targets.</li>
-                <li><strong>Filter by File Type:</strong> Choose extensions like <code>mp4, mkv</code> for video hosts and <code>zip, rar</code> for cloud drives — or leave blank to upload everything.</li>
-                <li><strong>Automatic Backup Failover:</strong> Add fallback accounts so if one account runs out of space or hits a daily limit, Uploader Plus switches to your backup automatically.</li>
-                <li><strong>Instant Multi-File Torrent Uploads:</strong> Each file inside a multi-file torrent starts uploading the moment that file finishes downloading.</li>
+              <p>Automatically send finished HTTP, video, and torrent files to one or more connected cloud or video accounts:</p>
+              <ul class="feature-points">
+                <li><strong>Pick Your Accounts:</strong> Add one or more targets — settings save automatically.</li>
+                <li><strong>Filter by File Type:</strong> Route <code>mp4, mkv</code> to video hosts and <code>zip, iso</code> to cloud drives, or leave blank to upload everything.</li>
+                <li><strong>Automatic Backup Failover:</strong> Add fallback accounts so quota or rate limits never stall your workflow.</li>
+                <li><strong>Instant Multi-File Torrent Uploads:</strong> Each finished file inside a torrent starts uploading immediately.</li>
               </ul>
-
               <div class="callout">
-                <strong>Safe Auto-Cleanup:</strong> If you enable <em>Delete After Upload</em>, Uploader Plus waits until <em>every</em> target upload finishes successfully before removing the local file. If any upload fails, your local file stays safe.
+                <strong>Safe Auto-Cleanup:</strong> When <em>Delete After Upload</em> is enabled, Uploader Plus waits until <em>every</em> target finishes successfully before deleting the local copy.
               </div>
             </article>
 
-            <!-- Guide 3: Cloud Copy, Sync & Task Runner -->
+            <!-- Guide 3 -->
             <article class="doc-card" id="doc-cloud-copy" data-doc-card>
               <h3>3. Cloud Copy, Folder Sync &amp; Task Runner (Beta)</h3>
-              <p>
-                Open <strong>Cloud Files</strong> to manage all your connected storage accounts side by side:
-              </p>
-              <ul class="feature-list">
-                <li><strong>Copy or Move a File Between Clouds:</strong> Right-click any file → <strong>Copy</strong> (or <strong>Cut</strong>), switch to another cloud account &amp; folder, and click <strong>Paste</strong>.</li>
-                <li><strong>Copy or Mirror an Entire Folder:</strong> Right-click any cloud folder → <strong>Folder Copy / Sync</strong>. Pick <em>Copy</em>, <em>Sync (Mirror)</em>, or <em>Move</em>, click <strong>Dry-Run Preview</strong> to check what will change, then start!</li>
-                <li><strong>Watch a Folder Automatically (Task Runner — Beta):</strong> Open <strong>Task Runner</strong> (or click <em>+ Save to Task Runner</em> in Folder Sync) to automatically check a folder on a schedule and copy newly added files.</li>
-                <li><strong>Save Any Link Straight to Cloud (Zero Disk Space):</strong> Click <strong>URL → Cloud</strong> inside Cloud Files to stream a direct file or HLS link straight into Google Drive, OneDrive, Dropbox, R2, or S3 without filling your PC/VPS hard drive.</li>
-                <li><strong>Upload Local Files Easily:</strong> In <strong>Local Files</strong>, right-click any file and hover <strong>Upload to Host ▸</strong> to pick a single host, specific account, or upload to all accounts at once.</li>
+              <p>Open <strong>Cloud Files</strong> to manage all your connected storage accounts in one place:</p>
+              <ul class="feature-points">
+                <li><strong>Copy or Move Between Clouds:</strong> Right-click any file → <strong>Copy</strong> (or <strong>Cut</strong>), switch to another account &amp; folder, and click <strong>Paste</strong>.</li>
+                <li><strong>1-Time Folder Copy / Sync:</strong> Right-click any cloud folder → <strong>Folder Copy / Sync</strong>, inspect changes with <strong>Dry-Run Preview</strong>, and start.</li>
+                <li><strong>Recurring Folder Watch (Task Runner — Beta):</strong> Save a task in <strong>Task Runner</strong> to watch a folder on a schedule and sync newly added files automatically.</li>
+                <li><strong>Zero-Disk URL → Cloud:</strong> Click <strong>URL → Cloud</strong> to stream direct HTTP or HLS links straight into Google Drive, OneDrive, Dropbox, R2, or S3.</li>
+                <li><strong>Upload Local Files:</strong> In <strong>Local Files</strong>, right-click any file and hover <strong>Upload to Host ▸</strong> to pick a host, account, or upload to all accounts at once.</li>
               </ul>
             </article>
 
-            <!-- Guide 4: Connecting Cloud Accounts -->
+            <!-- Guide 4 -->
             <article class="doc-card" id="doc-oauth" data-doc-card>
-              <h3>4. Connecting Your Cloud &amp; Video Accounts</h3>
-              <p>
-                Go to <strong>Host Manager</strong> and click <strong>Add Account</strong>. You can add multiple accounts for the same service, check storage quotas right on each card, and back up your account list with Import/Export.
-              </p>
-
+              <h3>4. Connecting Cloud, Encrypted &amp; S3 Accounts</h3>
+              <p>Go to <strong>Host Manager</strong> and click <strong>Add New Account</strong>. You can add unlimited accounts per provider and view storage quotas right on each card.</p>
               <div class="table-wrap">
                 <table>
                   <thead>
                     <tr><th>Account Type</th><th>How to Connect</th></tr>
                   </thead>
                   <tbody>
-                    <tr><td><strong>Google Drive, OneDrive, Dropbox, pCloud</strong></td><td>Click the sign-in button to authorize safely in your browser — tokens refresh automatically.</td></tr>
-                    <tr><td><strong>MEGA, Proton Drive, PikPak, TeraBox</strong></td><td>Sign in with your account credentials or cookie inside Host Manager.</td></tr>
-                    <tr><td><strong>Cloudflare R2, Amazon S3, Storj, FTP</strong></td><td>Enter your endpoint/host, bucket or folder, and access keys once.</td></tr>
-                    <tr><td><strong>Doodstream, Streamtape, VOE, MixDrop, LuluStream</strong></td><td>Paste your account API key from the host's dashboard and click Save.</td></tr>
+                    <tr><td><strong>Google Drive, OneDrive, Dropbox, pCloud</strong></td><td>Click <strong>Authorize via Browser</strong> for one-click sign-in — tokens refresh automatically.</td></tr>
+                    <tr><td><strong>Proton Drive (E2EE)</strong></td><td>Sign in with Proton Email, Password, optional 2FA / TOTP secret, and optional Mailbox Password.</td></tr>
+                    <tr><td><strong>Telegram (MTProto Cloud)</strong></td><td>Enter API ID &amp; API Hash from <code>my.telegram.org</code>, verify phone OTP (and optional 2FA), then pick Saved Messages or any private channel.</td></tr>
+                    <tr><td><strong>Amazon S3 &amp; 32 S3 Providers</strong></td><td>Pick your provider from the 33-provider S3 menu. All use Access Key ID + Secret Access Key; Endpoint is optional for Amazon S3 and required for the other 32; Location Constraint is required for China Mobile &amp; Qiniu.</td></tr>
+                    <tr><td><strong>MEGA, PikPak, TeraBox</strong></td><td>Sign in with credentials, PikPak Personal Access Token (PAT), or cookie inside Host Manager.</td></tr>
+                    <tr><td><strong>Doodstream, Streamtape, VOE, MixDrop, LuluStream, FTP</strong></td><td>Enter your host API key or FTP/FTPS server details and click Save.</td></tr>
                   </tbody>
                 </table>
               </div>
-
               <div class="callout callout-warn">
-                <strong>Using a Remote VPS?</strong> When signing in with Google Drive, OneDrive, or Dropbox on a remote server, you can paste the redirected browser URL into the <em>Manual Code Exchange</em> box in Host Manager to finish connecting in seconds.
+                <strong>Using a Remote VPS?</strong> For browser OAuth on a headless server, paste the redirected URL into the <em>Manual Code Exchange</em> box in Host Manager to connect in seconds.
               </div>
             </article>
 
-            <!-- Guide 5: Privacy & Password Lock -->
+            <!-- Guide 5 -->
             <article class="doc-card" id="doc-security" data-doc-card>
               <h3>5. Privacy &amp; Password Protection</h3>
-              <p>
-                Uploader Plus is 100% self-hosted on your own device — your files and logins are never sent to us:
-              </p>
-              <ul class="feature-list">
-                <li><strong>Set a Login Password:</strong> Open <strong>Settings → Security</strong> to require a username and password before anyone can access your dashboard.</li>
-                <li><strong>Stay Signed In Comfortably:</strong> Your desktop app remembers your session across restarts, and clicking <strong>Lock Console / Logout</strong> signs you out immediately.</li>
-                <li><strong>Local-Only by Default:</strong> Until you run <code>uploaderplus public</code>, the app only accepts connections from your own computer.</li>
+              <p>Uploader Plus is 100% self-hosted — your credentials and transfers never pass through any external server:</p>
+              <ul class="feature-points">
+                <li><strong>Password Lock:</strong> Enable a username and password in <strong>Settings → Security</strong> before opening LAN or remote access.</li>
+                <li><strong>Session Control:</strong> Stay signed in across desktop restarts, or click <strong>Lock Console / Logout</strong> anytime.</li>
+                <li><strong>Local-Only Default:</strong> Until you run <code>uploaderplus public</code>, the app only accepts connections from your own computer.</li>
               </ul>
             </article>
 
-            <!-- Guide 6: Startup, Updates & Tips -->
+            <!-- Guide 6 -->
             <article class="doc-card" id="doc-shortcuts" data-doc-card>
               <h3>6. Boot Startup, 1-Click Updates &amp; Helpful Tips</h3>
-              <ul class="feature-list">
-                <li><strong>Minimize to System Tray:</strong> When you close the desktop window on Windows, choose <em>Minimize to Tray</em> so your downloads and uploads keep going quietly in the background.</li>
-                <li><strong>Start Automatically With Your PC:</strong> Right-click the tray icon → <strong>Start on PC Boot (Minimized)</strong>, or toggle it in <strong>Settings → System &amp; Startup</strong>.</li>
-                <li><strong>Check for Updates Anytime:</strong> Click <strong>Check</strong> in the bottom-left sidebar (or in Settings / System Tray) to check GitHub Releases and update in one click.</li>
-                <li><strong>Live Task Progress Everywhere:</strong> Active Cloud Task Runner syncs show a live progress banner right at the top of both <strong>Download Manager</strong> and <strong>Upload Manager</strong>.</li>
+              <ul class="feature-points">
+                <li><strong>Minimize to System Tray:</strong> Close the window to keep downloads, torrents, and uploads running silently in the background.</li>
+                <li><strong>Start on PC Boot:</strong> Right-click the tray icon → <strong>Start on PC Boot (Minimized)</strong>, or toggle in <strong>Settings → System &amp; Startup</strong>.</li>
+                <li><strong>1-Click Updates:</strong> Click <strong>Check</strong> in the sidebar or tray to check GitHub Releases and update cleanly.</li>
+                <li><strong>Notification Center:</strong> Every host change, setting update, upload alert, and sync milestone is logged in the bell icon drawer.</li>
               </ul>
             </article>
 
-            <!-- Guide 7: Supported Video Websites -->
+            <!-- Guide 7 -->
             <article class="doc-card" id="doc-extractors" data-doc-card>
               <h3>7. Supported Video Websites</h3>
-              <p>
-                Paste any video link from these websites into <strong>Download Manager → Add Download</strong> to automatically detect video qualities and download at full speed:
-              </p>
-
+              <p>Paste any video link from these websites into <strong>Download Manager → New Download</strong> to detect video qualities automatically:</p>
               <div class="table-wrap">
                 <table>
                   <thead>
@@ -614,50 +807,59 @@
                     <tr><td><strong>Dailymotion</strong></td><td><code>dailymotion.com</code>, <code>dai.ly</code></td></tr>
                     <tr><td><strong>Twitch</strong></td><td><code>twitch.tv</code>, <code>clips.twitch.tv</code></td></tr>
                     <tr><td><strong>Bilibili</strong></td><td><code>bilibili.com</code>, <code>b23.tv</code></td></tr>
-                    <tr><td><strong>Rumble</strong></td><td><code>rumble.com</code></td></tr>
-                    <tr><td><strong>Streamable</strong></td><td><code>streamable.com</code></td></tr>
+                    <tr><td><strong>Rumble &amp; Streamable</strong></td><td><code>rumble.com</code>, <code>streamable.com</code></td></tr>
                     <tr><td><strong>RedGifs</strong></td><td><code>redgifs.com</code>, <code>gfycat.com</code></td></tr>
                     <tr><td><strong>More Social / Video</strong></td><td><code>imgur.com</code>, <code>vk.com</code>, <code>vkvideo.ru</code>, <code>ok.ru</code>, <code>kick.com</code>, <code>loom.com</code>, <code>bitchute.com</code>, <code>odysee.com</code></td></tr>
                     <tr><td><strong>Pornhub / Thumbzilla</strong></td><td><code>pornhub.com</code>, <code>pornhub.org</code>, <code>pornhub.net</code>, <code>pornhubpremium.com</code>, <code>thumbzilla.com</code></td></tr>
-                    <tr><td><strong>XVideos</strong></td><td><code>xvideos.com</code>, <code>xvideos.es</code>, <code>xvideos2.com</code>, <code>xvideos3.com</code>, <code>xv-ru.com</code></td></tr>
-                    <tr><td><strong>XNXX</strong></td><td><code>xnxx.com</code>, <code>xnxx.tv</code>, <code>xnxx.es</code>, <code>xnxx2.com</code></td></tr>
-                    <tr><td><strong>xHamster</strong></td><td><code>xhamster.com</code>, <code>xhamster.desi</code>, <code>xhamster.one</code>, <code>xhamster2.com</code>, <code>xhamster3.com</code>, <code>xhwebsite.com</code></td></tr>
-                    <tr><td><strong>SpankBang</strong></td><td><code>spankbang.com</code>, <code>spankbang.party</code></td></tr>
+                    <tr><td><strong>XVideos &amp; XNXX</strong></td><td><code>xvideos.com</code>, <code>xvideos.es</code>, <code>xvideos2.com</code>, <code>xvideos3.com</code>, <code>xv-ru.com</code>, <code>xnxx.com</code>, <code>xnxx.tv</code>, <code>xnxx.es</code>, <code>xnxx2.com</code></td></tr>
+                    <tr><td><strong>xHamster &amp; SpankBang</strong></td><td><code>xhamster.com</code>, <code>xhamster.desi</code>, <code>xhamster.one</code>, <code>xhamster2.com</code>, <code>xhamster3.com</code>, <code>xhwebsite.com</code>, <code>spankbang.com</code>, <code>spankbang.party</code></td></tr>
                     <tr><td><strong>RedTube / YouPorn / Tube8</strong></td><td><code>redtube.com</code>, <code>redtube.net</code>, <code>youporn.com</code>, <code>youporngay.com</code>, <code>tube8.com</code>, <code>tube8.es</code>, <code>tube8.fr</code></td></tr>
-                    <tr><td><strong>Eporner</strong></td><td><code>eporner.com</code></td></tr>
-                    <tr><td><strong>More Tube Sites</strong></td><td><code>tnaflix.com</code>, <code>empflix.com</code>, <code>moviefap.com</code>, <code>motherless.com</code>, <code>beeg.com</code>, <code>txxx.com</code>, <code>upornia.com</code>, <code>hclips.com</code>, <code>vjav.com</code>, <code>hotmovs.com</code>, <code>drtuber.com</code>, <code>nuvid.com</code>, <code>sunporno.com</code>, <code>anysex.com</code>, <code>4tube.com</code>, <code>porntube.com</code></td></tr>
+                    <tr><td><strong>Eporner &amp; More Tube Sites</strong></td><td><code>eporner.com</code>, <code>tnaflix.com</code>, <code>empflix.com</code>, <code>moviefap.com</code>, <code>motherless.com</code>, <code>beeg.com</code>, <code>txxx.com</code>, <code>upornia.com</code>, <code>hclips.com</code>, <code>vjav.com</code>, <code>hotmovs.com</code>, <code>drtuber.com</code>, <code>nuvid.com</code>, <code>sunporno.com</code>, <code>anysex.com</code>, <code>4tube.com</code>, <code>porntube.com</code></td></tr>
                   </tbody>
                 </table>
               </div>
-
               <div class="callout">
-                <strong>Direct Download Links Too:</strong> Any direct link to a video, music, archive, or stream file (<code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.m3u8</code>, <code>.mp3</code>, <code>.zip</code>, <code>.rar</code>, <code>.iso</code>, <code>.torrent</code>) downloads directly at full multi-part speed. If <code>yt-dlp</code> is installed on your computer, Uploader Plus can also use it automatically as a backup for extra websites.
+                <strong>Direct File Links &amp; Optional yt-dlp Fallback:</strong> Any direct link (<code>.mp4</code>, <code>.mkv</code>, <code>.m3u8</code>, <code>.mp3</code>, <code>.zip</code>, <code>.iso</code>, <code>.torrent</code>) downloads at full multi-part speed. If <code>yt-dlp</code> is installed on your machine, Uploader Plus uses it automatically as a fallback for extra websites.
               </div>
             </article>
           </div>
         </div>
       </div>
     </section>
+
+    <!-- Bottom CTA Banner -->
+    <section class="cta-banner">
+      <div class="container cta-banner-inner">
+        <div>
+          <h2>Ready to simplify your downloads &amp; cloud storage?</h2>
+          <p>Download Uploader Plus free for Windows Desktop, Linux Desktop, or Linux Headless VPS.</p>
+        </div>
+        <div class="cta-banner-actions">
+          <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="btn btn-white btn-lg">Download v1.0.0-beta →</a>
+          <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer" class="btn btn-glass btn-lg">Star on GitHub</a>
+        </div>
+      </div>
+    </section>
   </main>
 
-  <!-- Footer -->
+  <!-- Crisp Dark Footer -->
   <footer class="footer">
     <div class="container footer-inner">
-      <div>
-        <a href="#top" class="brand">
+      <div class="footer-brand-col">
+        <a href="#top" class="brand footer-brand">
           <img src="./favicon.svg" alt="Uploader Plus" />
-          <span class="brand-name">Uploader Plus</span>
+          <span class="brand-wordmark">Uploader<strong>Plus</strong></span>
         </a>
-        <p style="margin:8px 0 0;font-size:0.84rem;color:var(--text-dim);">
-          Free &amp; open-source downloader, cloud copy &amp; auto-upload app · MIT License.
+        <p class="footer-desc">
+          Free &amp; open-source multi-part downloader, BitTorrent client, cross-cloud copy &amp; sync tool, and automated uploader · MIT License.
         </p>
       </div>
 
       <div class="footer-links">
-        <a href="#showcase">Preview</a>
+        <a href="#providers">50+ Providers</a>
         <a href="#features">Features</a>
-        <a href="#hosts">20 Clouds</a>
-        <a href="#setup">Download</a>
+        <a href="#showcase">Preview</a>
+        <a href="#download">Download</a>
         <a href="#docs">User Guide</a>
         <a href="https://github.com/mahbubmaruf178/uploader-plus/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
         <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -671,8 +873,8 @@
       <div class="lightbox-bar">
         <div class="lightbox-title" id="lightboxTitle">All-In-One Dashboard</div>
         <div class="lightbox-controls">
-          <button type="button" class="btn btn-secondary" id="lightboxPrev">← Prev</button>
-          <button type="button" class="btn btn-secondary" id="lightboxNext">Next →</button>
+          <button type="button" class="btn btn-ghost-dark" id="lightboxPrev">← Prev</button>
+          <button type="button" class="btn btn-ghost-dark" id="lightboxNext">Next →</button>
           <button type="button" class="btn btn-primary" id="lightboxClose">Close (Esc)</button>
         </div>
       </div>

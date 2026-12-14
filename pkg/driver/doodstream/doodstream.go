@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 	"uploaderplus/internal/config"
 
@@ -299,6 +300,88 @@ func (d *DoodstreamManager) RenameFolder(folderID string, newName string) error 
 	return nil
 }
 
+func parseDoodstreamUploadServerResponse(raw []byte) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return "", fmt.Errorf("doodstream returned empty upload server response")
+	}
+
+	var env struct {
+		Status int             `json:"status"`
+		Msg    string          `json:"msg"`
+		Result json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		snippet := trimmed
+		if len(snippet) > 200 {
+			snippet = snippet[:200] + "..."
+		}
+		return "", fmt.Errorf("failed to parse doodstream upload server response (%w): %s", err, snippet)
+	}
+
+	if env.Status != 0 && env.Status != 200 {
+		msg := strings.TrimSpace(env.Msg)
+		if msg == "" {
+			msg = "request rejected"
+		}
+		return "", fmt.Errorf("doodstream API error (%d): %s", env.Status, msg)
+	}
+
+	if len(env.Result) == 0 || string(env.Result) == "null" {
+		return "", fmt.Errorf("empty upload URL returned by doodstream (msg=%q)", env.Msg)
+	}
+
+	// Case 1: result is a plain URL string ("https://...")
+	var strURL string
+	if err := json.Unmarshal(env.Result, &strURL); err == nil {
+		strURL = strings.TrimSpace(strURL)
+		if strURL != "" {
+			return strURL, nil
+		}
+	}
+
+	// Case 2: result is a JSON object ({"upload_url": "..."} or {"url": "..."} or {"server": "..."})
+	var obj map[string]any
+	if err := json.Unmarshal(env.Result, &obj); err == nil && len(obj) > 0 {
+		for _, key := range []string{"upload_url", "url", "server", "upload_server", "endpoint"} {
+			if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v), nil
+			}
+		}
+		for _, val := range obj {
+			if s, ok := val.(string); ok {
+				s = strings.TrimSpace(s)
+				if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+					return s, nil
+				}
+			}
+		}
+	}
+
+	// Case 3: result is an array of URLs or server objects
+	var arr []json.RawMessage
+	if err := json.Unmarshal(env.Result, &arr); err == nil && len(arr) > 0 {
+		var firstStr string
+		if json.Unmarshal(arr[0], &firstStr) == nil && strings.TrimSpace(firstStr) != "" {
+			return strings.TrimSpace(firstStr), nil
+		}
+		var firstObj map[string]any
+		if json.Unmarshal(arr[0], &firstObj) == nil {
+			for _, key := range []string{"upload_url", "url", "server"} {
+				if v, ok := firstObj[key].(string); ok && strings.TrimSpace(v) != "" {
+					return strings.TrimSpace(v), nil
+				}
+			}
+		}
+	}
+
+	snippet := trimmed
+	if len(snippet) > 250 {
+		snippet = snippet[:250] + "..."
+	}
+	return "", fmt.Errorf("empty upload URL returned by doodstream (response: %s)", snippet)
+}
+
 func (d *DoodstreamManager) UploadFile(filename string, file []byte) (any, error) {
 	baseURL := "https://doodapi.co/api/upload/server"
 	resp, err := requests.Get(baseURL, requests.Params{
@@ -312,25 +395,10 @@ func (d *DoodstreamManager) UploadFile(filename string, file []byte) (any, error
 		return nil, fmt.Errorf("failed to fetch upload server URL: %w", err)
 	}
 
-	var apiResp struct {
-		Status int    `json:"status"`
-		Msg    string `json:"msg"`
-		Result struct {
-			UploadURL string `json:"upload_url"`
-		} `json:"result"`
-	}
-	if err := resp.JSON(&apiResp); err != nil {
-		logger.Errorf("[Doodstream] DoodstreamManager.UploadFile: resp.JSON failed: %v", err)
-		return nil, fmt.Errorf("failed to parse upload server response: %w", err)
-	}
-
-	if apiResp.Status != 200 {
-		return nil, fmt.Errorf("doodstream api error: %s", apiResp.Msg)
-	}
-
-	uploadURL := apiResp.Result.UploadURL
-	if uploadURL == "" {
-		return nil, fmt.Errorf("empty upload URL returned by doodstream")
+	uploadURL, err := parseDoodstreamUploadServerResponse([]byte(resp.Text()))
+	if err != nil {
+		logger.Errorf("[Doodstream] DoodstreamManager.UploadFile: %v", err)
+		return nil, err
 	}
 
 	postResp, err := requests.Post(uploadURL, requests.Params{
@@ -397,37 +465,10 @@ func (d *DoodstreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		return nil, fmt.Errorf("failed to fetch upload server URL: %w", err)
 	}
 
-	var apiResp struct {
-		Status int    `json:"status"`
-		Msg    string `json:"msg"`
-		Result string `json:"result"`
-	}
-	if err := resp.JSON(&apiResp); err != nil {
-		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: resp.JSON failed: %v", err)
-		// Try parsing as struct if result is object
-		var structResp struct {
-			Status int    `json:"status"`
-			Msg    string `json:"msg"`
-			Result struct {
-				UploadURL string `json:"upload_url"`
-			} `json:"result"`
-		}
-		if err2 := resp.JSON(&structResp); err2 == nil && structResp.Result.UploadURL != "" {
-			apiResp.Status = structResp.Status
-			apiResp.Msg = structResp.Msg
-			apiResp.Result = structResp.Result.UploadURL
-		} else {
-			return nil, fmt.Errorf("failed to parse upload server response: %w", err)
-		}
-	}
-
-	if apiResp.Status != 200 {
-		return nil, fmt.Errorf("doodstream API error: %s", apiResp.Msg)
-	}
-
-	uploadURL := apiResp.Result
-	if uploadURL == "" {
-		return nil, fmt.Errorf("empty upload URL returned by doodstream")
+	uploadURL, err := parseDoodstreamUploadServerResponse([]byte(resp.Text()))
+	if err != nil {
+		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: %v", err)
+		return nil, err
 	}
 
 	file, err := os.Open(filePath)

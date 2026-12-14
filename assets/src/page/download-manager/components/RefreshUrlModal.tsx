@@ -43,7 +43,7 @@ export function RefreshUrlModal(): JSX.Element {
         resume: true,
       });
       if (res?.status !== "ok") {
-        showNotification(res?.message || "Failed updating download address", "error");
+        showNotification(res?.message || res?.error || "Failed updating download address", "error");
         return;
       }
       closeModal();

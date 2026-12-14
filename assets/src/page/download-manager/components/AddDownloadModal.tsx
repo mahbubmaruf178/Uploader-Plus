@@ -21,6 +21,7 @@ interface ResolvedResource {
   name?: string;
   title?: string;
   size?: number;
+  contentType?: string;
   thumbnail?: string;
   extractor?: string;
   isHls?: boolean;
@@ -29,6 +30,25 @@ interface ResolvedResource {
   selectedFormatId?: string;
   playlistUrls?: string[];
   error?: string;
+}
+
+const VIDEO_EXT_SET = new Set(["mp4", "mkv", "webm", "mov", "avi", "m4v", "flv", "ts", "mpg", "mpeg"]);
+
+function getResolvedBadgeLabel(item: ResolvedResource): string {
+  if (item.isHls) return "HLS → MP4";
+  const rawName = (item.name || item.finalUrl || item.url || "").split("?")[0].split("#")[0];
+  const extMatch = rawName.match(/\.([a-zA-Z0-9]{2,6})$/);
+  const ext = extMatch ? extMatch[1].toLowerCase() : "";
+  if (ext && VIDEO_EXT_SET.has(ext)) {
+    return `Direct ${ext.toUpperCase()}`;
+  }
+  if (item.extractor || (item.contentType || "").toLowerCase().startsWith("video/")) {
+    return ext ? `Direct ${ext.toUpperCase()}` : "Direct Video";
+  }
+  if (ext) {
+    return `Direct ${ext.toUpperCase()} File`;
+  }
+  return "Direct File";
 }
 
 interface ExistingFileInfo {
@@ -129,8 +149,8 @@ export function AddDownloadModal(): JSX.Element {
         if (list.length === 1 && list[0].name && !customName().trim()) {
           setCustomName(list[0].name);
         }
-      } else if (res && res.error) {
-        setError(res.error);
+      } else if (res && (res.message || res.error)) {
+        setError(res.message || res.error);
       }
     } catch (err: any) {
       setError("Probe failed: " + (err?.message || err));
@@ -513,115 +533,149 @@ export function AddDownloadModal(): JSX.Element {
 
               {/* Pre-flight Resolved Resource / Adult Video Card */}
               <Show when={resolvedList().length > 0}>
-                <div class="p-3.5 rounded-xl bg-slate-900/80 border border-indigo-500/30 space-y-3">
-                  <div class="flex items-center justify-between text-[11px] font-bold">
-                    <span class="text-emerald-400 flex items-center gap-1.5">
-                      <span class="inline-flex">{Icons.check("w-3.5 h-3.5")}</span>
-                      <span>
-                        VERIFIED {resolvedList().length}{" "}
-                        {resolvedList().length === 1 ? "ITEM" : "ITEMS"}
-                      </span>
-                    </span>
-                    <span class="text-slate-400 font-mono text-[10px]">
-                      TOTAL:{" "}
-                      {formatBytes(resolvedList().reduce((acc, r) => acc + (r.size || 0), 0))}
-                    </span>
-                  </div>
+                {(() => {
+                  const verifiedCount = () => resolvedList().filter((r) => !r.error).length;
+                  const failedCount = () => resolvedList().filter((r) => Boolean(r.error)).length;
+                  const totalSize = () =>
+                    resolvedList().reduce((acc, r) => acc + (r.error ? 0 : r.size || 0), 0);
+                  return (
+                    <div class="p-3.5 rounded-xl bg-slate-900/80 border border-indigo-500/30 space-y-3">
+                      <div class="flex items-center justify-between gap-2 text-[11px] font-bold flex-wrap">
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <span class="text-emerald-400 flex items-center gap-1.5">
+                            <span class="inline-flex">{Icons.check("w-3.5 h-3.5")}</span>
+                            <span>
+                              VERIFIED {verifiedCount()} {verifiedCount() === 1 ? "ITEM" : "ITEMS"}
+                            </span>
+                          </span>
+                          <Show when={failedCount() > 0}>
+                            <span class="px-1.5 py-0.5 rounded text-[10px] bg-rose-500/15 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
+                              {Icons.alertTriangle("w-3 h-3")}
+                              <span>{failedCount()} FAILED</span>
+                            </span>
+                          </Show>
+                        </div>
+                        <span class="text-slate-400 font-mono text-[10px]">
+                          TOTAL: {totalSize() > 0 ? formatBytes(totalSize()) : "—"}
+                        </span>
+                      </div>
 
-                  <div class="space-y-2.5 max-h-56 overflow-y-auto scrollbar-thin pr-1">
-                    <For each={resolvedList()}>
-                      {(resItem, idx) => {
-                        const isPlaylist =
-                          Array.isArray(resItem.playlistUrls) && resItem.playlistUrls.length > 0;
-                        return (
-                          <div class="p-2.5 rounded-lg bg-slate-950/60 border border-slate-800/80 space-y-2">
-                            <div class="flex items-start gap-2.5">
-                              <Show when={resItem.thumbnail}>
-                                <img
-                                  src={resItem.thumbnail}
-                                  class="w-14 h-10 object-cover rounded border border-slate-800 shrink-0 bg-slate-900"
-                                  alt="thumbnail"
-                                />
-                              </Show>
-                              <div class="min-w-0 flex-1">
-                                <div class="flex items-center gap-1.5 flex-wrap">
-                                  <Show when={resItem.extractor}>
-                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                                      {resItem.extractor}
-                                    </span>
-                                  </Show>
-                                  <Show when={resItem.isHls}>
-                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                                      HLS Stream
-                                    </span>
-                                  </Show>
-                                  <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
-                                    {resItem.isHls ? "HLS .m3u8 → .mp4" : "Direct MP4"}
-                                  </span>
-                                  <Show when={resItem.isHls}>
-                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 inline-flex items-center gap-1">
-                                      {Icons.zap("w-2.5 h-2.5")}
-                                      <span>Multi-Seg HLS</span>
-                                    </span>
-                                  </Show>
-                                </div>
-                                <div
-                                  class="text-xs font-semibold text-slate-200 truncate mt-1"
-                                  title={resItem.title || resItem.name}
-                                >
-                                  {resItem.title || resItem.name || "Video Stream"}
-                                </div>
-                              </div>
-                            </div>
-
-                            <Show when={isPlaylist}>
-                              <button
-                                type="button"
-                                onClick={() => handleExpandPlaylist(resItem)}
-                                class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow cursor-pointer"
+                      <div class="space-y-2.5 max-h-56 overflow-y-auto scrollbar-thin pr-1">
+                        <For each={resolvedList()}>
+                          {(resItem, idx) => {
+                            const isPlaylist =
+                              Array.isArray(resItem.playlistUrls) &&
+                              resItem.playlistUrls.length > 0;
+                            return (
+                              <div
+                                class={`p-2.5 rounded-lg border space-y-2 ${
+                                  resItem.error
+                                    ? "bg-rose-950/20 border-rose-500/30"
+                                    : "bg-slate-950/60 border-slate-800/80"
+                                }`}
                               >
-                                <span class="inline-flex">{Icons.fileText("w-3.5 h-3.5")}</span>
-                                <span>
-                                  Expand {resItem.playlistUrls?.length} Videos to Queue
-                                </span>
-                              </button>
-                            </Show>
+                                <div class="flex items-start gap-2.5">
+                                  <Show when={resItem.thumbnail}>
+                                    <img
+                                      src={resItem.thumbnail}
+                                      class="w-14 h-10 object-cover rounded border border-slate-800 shrink-0 bg-slate-900"
+                                      alt="thumbnail"
+                                    />
+                                  </Show>
+                                  <div class="min-w-0 flex-1">
+                                    <div class="flex items-center gap-1.5 flex-wrap">
+                                      <Show when={resItem.error}>
+                                        <span class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-rose-500/15 text-rose-300 border border-rose-500/30 inline-flex items-center gap-1">
+                                          {Icons.alertTriangle("w-2.5 h-2.5")}
+                                          <span>Probe Failed</span>
+                                        </span>
+                                      </Show>
+                                      <Show when={!resItem.error}>
+                                        <Show when={resItem.extractor}>
+                                          <span class="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                            {resItem.extractor}
+                                          </span>
+                                        </Show>
+                                        <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                          {getResolvedBadgeLabel(resItem)}
+                                        </span>
+                                        <Show when={resItem.isHls}>
+                                          <span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 inline-flex items-center gap-1">
+                                            {Icons.zap("w-2.5 h-2.5")}
+                                            <span>Multi-Seg</span>
+                                          </span>
+                                        </Show>
+                                        <Show when={(resItem.size || 0) > 0}>
+                                          <span class="text-[10px] font-mono text-slate-400">
+                                            {formatBytes(resItem.size)}
+                                          </span>
+                                        </Show>
+                                      </Show>
+                                    </div>
+                                    <div
+                                      class="text-xs font-semibold text-slate-200 truncate mt-1"
+                                      title={resItem.title || resItem.name || resItem.url}
+                                    >
+                                      {resItem.title || resItem.name || resItem.url || "Download Item"}
+                                    </div>
+                                    <Show when={resItem.error}>
+                                      <div class="text-[11px] font-mono text-rose-300 break-words mt-1">
+                                        {resItem.error}
+                                      </div>
+                                    </Show>
+                                  </div>
+                                </div>
 
-                            <Show when={Array.isArray(resItem.formats) && resItem.formats.length > 0}>
-                              <div class="flex items-center gap-2 pt-1">
-                                <span class="text-[10px] font-bold text-slate-400 shrink-0">
-                                  SELECT VIDEO QUALITY:
-                                </span>
-                                <select
-                                  value={resItem.selectedFormatId}
-                                  onChange={(e) =>
-                                    handleSelectResolvedFormat(idx(), e.currentTarget.value)
-                                  }
-                                  class="flex-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-amber-300 outline-none"
-                                >
-                                  <For each={resItem.formats || []}>
-                                    {(fmt) => (
-                                      <option
-                                        value={fmt.formatId}
-                                        selected={fmt.formatId === resItem.selectedFormatId}
-                                      >
-                                        {fmt.quality || fmt.formatId}
-                                        {fmt.protocol === "m3u8_native"
-                                          ? " (HLS) (HLS → MP4)"
-                                          : " (HTTP Direct)"}
-                                        {(fmt.size || 0) > 0 ? ` — ${formatBytes(fmt.size)}` : ""}
-                                      </option>
-                                    )}
-                                  </For>
-                                </select>
+                                <Show when={isPlaylist}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleExpandPlaylist(resItem)}
+                                    class="w-full py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow cursor-pointer"
+                                  >
+                                    <span class="inline-flex">{Icons.fileText("w-3.5 h-3.5")}</span>
+                                    <span>
+                                      Expand {resItem.playlistUrls?.length} Videos to Queue
+                                    </span>
+                                  </button>
+                                </Show>
+
+                                <Show when={Array.isArray(resItem.formats) && resItem.formats.length > 0}>
+                                  <div class="flex items-center gap-2 pt-1">
+                                    <span class="text-[10px] font-bold text-slate-400 shrink-0">
+                                      SELECT VIDEO QUALITY:
+                                    </span>
+                                    <select
+                                      value={resItem.selectedFormatId}
+                                      onChange={(e) =>
+                                        handleSelectResolvedFormat(idx(), e.currentTarget.value)
+                                      }
+                                      class="flex-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-amber-300 outline-none"
+                                    >
+                                      <For each={resItem.formats || []}>
+                                        {(fmt) => (
+                                          <option
+                                            value={fmt.formatId}
+                                            selected={fmt.formatId === resItem.selectedFormatId}
+                                          >
+                                            {fmt.quality || fmt.formatId}
+                                            {fmt.protocol === "m3u8_native"
+                                              ? " (HLS → MP4)"
+                                              : " (HTTP Direct)"}
+                                            {(fmt.size || 0) > 0 ? ` — ${formatBytes(fmt.size)}` : ""}
+                                          </option>
+                                        )}
+                                      </For>
+                                    </select>
+                                  </div>
+                                </Show>
                               </div>
-                            </Show>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </div>
-                </div>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </div>
+                  );
+                })()}
               </Show>
 
               {/* Connection Splitting Preset (8x-32x) */}

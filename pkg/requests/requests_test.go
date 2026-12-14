@@ -1,8 +1,10 @@
 package requests
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -110,5 +112,67 @@ func TestSQLiteCacheOperations(t *testing.T) {
 	}
 	if _, found := cache.Get("key-a"); found {
 		t.Errorf("Expected cache to be clear")
+	}
+}
+
+func TestRequestPostMultipartStreamingAndNoDefaultCache(t *testing.T) {
+	tempCacheFile := filepath.Join(t.TempDir(), "test_post_cache.db")
+	if err := SetCachePath(tempCacheFile); err != nil {
+		t.Fatalf("SetCachePath failed: %v", err)
+	}
+	defer CloseDefaultCache()
+
+	payload := "streamed multipart file payload 1234567890"
+	filePath := filepath.Join(t.TempDir(), "sample.bin")
+	if err := os.WriteFile(filePath, []byte(payload), 0644); err != nil {
+		t.Fatalf("os.WriteFile failed: %v", err)
+	}
+
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if got := r.FormValue("token"); got != "abc" {
+			http.Error(w, "missing token field", http.StatusBadRequest)
+			return
+		}
+		f, hdr, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		b, _ := io.ReadAll(f)
+		if hdr.Filename != "sample.bin" || string(b) != payload {
+			http.Error(w, "content mismatch", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+
+	for i := 1; i <= 2; i++ {
+		resp, err := Post(ts.URL, Params{
+			Data: map[string]string{"token": "abc"},
+			Files: map[string]FileInput{
+				"file": {Path: filePath},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Post #%d failed: %v", i, err)
+		}
+		if resp.FromCache {
+			t.Fatalf("Post #%d must not be served from cache", i)
+		}
+		if !resp.OK() || resp.Text() != `{"ok":true}` {
+			t.Fatalf("unexpected Post #%d response: %d %q", i, resp.StatusCode, resp.Text())
+		}
+	}
+	if hits != 2 {
+		t.Fatalf("expected 2 backend POST requests (no default caching), got %d", hits)
 	}
 }

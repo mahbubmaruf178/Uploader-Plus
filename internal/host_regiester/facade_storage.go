@@ -14,6 +14,7 @@ import (
 	"uploaderplus/pkg/driver/protondrive"
 	"uploaderplus/pkg/driver/s3"
 	"uploaderplus/pkg/driver/storj"
+	"uploaderplus/pkg/driver/telegram"
 	"uploaderplus/pkg/driver/terabox"
 )
 
@@ -202,4 +203,22 @@ type FTPFile = ftp.FTPFile
 
 func NewFTPManagerFromConfig(cfg UploadConfig) *ftp.FTPManager {
 	return ftp.NewFTPManagerFromConfig(cfg)
+}
+
+// --- Telegram ---
+type TelegramFolder = telegram.TelegramFolder
+type TelegramFile = telegram.TelegramFile
+type TelegramListResponse = telegram.TelegramListResponse
+type TelegramManager = telegram.TelegramManager
+
+func NewTelegramManager(cfg UploadConfig) *telegram.TelegramManager {
+	return telegram.NewTelegramManager(cfg)
+}
+
+func GetTelegramFiles(cfg UploadConfig, folderID string, noCache ...bool) (*telegram.TelegramListResponse, error) {
+	return telegram.GetTelegramFiles(cfg, folderID, noCache...)
+}
+
+func GetTelegramFilesPage(cfg UploadConfig, folderID string, pageToken string, noCache ...bool) (*telegram.TelegramListResponse, error) {
+	return telegram.GetTelegramFilesPage(cfg, folderID, pageToken, noCache...)
 }

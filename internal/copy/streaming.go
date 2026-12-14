@@ -180,6 +180,14 @@ func OpenHostDownloadStream(ctx context.Context, req CopyFileRequest) (io.ReadCl
 		directURL := fmt.Sprintf("https://res.cloudinary.com/%s/%s/upload/%s", url.PathEscape(mgr.CloudName), resType, pubID)
 		return openHTTPStream(ctx, http.MethodGet, directURL, nil, req.FileName, normHost)
 
+	case "telegram":
+		mgr := host_regiester.NewTelegramManager(*cfg)
+		return mgr.OpenDownloadStream(ctx, req.FileID)
+
+	case "protondrive":
+		mgr := host_regiester.NewProtonDriveManager(cfg)
+		return mgr.OpenDownloadStream(ctx, req.FileID)
+
 	default:
 		return nil, -1, fmt.Errorf("streaming download not supported directly for source host %q", req.SrcHostname)
 	}
@@ -231,6 +239,12 @@ func UploadStreamToDestination(ctx context.Context, dstHostname, dstTitle string
 		return uploadStreamDropbox(ctx, cfg, stream, fileName, fileSize, dstFolderID, progressCb)
 	case "onedrive":
 		return uploadStreamOneDrive(ctx, cfg, stream, fileName, fileSize, dstFolderID, progressCb)
+	case "telegram":
+		mgr := host_regiester.NewTelegramManager(*cfg)
+		return mgr.UploadStreamWithContext(ctx, stream, fileName, fileSize, dstFolderID, progressCb)
+	case "protondrive":
+		mgr := host_regiester.NewProtonDriveManager(cfg)
+		return mgr.UploadStreamWithContext(ctx, stream, fileName, fileSize, dstFolderID, progressCb)
 	default:
 		return nil, fmt.Errorf("streaming direct upload not implemented for destination host %q", dstHostname)
 	}
@@ -288,6 +302,7 @@ func uploadMultipartVOE(ctx context.Context, cfg *host_regiester.UploadConfig, s
 
 func uploadHTTPMultipartStream(ctx context.Context, uploadURL, fieldName, fileName string, fileSize int64, stream io.Reader, progressCb host_regiester.HostUploadProgressFunc) (any, error) {
 	pr, pw := io.Pipe()
+	defer pr.Close()
 	mpWriter := multipart.NewWriter(pw)
 
 	go func() {
@@ -319,6 +334,7 @@ func uploadHTTPMultipartStream(ctx context.Context, uploadURL, fieldName, fileNa
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, progReader)
 	if err != nil {
+		_ = pr.CloseWithError(err)
 		logger.Errorf("[CrossHostCopy] uploadHTTPMultipartStream: http.NewRequestWithContext failed: %v", err)
 		return nil, err
 	}
@@ -327,6 +343,7 @@ func uploadHTTPMultipartStream(ctx context.Context, uploadURL, fieldName, fileNa
 	client := &http.Client{Timeout: 0}
 	res, err := client.Do(httpReq)
 	if err != nil {
+		_ = pr.CloseWithError(err)
 		logger.Errorf("[CrossHostCopy] uploadHTTPMultipartStream: client.Do failed: %v", err)
 		return nil, err
 	}
@@ -579,6 +596,7 @@ func StreamCrossHostCopy(ctx context.Context, req CopyFileRequest, progressCb ho
 	defer srcStream.Close()
 
 	pr, pw := io.Pipe()
+	defer pr.Close()
 
 	// Goroutine: stream bytes from source host into pipe
 	go func() {
@@ -596,6 +614,7 @@ func StreamCrossHostCopy(ctx context.Context, req CopyFileRequest, progressCb ho
 
 	res, err := UploadStreamToDestination(ctx, req.DstHostname, req.DstTitle, pr, req.FileName, srcSize, req.DstFolderID, progressCb)
 	if err != nil {
+		_ = pr.CloseWithError(err)
 		logger.Errorf("[CrossHostCopy] StreamCrossHostCopy: UploadStreamToDestination failed: %v", err)
 		return nil, fmt.Errorf("failed to upload stream to destination (%s): %w", req.DstHostname, err)
 	}
@@ -605,6 +624,10 @@ func StreamCrossHostCopy(ctx context.Context, req CopyFileRequest, progressCb ho
 		if delErr := deleteSourceFileAfterMove(req.SrcHostname, req.SrcTitle, req.FileID); delErr != nil {
 			logger.Warnf("[StreamingBridge] File uploaded to %s, but deleting source file %s on %s failed: %v",
 				req.DstHostname, req.FileID, req.SrcHostname, delErr)
+			res = &CopyMoveWarningResult{
+				Result:              res,
+				SourceDeleteWarning: delErr.Error(),
+			}
 		}
 		cache.InvalidateHostAccountCache(req.SrcHostname, req.SrcTitle)
 	}

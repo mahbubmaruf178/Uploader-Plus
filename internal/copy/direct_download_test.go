@@ -7,7 +7,7 @@ import (
 )
 
 func TestResolveAuthenticatedDownloadSpec_RejectsBlockedHosts(t *testing.T) {
-	for _, host := range []string{"doodstream", "voe", "lulustream", "mixdrop", "terabox", "protondrive"} {
+	for _, host := range []string{"doodstream", "voe", "lulustream", "mixdrop", "terabox"} {
 		_, err := ResolveAuthenticatedDownloadSpec(context.Background(), CopyFileRequest{
 			SrcHostname: host,
 			FileID:      "abc123",

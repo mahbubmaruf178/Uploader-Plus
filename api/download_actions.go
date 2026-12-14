@@ -22,7 +22,7 @@ func handleDLSegments(c *sockr.Ctx) {
 
 	id := sockr.PayloadAs[string](c.Payload, "id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing task id", "message": "missing task id"})
 		return
 	}
 
@@ -39,19 +39,19 @@ func handleDLSegments(c *sockr.Ctx) {
 
 func handleDLPause(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 
 	id := sockr.PayloadAs[string](c.Payload, "id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing task id", "message": "missing task id"})
 		return
 	}
 
 	if err := engine.Instance.PauseTask(context.Background(), id); err != nil {
 		logger.Errorf("[Download] handleDLPause: engine.Instance.PauseTask failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 
@@ -61,19 +61,19 @@ func handleDLPause(c *sockr.Ctx) {
 
 func handleDLResume(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 
 	id := sockr.PayloadAs[string](c.Payload, "id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing task id", "message": "missing task id"})
 		return
 	}
 
 	if err := engine.Instance.ResumeTask(context.Background(), id); err != nil {
 		logger.Errorf("[Download] handleDLResume: engine.Instance.ResumeTask failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 
@@ -83,20 +83,20 @@ func handleDLResume(c *sockr.Ctx) {
 
 func handleDLDelete(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 
 	id := sockr.PayloadAs[string](c.Payload, "id")
 	deleteFiles := sockr.PayloadAs[bool](c.Payload, "deleteFiles")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing task id", "message": "missing task id"})
 		return
 	}
 
 	if err := engine.Instance.DeleteTask(context.Background(), id, deleteFiles); err != nil {
 		logger.Errorf("[Download] handleDLDelete: engine.Instance.DeleteTask failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 
@@ -106,7 +106,7 @@ func handleDLDelete(c *sockr.Ctx) {
 
 func handleDLPauseAll(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	count := engine.Instance.PauseAllTasks(context.Background())
@@ -120,7 +120,7 @@ func handleDLPauseAll(c *sockr.Ctx) {
 
 func handleDLResumeAll(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	count := engine.Instance.ResumeAllTasks(context.Background())
@@ -134,7 +134,7 @@ func handleDLResumeAll(c *sockr.Ctx) {
 
 func handleDLClearCompleted(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	deleteFiles := sockr.PayloadAs[bool](c.Payload, "deleteFiles")
@@ -149,7 +149,7 @@ func handleDLClearCompleted(c *sockr.Ctx) {
 
 func handleDLUpdateURL(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	id := sockr.PayloadAs[string](c.Payload, "id")
@@ -158,17 +158,26 @@ func handleDLUpdateURL(c *sockr.Ctx) {
 	headers := extractHeadersFromPayload(c.Payload)
 
 	if id == "" || newURL == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing id or url parameter"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing id or url parameter", "message": "missing id or url parameter"})
 		return
 	}
 
 	if err := engine.Instance.UpdateTaskURL(context.Background(), id, newURL, headers); err != nil {
 		logger.Errorf("[Download] handleDLUpdateURL: engine.Instance.UpdateTaskURL failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 	if resume {
-		_ = engine.Instance.ResumeTask(context.Background(), id)
+		if task, tErr := engine.Instance.GetTask(id); tErr == nil && task != nil &&
+			(task.Status == events.StatusPaused || task.Status == events.StatusFailed || task.Status == events.StatusCancelled) {
+			if rErr := engine.Instance.ResumeTask(context.Background(), id); rErr != nil {
+				logger.Errorf("[Download] handleDLUpdateURL: engine.Instance.ResumeTask failed: %v", rErr)
+				msg := fmt.Sprintf("URL updated, but failed to resume: %v", rErr)
+				c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": rErr.Error(), "message": msg})
+				broadcastDLStreamUpdate()
+				return
+			}
+		}
 	}
 	c.JSON(http.StatusOK, map[string]any{
 		"status":  "ok",
@@ -180,18 +189,18 @@ func handleDLUpdateURL(c *sockr.Ctx) {
 
 func handleDLTorrentDetails(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	id := sockr.PayloadAs[string](c.Payload, "id")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing task id", "message": "missing task id"})
 		return
 	}
 	details, err := engine.Instance.GetTorrentDetails(id)
 	if err != nil {
 		logger.Errorf("[Download] handleDLTorrentDetails: engine.Instance.GetTorrentDetails failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, map[string]any{
@@ -203,19 +212,19 @@ func handleDLTorrentDetails(c *sockr.Ctx) {
 
 func handleDLTorrentFilePriority(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	id := sockr.PayloadAs[string](c.Payload, "id")
 	fileIndex := int(sockr.PayloadInt64(c.Payload, "fileIndex"))
 	priority := sockr.PayloadAs[string](c.Payload, "priority")
 	if id == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing task id"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing task id", "message": "missing task id"})
 		return
 	}
 	if err := engine.Instance.SetTorrentFilePriority(id, fileIndex, priority); err != nil {
 		logger.Errorf("[Download] handleDLTorrentFilePriority: engine.Instance.SetTorrentFilePriority failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, map[string]any{
@@ -227,7 +236,7 @@ func handleDLTorrentFilePriority(c *sockr.Ctx) {
 
 func handleDLTorrentAction(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 	id := sockr.PayloadAs[string](c.Payload, "id")
@@ -244,12 +253,12 @@ func handleDLTorrentAction(c *sockr.Ctx) {
 		trackers = append(trackers, splitNonEmptyLines(trStr)...)
 	}
 	if id == "" || action == "" {
-		c.JSON(http.StatusBadRequest, map[string]any{"error": "missing id or action"})
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing id or action", "message": "missing id or action"})
 		return
 	}
 	if err := engine.Instance.PerformTorrentAction(id, action, trackers); err != nil {
 		logger.Errorf("[Download] handleDLTorrentAction: engine.Instance.PerformTorrentAction failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, map[string]any{
@@ -277,7 +286,7 @@ func handleDLList(c *sockr.Ctx) {
 	allTasks, err := engine.Instance.GetAllTasks()
 	if err != nil {
 		logger.Errorf("[Download] handleDLList: engine.Instance.GetAllTasks failed: %v", err)
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": err.Error(), "message": err.Error()})
 		return
 	}
 	if allTasks == nil {
@@ -312,11 +321,11 @@ func handleDLList(c *sockr.Ctx) {
 			statusCounts["DOWNLOADING"]++
 		case events.StatusQueued:
 			statusCounts["QUEUED"]++
-		case events.StatusPaused, events.StatusPausing:
+		case events.StatusPaused, events.StatusPausing, events.StatusCancelled:
 			statusCounts["PAUSED"]++
 		case events.StatusCompleted:
 			statusCounts["COMPLETED"]++
-		case events.StatusFailed, events.StatusCancelled:
+		case events.StatusFailed:
 			statusCounts["FAILED"]++
 		}
 	}
@@ -342,7 +351,7 @@ func handleDLList(c *sockr.Ctx) {
 					filteredTasks = append(filteredTasks, t)
 				}
 			case "PAUSED":
-				if t.Status == events.StatusPaused || t.Status == events.StatusPausing {
+				if t.Status == events.StatusPaused || t.Status == events.StatusPausing || t.Status == events.StatusCancelled {
 					filteredTasks = append(filteredTasks, t)
 				}
 			case "COMPLETED":
@@ -350,7 +359,7 @@ func handleDLList(c *sockr.Ctx) {
 					filteredTasks = append(filteredTasks, t)
 				}
 			case "FAILED":
-				if t.Status == events.StatusFailed || t.Status == events.StatusCancelled {
+				if t.Status == events.StatusFailed {
 					filteredTasks = append(filteredTasks, t)
 				}
 			}
@@ -391,7 +400,7 @@ func handleDLList(c *sockr.Ctx) {
 
 func handleDLSetLimits(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"error": "DownloadManager not initialized"})
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
 		return
 	}
 

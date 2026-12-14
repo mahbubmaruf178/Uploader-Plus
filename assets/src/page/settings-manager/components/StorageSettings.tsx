@@ -74,8 +74,13 @@ export default function StorageSettings(): JSX.Element {
               </p>
               <input
                 type="text"
-                value={draft().DownloadPath || "UploaderPlus"}
+                value={draft().DownloadPath ?? ""}
                 onInput={(e) => updateDraftField("DownloadPath", e.currentTarget.value)}
+                onBlur={(e) => {
+                  if (!e.currentTarget.value.trim()) {
+                    updateDraftField("DownloadPath", "UploaderPlus");
+                  }
+                }}
                 class="w-full py-2.5 px-3.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 font-mono text-xs focus:border-indigo-500 outline-none"
                 placeholder="UploaderPlus"
               />

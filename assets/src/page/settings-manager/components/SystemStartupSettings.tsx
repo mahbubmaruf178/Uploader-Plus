@@ -1,4 +1,5 @@
-import { Show, createEffect, createSignal, onCleanup, onMount, type JSX } from "solid-js";
+import { Show, createEffect, onCleanup, onMount, type JSX } from "solid-js";
+import { signal } from "@/lib/signal";
 import { Icons } from "@/components/Icons";
 import ws from "@/lib/ws";
 import type { UpdateInfo } from "@/types/app";
@@ -24,22 +25,50 @@ interface UpdateProgressState {
   message?: string;
 }
 
+// Module-level signals preserve unsaved edits and update check state across tab switches
+const startupModeSignal = signal<string>("desktop");
+const startupMinimizedSignal = signal<boolean>(true);
+const startupHostSignal = signal<string>("127.0.0.1");
+const startupPortSignal = signal<number | string>(8080);
+const startupDraftDirtySignal = signal<boolean>(false);
+
+const checkingUpdateSignal = signal<boolean>(false);
+const updateResultSignal = signal<UpdateInfo | null>(null);
+const updateErrorSignal = signal<string | null>(null);
+const updateProgressSignal = signal<UpdateProgressState | null>(null);
+
 export default function SystemStartupSettings(): JSX.Element {
-  const [mode, setMode] = createSignal("desktop");
-  const [minimized, setMinimized] = createSignal(true);
-  const [host, setHost] = createSignal("127.0.0.1");
-  const [port, setPort] = createSignal(8080);
+  const mode = () => startupModeSignal.value;
+  const setMode = (v: string) => {
+    startupModeSignal.value = v;
+    startupDraftDirtySignal.value = true;
+  };
+  const minimized = () => startupMinimizedSignal.value;
+  const setMinimized = (v: boolean) => {
+    startupMinimizedSignal.value = v;
+    startupDraftDirtySignal.value = true;
+  };
+  const host = () => startupHostSignal.value;
+  const setHost = (v: string) => {
+    startupHostSignal.value = v;
+    startupDraftDirtySignal.value = true;
+  };
+  const port = () => startupPortSignal.value;
+  const setPort = (v: number | string) => {
+    startupPortSignal.value = v;
+    startupDraftDirtySignal.value = true;
+  };
 
   // Manual Software Update state
-  const [checkingUpdate, setCheckingUpdate] = createSignal(false);
-  const [updateResult, setUpdateResult] = createSignal<UpdateInfo | null>(null);
-  const [updateError, setUpdateError] = createSignal<string | null>(null);
-  const [updateProgress, setUpdateProgress] = createSignal<UpdateProgressState | null>(null);
+  const checkingUpdate = () => checkingUpdateSignal.value;
+  const updateResult = () => updateResultSignal.value;
+  const updateError = () => updateErrorSignal.value;
+  const updateProgress = () => updateProgressSignal.value;
 
   const onProgress = (payload: any) => {
     const data = payload?.data || payload;
     if (!data) return;
-    setUpdateProgress(data);
+    updateProgressSignal.value = data;
     if (data.stage === "restarting") {
       setTimeout(() => window.location.reload(), 3000);
     }
@@ -58,29 +87,29 @@ export default function SystemStartupSettings(): JSX.Element {
 
   createEffect(() => {
     const info = autostartSignal.value;
-    if (!info) return;
-    if (info.mode) setMode(info.mode);
-    if (typeof info.minimized === "boolean") setMinimized(info.minimized);
-    if (info.host) setHost(info.host);
-    if (info.port) setPort(info.port);
+    if (!info || startupDraftDirtySignal.value) return;
+    if (info.mode) startupModeSignal.value = info.mode;
+    if (typeof info.minimized === "boolean") startupMinimizedSignal.value = info.minimized;
+    if (info.host) startupHostSignal.value = info.host;
+    if (info.port) startupPortSignal.value = info.port;
   });
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate()) return;
-    setCheckingUpdate(true);
-    setUpdateError(null);
-    setUpdateProgress(null);
+    checkingUpdateSignal.value = true;
+    updateErrorSignal.value = null;
+    updateProgressSignal.value = null;
     try {
       const res = await ws.request("system/update-check", { force: true });
       if (res && res.status === "ok") {
-        setUpdateResult(res);
+        updateResultSignal.value = res;
       } else {
-        setUpdateError(res?.message || "Failed to check for updates.");
+        updateErrorSignal.value = res?.message || "Failed to check for updates.";
       }
     } catch (err: any) {
-      setUpdateError(err?.message || "Failed to check for updates.");
+      updateErrorSignal.value = err?.message || "Failed to check for updates.";
     } finally {
-      setCheckingUpdate(false);
+      checkingUpdateSignal.value = false;
     }
   };
 
@@ -94,42 +123,63 @@ export default function SystemStartupSettings(): JSX.Element {
     ) {
       return;
     }
-    setUpdateError(null);
-    setUpdateProgress({
+    updateErrorSignal.value = null;
+    updateProgressSignal.value = {
       stage: "downloading",
       percent: 0,
       message: `Starting download for v${resObj.latest_version}...`,
-    });
+    };
     try {
       const res = await ws.request("system/update-apply", { restart: true });
       if (res && res.status !== "ok") {
-        setUpdateError(res.message || "Update failed.");
-        setUpdateProgress(null);
+        updateErrorSignal.value = res.message || "Update failed.";
+        updateProgressSignal.value = null;
+      } else if (res && res.updated === false) {
+        updateProgressSignal.value = null;
+        updateResultSignal.value = resObj
+          ? { ...resObj, update_available: false }
+          : resObj;
       }
     } catch (err: any) {
-      setUpdateError(err?.message || "Update failed.");
-      setUpdateProgress(null);
+      updateErrorSignal.value = err?.message || "Update failed.";
+      updateProgressSignal.value = null;
     }
   };
 
+  const resolvePort = (): number => {
+    const parsed = Number(port());
+    if (port() === "" || !Number.isFinite(parsed) || parsed < 1) return 8080;
+    return Math.max(1, Math.min(65535, Math.round(parsed)));
+  };
+
   const handleToggle = async (nextEnabled: boolean) => {
+    const cleanHost = host().trim() || "127.0.0.1";
+    const cleanPort = resolvePort();
+    startupHostSignal.value = cleanHost;
+    startupPortSignal.value = cleanPort;
     await updateAutostart({
       enabled: nextEnabled,
       mode: mode(),
       minimized: minimized(),
-      host: host().trim() || "127.0.0.1",
-      port: Number(port()) || 8080,
+      host: cleanHost,
+      port: cleanPort,
     });
+    startupDraftDirtySignal.value = false;
   };
 
   const handleApplyOptions = async () => {
+    const cleanHost = host().trim() || "127.0.0.1";
+    const cleanPort = resolvePort();
+    startupHostSignal.value = cleanHost;
+    startupPortSignal.value = cleanPort;
     await updateAutostart({
       enabled: true,
       mode: mode(),
       minimized: minimized(),
-      host: host().trim() || "127.0.0.1",
-      port: Number(port()) || 8080,
+      host: cleanHost,
+      port: cleanPort,
     });
+    startupDraftDirtySignal.value = false;
   };
 
   const info = () => autostartSignal.value;
@@ -320,8 +370,19 @@ export default function SystemStartupSettings(): JSX.Element {
                   type="number"
                   min={1}
                   max={65535}
-                  value={port()}
-                  onInput={(e) => setPort(Number(e.currentTarget.value) || 8080)}
+                  value={port() ?? ""}
+                  onInput={(e) => {
+                    const raw = e.currentTarget.value;
+                    if (raw === "") {
+                      setPort("");
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (!Number.isNaN(parsed)) {
+                      setPort(parsed);
+                    }
+                  }}
+                  onBlur={() => setPort(resolvePort())}
                   class="w-full py-2 px-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 font-mono text-xs focus:border-indigo-500 outline-none"
                 />
               </div>

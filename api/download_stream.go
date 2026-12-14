@@ -267,11 +267,11 @@ func buildDLStreamPayload() map[string]any {
 		case events.StatusQueued:
 			statusCounts["QUEUED"]++
 			activeTasks = append(activeTasks, t)
-		case events.StatusPaused, events.StatusPausing:
+		case events.StatusPaused, events.StatusPausing, events.StatusCancelled:
 			statusCounts["PAUSED"]++
 		case events.StatusCompleted:
 			statusCounts["COMPLETED"]++
-		case events.StatusFailed, events.StatusCancelled:
+		case events.StatusFailed:
 			statusCounts["FAILED"]++
 		}
 	}

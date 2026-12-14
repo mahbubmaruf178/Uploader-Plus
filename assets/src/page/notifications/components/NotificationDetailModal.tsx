@@ -203,10 +203,12 @@ function NotificationDetailModalContent(props: { log: NotificationItem }): JSX.E
             </div>
 
             {/* Scrollable Content */}
-            <div class="space-y-4 overflow-y-auto pr-1 flex-1 scrollbar-thin">
+            <div class="space-y-4 overflow-y-auto overflow-x-hidden pr-1 flex-1 scrollbar-thin">
               {/* Friendly Description Card */}
-              <div class="bg-slate-900/70 border border-slate-800/80 rounded-2xl p-4">
-                <p class="text-xs sm:text-sm text-slate-200 font-normal leading-relaxed">{f().description}</p>
+              <div class="bg-slate-900/70 border border-slate-800/80 rounded-2xl p-4 overflow-hidden">
+                <p class="text-xs sm:text-sm text-slate-200 font-normal leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                  {f().description}
+                </p>
               </div>
 
               {/* Structured Info Grid */}

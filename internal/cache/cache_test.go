@@ -1,7 +1,9 @@
 package cache
 
 import (
+	"fmt"
 	"testing"
+	"time"
 	"uploaderplus/internal/config"
 )
 
@@ -59,5 +61,43 @@ func TestHostListCacheAndInvalidation(t *testing.T) {
 	}
 	if calls != 3 {
 		t.Fatalf("expected post-invalidation call to increment calls to 3, got %d", calls)
+	}
+}
+
+func TestL1CacheByteCapEviction(t *testing.T) {
+	hostListCacheMu.Lock()
+	clearMemoryCacheLocked()
+	hostListCacheMu.Unlock()
+	defer func() {
+		hostListCacheMu.Lock()
+		clearMemoryCacheLocked()
+		hostListCacheMu.Unlock()
+	}()
+
+	now := time.Now()
+	chunk := make([]byte, 4*1024*1024) // 4 MiB each -> 10 entries = 40 MiB > 32 MiB cap
+	hostListCacheMu.Lock()
+	for i := 0; i < 10; i++ {
+		putMemoryEntryLocked(fmt.Sprintf("k_%d", i), hostListCacheEntry{
+			Hostname:  "test",
+			RawJSON:   chunk,
+			CachedAt:  now.Add(time.Duration(i) * time.Second),
+			ExpiresAt: now.Add(5 * time.Minute),
+		}, now)
+	}
+	totalBytes := hostListCacheBytes
+	entryCount := len(hostListCacheMap)
+	_, hasOldest := hostListCacheMap["k_0"]
+	_, hasNewest := hostListCacheMap["k_9"]
+	hostListCacheMu.Unlock()
+
+	if totalBytes > maxL1CacheBytes {
+		t.Fatalf("L1 cache exceeded 32 MiB cap: got %d bytes", totalBytes)
+	}
+	if entryCount != 8 {
+		t.Fatalf("expected 8 x 4MiB entries retained under 32MiB cap, got %d", entryCount)
+	}
+	if hasOldest || !hasNewest {
+		t.Fatalf("expected oldest entry k_0 evicted and newest k_9 retained (hasOldest=%v hasNewest=%v)", hasOldest, hasNewest)
 	}
 }

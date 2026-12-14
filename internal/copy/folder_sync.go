@@ -54,10 +54,11 @@ type CopyFolderRequest struct {
 	CompareMode  string   `json:"compare_mode,omitempty"`      // size_mtime | size_only | ignore_existing | update_newer
 	DeleteMode   string   `json:"delete_mode,omitempty"`       // never | after | during | before
 	MaxDelete    int      `json:"max_delete,omitempty"`        // abort deletions if extra files exceed MaxDelete (0 = unlimited)
-	Transfers    int      `json:"transfers,omitempty"`         // concurrent file transfers (default 4, max 16)
-	Checkers     int      `json:"checkers,omitempty"`          // concurrent directory checkers (default 4, max 16)
-	MaxRetries   int      `json:"max_retries,omitempty"`       // transient error retry attempts (default 3)
-	DryRun       bool     `json:"dry_run,omitempty"`           // compute diff plan without modifying destination
+	Transfers      int      `json:"transfers,omitempty"`         // concurrent file transfers (default 4, max 16)
+	Checkers       int      `json:"checkers,omitempty"`          // concurrent directory checkers (default 4, max 16)
+	MaxRetries     int      `json:"max_retries,omitempty"`       // transient error retry attempts (default 3)
+	DisableRetries bool     `json:"disable_retries,omitempty"`   // when true, explicitly allow MaxRetries=0
+	DryRun         bool     `json:"dry_run,omitempty"`           // compute diff plan without modifying destination
 	IncludeGlobs []string `json:"include_globs,omitempty"`     // glob patterns to include (e.g. "*.mp4", "*.mkv")
 	ExcludeGlobs []string `json:"exclude_globs,omitempty"`     // glob patterns to exclude (e.g. "*.tmp", ".DS_Store")
 	MinSize      int64    `json:"min_size,omitempty"`          // minimum file size in bytes (0 = no min)
@@ -117,8 +118,9 @@ func NormalizeCopyFolderRequest(req CopyFolderRequest) CopyFolderRequest {
 	}
 	if req.MaxRetries < 0 {
 		req.MaxRetries = 0
+		req.DisableRetries = true
 	}
-	if req.MaxRetries == 0 {
+	if req.MaxRetries == 0 && !req.DisableRetries {
 		req.MaxRetries = 3
 	}
 	if req.MaxRetries > 8 {
@@ -729,7 +731,12 @@ func CopyOrSyncFolderBetweenHosts(ctx context.Context, req CopyFolderRequest, pr
 	if err := checkSourceDownloadSupported(req.SrcHostname); err != nil {
 		return nil, err
 	}
-	return runFolderSync(ctx, req, &liveSyncBackend{}, 400*time.Millisecond, progressCb)
+	summary, err := runFolderSync(ctx, req, &liveSyncBackend{}, 400*time.Millisecond, progressCb)
+	if err == nil && !req.DryRun && summary != nil && (summary.FailedFiles > 0 || len(summary.Errors) > 0) {
+		return summary, fmt.Errorf("folder sync completed with %d failed file(s) / %d error(s): %s",
+			summary.FailedFiles, len(summary.Errors), strings.Join(summary.Errors, "; "))
+	}
+	return summary, err
 }
 
 func runFolderSync(
@@ -868,13 +875,22 @@ func runFolderSync(
 	jobCh := make(chan marchJob, 256)
 	var queueMu sync.Mutex
 	pendingJobs := make([]marchJob, 0, 32)
+	pumpStopped := false
 
 	enqueueMarch := func(j marchJob) {
+		if ctx.Err() != nil {
+			return
+		}
 		marchWG.Add(1)
 		select {
 		case jobCh <- j:
 		default:
 			queueMu.Lock()
+			if pumpStopped || ctx.Err() != nil {
+				queueMu.Unlock()
+				marchWG.Done()
+				return
+			}
 			pendingJobs = append(pendingJobs, j)
 			queueMu.Unlock()
 		}
@@ -892,6 +908,13 @@ func runFolderSync(
 			case <-stopPump:
 				return
 			case <-ctx.Done():
+				queueMu.Lock()
+				pumpStopped = true
+				for range pendingJobs {
+					marchWG.Done()
+				}
+				pendingJobs = nil
+				queueMu.Unlock()
 				return
 			case <-ticker.C:
 				queueMu.Lock()
@@ -902,6 +925,9 @@ func runFolderSync(
 					default:
 						goto nextTick
 					}
+				}
+				if len(pendingJobs) == 0 {
+					pendingJobs = nil
 				}
 			nextTick:
 				queueMu.Unlock()
@@ -1164,7 +1190,7 @@ func runFolderSync(
 			return
 		}
 		if enforceNoIOErrors && (summary.FailedFiles > 0 || len(plan.ListingErrors) > 0) {
-			summary.DeleteSkippedReason = "skipped destination deletions because transfer/listing errors occurred (rclone safety guard)"
+			summary.DeleteSkippedReason = "skipped destination deletions because transfer/listing errors occurred (safety guard)"
 			logger.Warnf("[FolderSync] %s", summary.DeleteSkippedReason)
 			return
 		}
@@ -1380,7 +1406,11 @@ func runFolderSync(
 		emitProgress("canceled", rootName, "Sync canceled")
 		return summary, ctx.Err()
 	}
-	if summary.FailedFiles > 0 && summary.CompletedFiles == 0 && summary.UpdatedFiles == 0 && summary.SkippedFiles == 0 {
+	if len(plan.ListingErrors) > 0 {
+		emitProgress("failed", rootName, "Sync listing failed")
+		return summary, fmt.Errorf("folder sync listing failed (%d error(s)): %s", len(plan.ListingErrors), strings.Join(plan.ListingErrors, "; "))
+	}
+	if summary.FailedFiles > 0 && summary.CompletedFiles == 0 && summary.UpdatedFiles == 0 {
 		emitProgress("failed", rootName, "Sync failed")
 		return summary, fmt.Errorf("folder sync failed (%d error(s)): %s", summary.FailedFiles, strings.Join(summary.Errors, "; "))
 	}

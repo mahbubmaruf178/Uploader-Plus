@@ -144,6 +144,8 @@ func generateCacheKey(method, targetURL string, body []byte) string {
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 
+const maxResponseBodyBytes = 32 * 1024 * 1024 // 32 MiB cap
+
 // Request executes an HTTP request with caching, multipart uploads, and pooled connection transport.
 func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 	var p Params
@@ -154,7 +156,10 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 	if p.Timeout <= 0 {
 		p.Timeout = 30 * time.Second
 	}
-	if p.CacheTTL == 0 && !p.NoCache {
+
+	upperMethod := strings.ToUpper(method)
+	cacheableMethod := (upperMethod == http.MethodGet || upperMethod == http.MethodHead) && len(p.Files) == 0
+	if p.CacheTTL == 0 && !p.NoCache && cacheableMethod {
 		p.CacheTTL = 30 * time.Second
 	}
 
@@ -173,67 +178,92 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 	}
 
 	targetURL := parsedURL.String()
-	upperMethod := strings.ToUpper(method)
 
 	var bodyReader io.Reader
 	var rawBodyBytes []byte
 	contentType := ""
 
 	if len(p.Files) > 0 {
-		buf := &bytes.Buffer{}
-		writer := multipart.NewWriter(buf)
+		pr, pw := io.Pipe()
+		defer pr.Close()
 
-		if p.Data != nil {
-			if v, ok := p.Data.(map[string]string); ok {
-				for field, val := range v {
-					if err := writer.WriteField(field, val); err != nil {
-						logger.Errorf("[Requests] Request: writer.WriteField failed: %v", err)
-						return nil, fmt.Errorf("requests: writing form field %s failed: %w", field, err)
+		writer := multipart.NewWriter(pw)
+		contentType = writer.FormDataContentType()
+		bodyReader = pr
+
+		filesCopy := p.Files
+		dataCopy := p.Data
+		go func() {
+			var writeErr error
+			defer func() {
+				if writeErr != nil {
+					_ = writer.Close()
+					_ = pw.CloseWithError(writeErr)
+				} else if err := writer.Close(); err != nil {
+					logger.Errorf("[Requests] Request: writer.Close failed: %v", err)
+					_ = pw.CloseWithError(fmt.Errorf("requests: closing multipart writer failed: %w", err))
+				} else {
+					_ = pw.Close()
+				}
+			}()
+
+			if dataCopy != nil {
+				if v, ok := dataCopy.(map[string]string); ok {
+					for field, val := range v {
+						if err := writer.WriteField(field, val); err != nil {
+							logger.Errorf("[Requests] Request: writer.WriteField failed: %v", err)
+							writeErr = fmt.Errorf("requests: writing form field %s failed: %w", field, err)
+							return
+						}
 					}
 				}
 			}
-		}
 
-		for fieldName, fileInput := range p.Files {
-			fileBytes := fileInput.Content
-			filename := fileInput.Filename
-
-			if len(fileBytes) == 0 && fileInput.Path != "" {
-				b, err := os.ReadFile(fileInput.Path)
-				if err != nil {
-					logger.Errorf("[Requests] Request: os.ReadFile failed: %v", err)
-					return nil, fmt.Errorf("requests: reading file %s failed: %w", fileInput.Path, err)
-				}
-				fileBytes = b
-				if filename == "" {
+			for fieldName, fileInput := range filesCopy {
+				filename := fileInput.Filename
+				if filename == "" && fileInput.Path != "" {
 					filename = filepath.Base(fileInput.Path)
 				}
+				if filename == "" {
+					filename = "file"
+				}
+
+				if len(fileInput.Content) == 0 && fileInput.Path != "" {
+					f, err := os.Open(fileInput.Path)
+					if err != nil {
+						logger.Errorf("[Requests] Request: os.Open failed: %v", err)
+						writeErr = fmt.Errorf("requests: opening file %s failed: %w", fileInput.Path, err)
+						return
+					}
+					part, err := writer.CreateFormFile(fieldName, filename)
+					if err != nil {
+						_ = f.Close()
+						logger.Errorf("[Requests] Request: writer.CreateFormFile failed: %v", err)
+						writeErr = fmt.Errorf("requests: creating form file field %s failed: %w", fieldName, err)
+						return
+					}
+					if _, err := io.Copy(part, f); err != nil {
+						_ = f.Close()
+						logger.Errorf("[Requests] Request: io.Copy failed: %v", err)
+						writeErr = fmt.Errorf("requests: streaming file content for %s failed: %w", fieldName, err)
+						return
+					}
+					_ = f.Close()
+				} else {
+					part, err := writer.CreateFormFile(fieldName, filename)
+					if err != nil {
+						logger.Errorf("[Requests] Request: writer.CreateFormFile failed: %v", err)
+						writeErr = fmt.Errorf("requests: creating form file field %s failed: %w", fieldName, err)
+						return
+					}
+					if _, err := part.Write(fileInput.Content); err != nil {
+						logger.Errorf("[Requests] Request: part.Write failed: %v", err)
+						writeErr = fmt.Errorf("requests: writing file content for %s failed: %w", fieldName, err)
+						return
+					}
+				}
 			}
-
-			if filename == "" {
-				filename = "file"
-			}
-
-			part, err := writer.CreateFormFile(fieldName, filename)
-			if err != nil {
-				logger.Errorf("[Requests] Request: writer.CreateFormFile failed: %v", err)
-				return nil, fmt.Errorf("requests: creating form file field %s failed: %w", fieldName, err)
-			}
-
-			if _, err := part.Write(fileBytes); err != nil {
-				logger.Errorf("[Requests] Request: part.Write failed: %v", err)
-				return nil, fmt.Errorf("requests: writing file content for %s failed: %w", fieldName, err)
-			}
-		}
-
-		if err := writer.Close(); err != nil {
-			logger.Errorf("[Requests] Request: writer.Close failed: %v", err)
-			return nil, fmt.Errorf("requests: closing multipart writer failed: %w", err)
-		}
-
-		rawBodyBytes = buf.Bytes()
-		bodyReader = bytes.NewReader(rawBodyBytes)
-		contentType = writer.FormDataContentType()
+		}()
 
 	} else if p.JSON != nil {
 		jsonBytes, err := json.Marshal(p.JSON)
@@ -241,17 +271,23 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 			logger.Errorf("[Requests] Request: json.Marshal failed: %v", err)
 			return nil, fmt.Errorf("requests: JSON encoding failed: %w", err)
 		}
-		rawBodyBytes = jsonBytes
+		if cacheableMethod {
+			rawBodyBytes = jsonBytes
+		}
 		bodyReader = bytes.NewReader(jsonBytes)
 		contentType = "application/json; charset=utf-8"
 
 	} else if p.Data != nil {
 		switch v := p.Data.(type) {
 		case string:
-			rawBodyBytes = []byte(v)
+			if cacheableMethod {
+				rawBodyBytes = []byte(v)
+			}
 			bodyReader = strings.NewReader(v)
 		case []byte:
-			rawBodyBytes = v
+			if cacheableMethod {
+				rawBodyBytes = v
+			}
 			bodyReader = bytes.NewReader(v)
 		case map[string]string:
 			formValues := url.Values{}
@@ -259,7 +295,9 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 				formValues.Set(key, val)
 			}
 			encodedForm := formValues.Encode()
-			rawBodyBytes = []byte(encodedForm)
+			if cacheableMethod {
+				rawBodyBytes = []byte(encodedForm)
+			}
 			bodyReader = strings.NewReader(encodedForm)
 			contentType = "application/x-www-form-urlencoded"
 		default:
@@ -267,21 +305,26 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 		}
 	}
 
-	cacheInst := p.Cache
-	if cacheInst == nil {
-		cacheInst = getDefaultCache()
-	}
-
-	cacheKey := p.CacheKey
-	if cacheKey == "" && p.CacheTTL > 0 {
-		cacheKey = generateCacheKey(upperMethod, targetURL, rawBodyBytes)
-	}
-
-	if p.CacheTTL > 0 && !p.NoCache && cacheKey != "" {
-		if cachedResp, found := cacheInst.Get(cacheKey); found {
-			return cachedResp, nil
+	canCache := cacheableMethod && p.CacheTTL > 0 && !p.NoCache
+	var cacheInst KVCache
+	cacheKey := ""
+	if canCache {
+		cacheInst = p.Cache
+		if cacheInst == nil {
+			cacheInst = getDefaultCache()
+		}
+		cacheKey = p.CacheKey
+		if cacheKey == "" {
+			cacheKey = generateCacheKey(upperMethod, targetURL, rawBodyBytes)
+		}
+		rawBodyBytes = nil
+		if cacheKey != "" {
+			if cachedResp, found := cacheInst.Get(cacheKey); found {
+				return cachedResp, nil
+			}
 		}
 	}
+	rawBodyBytes = nil
 
 	ctx := p.Context
 	if ctx == nil {
@@ -312,9 +355,13 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 
 	client := p.Client
 	if client == nil {
-		client = &http.Client{
-			Transport: defaultPooledTransport,
-			Timeout:   p.Timeout,
+		if p.Timeout == defaultPooledClient.Timeout {
+			client = defaultPooledClient
+		} else {
+			client = &http.Client{
+				Transport: defaultPooledTransport,
+				Timeout:   p.Timeout,
+			}
 		}
 	}
 
@@ -325,11 +372,14 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 	}
 	defer resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
 	if err != nil {
 		logger.Errorf("[Requests] Request: io.ReadAll failed: %v", err)
 		return nil, fmt.Errorf("requests: reading response body failed: %w", err)
 	}
+	// Release heavy request/body references on raw response so callers retaining *Response do not pin request buffers.
+	resp.Request = nil
+	resp.Body = http.NoBody
 
 	responseObj := &Response{
 		StatusCode: resp.StatusCode,
@@ -341,7 +391,7 @@ func Request(method string, urlStr string, opts ...Params) (*Response, error) {
 		FromCache:  false,
 	}
 
-	if p.CacheTTL > 0 && cacheKey != "" && responseObj.OK() {
+	if canCache && cacheInst != nil && cacheKey != "" && responseObj.OK() {
 		_ = cacheInst.Set(cacheKey, responseObj, p.CacheTTL)
 	}
 

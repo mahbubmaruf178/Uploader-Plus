@@ -1,11 +1,13 @@
 import { For, Show, createMemo, type JSX } from "solid-js";
 import { Icons, getHostIcon } from "@/components/Icons";
+import { getS3ProviderSpec } from "@/lib/providers";
 import {
   visibleKeysSignal,
-  testingItemSignal,
+  testingItemsSignal,
   searchQuerySignal,
   oauthFlowSignal,
   quotasSignal,
+  quotasLoadingSignal,
   fetchHostQuotas,
   toggleVisibility,
   testConnection,
@@ -30,10 +32,19 @@ export interface HostCardProps {
 
 export function HostCard(props: HostCardProps): JSX.Element {
   const filteredUploads = createMemo(() => {
-    const query = searchQuerySignal.value.toLowerCase();
-    return (props.service.upload || []).filter((u) =>
-      (u.title || "").toLowerCase().includes(query)
-    );
+    const query = searchQuerySignal.value.trim().toLowerCase();
+    if (!query) return props.service.upload || [];
+    return (props.service.upload || []).filter((u) => {
+      if ((u.title || "").toLowerCase().includes(query)) return true;
+      if (props.service.key === "s3") {
+        const sp = getS3ProviderSpec(u.device_id);
+        if (sp.name.toLowerCase().includes(query) || sp.id.toLowerCase().includes(query)) {
+          return true;
+        }
+        if ((u.host || "").toLowerCase().includes(query)) return true;
+      }
+      return false;
+    });
   });
 
   const serviceBadgeColor = () =>
@@ -93,13 +104,20 @@ export function HostCard(props: HostCardProps): JSX.Element {
               {(account) => {
                 const itemKey = () => `${props.service.key}-${account.title}`;
                 const isVisible = () => !!visibleKeysSignal.value[itemKey()];
-                const isTesting = () => testingItemSignal.value === itemKey();
+                const isTesting = () => !!testingItemsSignal.value[itemKey()];
                 const quota = () => quotasSignal.value[itemKey()];
                 const isOAuthHost = () =>
                   props.service.key === "google_drive" ||
                   props.service.key === "onedrive" ||
                   props.service.key === "dropbox" ||
                   props.service.key === "pcloud";
+
+                const isS3Family = () =>
+                  props.service.key === "s3" ||
+                  props.service.key === "cloudflare_r2" ||
+                  props.service.key === "storj";
+                const s3Spec = () =>
+                  props.service.key === "s3" ? getS3ProviderSpec(account.device_id) : null;
 
                 return (
                   <div class="p-4 rounded-xl bg-slate-950/60 border border-slate-850 hover:border-slate-750 transition-all flex flex-col justify-between space-y-4">
@@ -112,6 +130,13 @@ export function HostCard(props: HostCardProps): JSX.Element {
                         <h3 class="text-sm font-bold text-slate-200 truncate" title={account.title}>
                           {account.title}
                         </h3>
+                        <Show when={s3Spec()}>
+                          {(spec) => (
+                            <span class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/25 shrink-0">
+                              {spec().name}
+                            </span>
+                          )}
+                        </Show>
                       </div>
 
                       <div class="flex items-center gap-1">
@@ -184,9 +209,22 @@ export function HostCard(props: HostCardProps): JSX.Element {
 
                     {/* Credentials Details */}
                     <div class="space-y-2 bg-slate-900/60 p-3 rounded-lg border border-slate-800 text-xs font-mono">
-                      <Show when={account.api_key !== undefined}>
+                      <Show when={account.host}>
                         <div class="flex items-center justify-between gap-2">
-                          <span class="text-slate-500 text-[10px] uppercase font-bold">API Key:</span>
+                          <span class="text-slate-500 text-[10px] uppercase font-bold">
+                            {isS3Family() ? "Endpoint:" : "Host:"}
+                          </span>
+                          <span class="text-slate-300 truncate max-w-[200px]" title={account.host}>
+                            {account.host}
+                          </span>
+                        </div>
+                      </Show>
+
+                      <Show when={account.api_key && String(account.api_key).trim().length > 0}>
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-slate-500 text-[10px] uppercase font-bold">
+                            {isS3Family() ? "Access Key:" : "API Key:"}
+                          </span>
                           <div class="flex items-center gap-1.5 overflow-hidden">
                             <span class="text-slate-300 truncate max-w-[160px]">
                               {isVisible()
@@ -222,7 +260,9 @@ export function HostCard(props: HostCardProps): JSX.Element {
 
                       <Show when={account.pass}>
                         <div class="flex items-center justify-between gap-2">
-                          <span class="text-slate-500 text-[10px] uppercase font-bold">Pass:</span>
+                          <span class="text-slate-500 text-[10px] uppercase font-bold">
+                            {isS3Family() ? "Secret Key:" : "Pass:"}
+                          </span>
                           <div class="flex items-center gap-1.5 overflow-hidden">
                             <span class="text-slate-300 truncate max-w-[160px]">
                               {isVisible()
@@ -247,18 +287,42 @@ export function HostCard(props: HostCardProps): JSX.Element {
                           <span class="text-slate-500 text-[10px] uppercase font-bold">
                             Refresh Token:
                           </span>
-                          <span class="text-slate-300 truncate max-w-[160px]">
-                            {isVisible() ? account.refresh_token : "•".repeat(16)}
-                          </span>
+                          <div class="flex items-center gap-1.5 overflow-hidden">
+                            <span class="text-slate-300 truncate max-w-[160px]">
+                              {isVisible() ? account.refresh_token : "•".repeat(16)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleVisibility(itemKey())}
+                              class="text-slate-500 hover:text-slate-300 transition-colors p-0.5 cursor-pointer"
+                              title={isVisible() ? "Hide Refresh Token" : "Show Refresh Token"}
+                            >
+                              {isVisible()
+                                ? Icons.eyeOff("w-3.5 h-3.5")
+                                : Icons.eye("w-3.5 h-3.5")}
+                            </button>
+                          </div>
                         </div>
                       </Show>
 
                       <Show when={account.cookie}>
                         <div class="flex items-center justify-between gap-2">
                           <span class="text-slate-500 text-[10px] uppercase font-bold">Cookie:</span>
-                          <span class="text-slate-300 truncate max-w-[160px]">
-                            {isVisible() ? account.cookie : "•".repeat(16)}
-                          </span>
+                          <div class="flex items-center gap-1.5 overflow-hidden">
+                            <span class="text-slate-300 truncate max-w-[160px]">
+                              {isVisible() ? account.cookie : "•".repeat(16)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => toggleVisibility(itemKey())}
+                              class="text-slate-500 hover:text-slate-300 transition-colors p-0.5 cursor-pointer"
+                              title={isVisible() ? "Hide Cookie" : "Show Cookie"}
+                            >
+                              {isVisible()
+                                ? Icons.eyeOff("w-3.5 h-3.5")
+                                : Icons.eye("w-3.5 h-3.5")}
+                            </button>
+                          </div>
                         </div>
                       </Show>
 
@@ -269,10 +333,19 @@ export function HostCard(props: HostCardProps): JSX.Element {
                         </div>
                       </Show>
 
+                      <Show when={props.service.key === "s3" && account.two_fa}>
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-slate-500 text-[10px] uppercase font-bold">
+                            Location / Region:
+                          </span>
+                          <span class="text-slate-300 truncate max-w-[180px]">{account.two_fa}</span>
+                        </div>
+                      </Show>
+
                       <Show when={account.root_folder_id}>
                         <div class="flex items-center justify-between gap-2">
                           <span class="text-slate-500 text-[10px] uppercase font-bold">
-                            Root Folder:
+                            {isS3Family() ? "Bucket / Prefix:" : "Root Folder:"}
                           </span>
                           <span class="text-slate-300 truncate max-w-[180px]">
                             {account.root_folder_id}
@@ -287,6 +360,39 @@ export function HostCard(props: HostCardProps): JSX.Element {
                         const qv = quota();
                         return qv && qv.supported && qv.total_bytes > 0 ? qv : null;
                       })()}
+                      fallback={
+                        <Show
+                          when={(() => {
+                            const qv = quota();
+                            return qv && qv.supported && qv.error ? qv : null;
+                          })()}
+                        >
+                          {(qErr) => (
+                            <div
+                              class="bg-slate-900/50 px-2.5 py-2 rounded-lg border border-slate-800/70 flex items-center justify-between text-[11px]"
+                              title={qErr().error}
+                            >
+                              <span class="text-slate-500">Quota unavailable</span>
+                              <button
+                                type="button"
+                                disabled={quotasLoadingSignal.value}
+                                onClick={() => void fetchHostQuotas(true)}
+                                class="text-slate-500 hover:text-indigo-400 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                                title={qErr().error || "Retry cloud storage quota"}
+                              >
+                                <span
+                                  class={
+                                    quotasLoadingSignal.value ? "animate-spin inline-flex" : "inline-flex"
+                                  }
+                                >
+                                  {Icons.refresh("w-3 h-3")}
+                                </span>
+                                <span class="text-[10px]">Retry</span>
+                              </button>
+                            </div>
+                          )}
+                        </Show>
+                      }
                     >
                       {(q) => (
                         <div class="bg-slate-900/70 p-2.5 rounded-lg border border-slate-800/80 space-y-1.5">
@@ -299,11 +405,20 @@ export function HostCard(props: HostCardProps): JSX.Element {
                               </span>
                               <button
                                 type="button"
+                                disabled={quotasLoadingSignal.value}
                                 onClick={() => void fetchHostQuotas(true)}
-                                class="text-slate-500 hover:text-indigo-400 cursor-pointer"
+                                class="text-slate-500 hover:text-indigo-400 disabled:opacity-50 cursor-pointer"
                                 title="Refresh cloud storage quota"
                               >
-                                {Icons.refresh("w-3 h-3")}
+                                <span
+                                  class={
+                                    quotasLoadingSignal.value
+                                      ? "animate-spin inline-flex text-indigo-400"
+                                      : "inline-flex"
+                                  }
+                                >
+                                  {Icons.refresh("w-3 h-3")}
+                                </span>
                               </button>
                             </div>
                           </div>

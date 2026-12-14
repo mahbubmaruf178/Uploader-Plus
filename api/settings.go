@@ -13,6 +13,7 @@ import (
 
 	"uploaderplus/internal/automotion"
 	"uploaderplus/internal/config"
+	"uploaderplus/internal/notifications"
 	"uploaderplus/internal/persistence"
 	"uploaderplus/internal/uploadqueue"
 	"uploaderplus/pkg/logger"
@@ -84,6 +85,7 @@ func handleSettingsSave(c *sockr.Ctx) {
 	if currentCfg != nil {
 		updated = *currentCfg
 	}
+	prevCfg := updated
 
 	// 1. Storage & General
 	if val := sockr.PayloadAs[string](c.Payload, "DownloadPath"); val != "" {
@@ -229,17 +231,51 @@ func handleSettingsSave(c *sockr.Ctx) {
 		automotion.Instance.SetMaxActiveUploads(updated.MaxActiveUploads)
 	}
 	uploadqueue.Global.SetLimit(updated.MaxActiveUploads)
-	if updated.CustomTrackers != "" {
-		torrentengine.AddCustomTrackers([]string{updated.CustomTrackers})
+	if strings.TrimSpace(updated.CustomTrackers) != "" {
+		torrentengine.SetCustomTrackers([]string{updated.CustomTrackers})
+	} else {
+		torrentengine.SetCustomTrackers(nil)
 	}
 
 	logger.Infof("[Settings] Configuration updated successfully: DownloadPath=%q, MaxActiveDownloads=%d, MaxActiveUploads=%d, DefaultConns=%d, Limits=(DL:%d, UL:%d)",
 		updated.DownloadPath, updated.MaxActiveDownloads, updated.MaxActiveUploads, updated.DefaultConnections, updated.GlobalDownloadLimit, updated.GlobalUploadLimit)
 
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeverityInfo,
+		Title:       "Settings Updated",
+		Message:     fmt.Sprintf("Saved global settings (Download Path: %s, Max DL: %d, Max UL: %d).", updated.DownloadPath, updated.MaxActiveDownloads, updated.MaxActiveUploads),
+		ActionLabel: "Open Settings",
+		ActionHref:  "/settings",
+		Metadata: map[string]any{
+			"resource":             "settings",
+			"action":               "edit",
+			"download_path":        updated.DownloadPath,
+			"max_active_downloads": updated.MaxActiveDownloads,
+			"max_active_uploads":   updated.MaxActiveUploads,
+		},
+	})
+
+	torrentChanged := updated.TorrentPort != prevCfg.TorrentPort ||
+		updated.EnableDHT != prevCfg.EnableDHT ||
+		updated.EnableUTP != prevCfg.EnableUTP ||
+		updated.EnablePEX != prevCfg.EnablePEX ||
+		updated.EnableUPnP != prevCfg.EnableUPnP ||
+		updated.MaxPeersPerTorrent != prevCfg.MaxPeersPerTorrent ||
+		updated.AllowSeeding != prevCfg.AllowSeeding ||
+		updated.CustomTrackers != prevCfg.CustomTrackers
+
+	saveMsg := "Configuration saved and applied successfully"
+	if torrentChanged {
+		saveMsg = "Configuration saved. BitTorrent engine changes take effect after restarting the app."
+	}
+
 	safeUpdated := sanitizeSettingsForUI(updated)
 	c.Write(sockr.Msg{
 		"status":                "ok",
-		"message":               "Configuration saved and applied successfully",
+		"message":               saveMsg,
+		"restart_required":      torrentChanged,
 		"settings":              safeUpdated,
 		"resolved_download_dir": dlDir,
 	})
@@ -290,6 +326,20 @@ func handleSettingsReset(c *sockr.Ctx) {
 	uploadqueue.Global.SetLimit(def.MaxActiveUploads)
 
 	logger.Infof("[Settings] System configuration reset to factory defaults")
+
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeverityWarning,
+		Title:       "Settings Reset to Defaults",
+		Message:     "System settings were restored to factory defaults.",
+		ActionLabel: "Open Settings",
+		ActionHref:  "/settings",
+		Metadata: map[string]any{
+			"resource": "settings",
+			"action":   "reset",
+		},
+	})
 
 	safeDef := sanitizeSettingsForUI(def)
 	c.Write(sockr.Msg{

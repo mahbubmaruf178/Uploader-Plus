@@ -206,17 +206,28 @@ export default function SecuritySettings(): JSX.Element {
               <span class="text-[10px] uppercase font-bold text-slate-400 tracking-wider block mb-1">
                 Active Session
               </span>
-              <span class="font-semibold text-emerald-400 text-xs">Authenticated</span>
+              <Show
+                when={authRequiredSignal.value}
+                fallback={
+                  <span class="font-semibold text-amber-400 text-xs">
+                    Open Access (No Lock Enabled)
+                  </span>
+                }
+              >
+                <span class="font-semibold text-emerald-400 text-xs">Authenticated</span>
+              </Show>
             </div>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/30 text-slate-300 hover:text-rose-300 text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
-              title="Lock console and sign out"
-            >
-              {Icons.lock("w-3 h-3")}
-              <span>Lock</span>
-            </button>
+            <Show when={authRequiredSignal.value}>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-500/15 border border-slate-700 hover:border-rose-500/30 text-slate-300 hover:text-rose-300 text-[11px] font-bold transition-all cursor-pointer inline-flex items-center gap-1.5"
+                title="Lock console and sign out"
+              >
+                {Icons.lock("w-3 h-3")}
+                <span>Lock</span>
+              </button>
+            </Show>
           </div>
         </div>
 

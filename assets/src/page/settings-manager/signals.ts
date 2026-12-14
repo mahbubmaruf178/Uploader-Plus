@@ -43,6 +43,8 @@ export const testResultSignal = signal<WSResponse | null>(null);
 export const testLogsSignal = signal<DiagnosticTestLog[]>([]);
 export const latencySignal = signal<number | null>(null);
 
+const MAX_TEST_LOGS = 50;
+
 let testStartTime: number | null = null;
 
 // True if draft has been modified compared to confirmed server settings
@@ -103,8 +105,26 @@ export const saveCurrentSettings = async (): Promise<void> => {
   savingSignal.value = true;
   saveStatusSignal.value = null;
 
+  const clampInt = (val: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(val);
+    if (val === "" || val === null || val === undefined || !Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+
+  const payload: AppSettings = {
+    ...draft,
+    DownloadPath: String(draft.DownloadPath ?? "").trim() || "UploaderPlus",
+    UserAgent: String(draft.UserAgent ?? "").trim() || "UploaderPlus/2.0",
+    MaxActiveDownloads: clampInt(draft.MaxActiveDownloads, 1, 50, 5),
+    MaxActiveUploads: clampInt(draft.MaxActiveUploads, 1, 30, 5),
+    Timeout: clampInt(draft.Timeout, 5, 300, 30),
+    ResponseHeaderTimeout: clampInt(draft.ResponseHeaderTimeout, 2, 120, 15),
+    IdleConnTimeout: clampInt(draft.IdleConnTimeout, 10, 600, 90),
+    TorrentPort: clampInt(draft.TorrentPort, 0, 65535, 0),
+  };
+
   try {
-    const res = await ws.request("settings/save", draft);
+    const res = await ws.request("settings/save", payload);
     if (res && res.status === "ok") {
       batch(() => {
         settingsSignal.value = res.settings;
@@ -188,6 +208,12 @@ export const triggerTest = async (): Promise<void> => {
     batch(() => {
       latencySignal.value = elapsed;
       testResultSignal.value = data;
+      if (data?.status === "ok" && data.system) {
+        systemInfoSignal.value = data.system;
+      }
+      if (data?.status === "ok" && data.disk) {
+        diskInfoSignal.value = data.disk;
+      }
       testLogsSignal.value = [
         {
           id: Math.random().toString(36).slice(2, 11),
@@ -197,7 +223,7 @@ export const triggerTest = async (): Promise<void> => {
           message: data?.message || "Test completed",
         },
         ...testLogsSignal.value,
-      ];
+      ].slice(0, MAX_TEST_LOGS);
     });
   } catch (err: any) {
     const endTime = performance.now();
@@ -211,7 +237,7 @@ export const triggerTest = async (): Promise<void> => {
         message: err?.message || "Connection test failed",
       },
       ...testLogsSignal.value,
-    ];
+    ].slice(0, MAX_TEST_LOGS);
   } finally {
     testRunningSignal.value = false;
   }

@@ -59,13 +59,26 @@ export default function BandwidthLimitsSettings(): JSX.Element {
                       type="number"
                       min={1}
                       max={50}
-                      value={draft().MaxActiveDownloads ?? 5}
-                      onInput={(e) =>
-                        updateDraftField(
-                          "MaxActiveDownloads",
-                          Math.max(1, Math.min(50, Number(e.currentTarget.value) || 5))
-                        )
-                      }
+                      value={draft().MaxActiveDownloads ?? ""}
+                      onInput={(e) => {
+                        const raw = e.currentTarget.value;
+                        if (raw === "") {
+                          updateDraftField("MaxActiveDownloads", "");
+                          return;
+                        }
+                        const parsed = Number(raw);
+                        if (!Number.isNaN(parsed)) {
+                          updateDraftField("MaxActiveDownloads", parsed);
+                        }
+                      }}
+                      onBlur={(e) => {
+                        const parsed = Number(e.currentTarget.value);
+                        const clamped =
+                          Number.isFinite(parsed) && parsed > 0
+                            ? Math.max(1, Math.min(50, Math.round(parsed)))
+                            : 5;
+                        updateDraftField("MaxActiveDownloads", clamped);
+                      }}
                       class="w-14 text-center text-sm font-mono font-bold text-indigo-400 px-1.5 py-0.5 rounded-lg bg-slate-950 border border-slate-800 outline-none focus:border-indigo-500"
                     />
                     <span class="text-xs text-slate-400 font-medium">tasks</span>
@@ -77,7 +90,7 @@ export default function BandwidthLimitsSettings(): JSX.Element {
                     type="range"
                     min={1}
                     max={50}
-                    value={draft().MaxActiveDownloads ?? 5}
+                    value={Number(draft().MaxActiveDownloads) || 5}
                     onInput={(e) =>
                       updateDraftField("MaxActiveDownloads", Number(e.currentTarget.value))
                     }
@@ -129,13 +142,26 @@ export default function BandwidthLimitsSettings(): JSX.Element {
                       type="number"
                       min={1}
                       max={30}
-                      value={draft().MaxActiveUploads ?? 5}
-                      onInput={(e) =>
-                        updateDraftField(
-                          "MaxActiveUploads",
-                          Math.max(1, Math.min(30, Number(e.currentTarget.value) || 5))
-                        )
-                      }
+                      value={draft().MaxActiveUploads ?? ""}
+                      onInput={(e) => {
+                        const raw = e.currentTarget.value;
+                        if (raw === "") {
+                          updateDraftField("MaxActiveUploads", "");
+                          return;
+                        }
+                        const parsed = Number(raw);
+                        if (!Number.isNaN(parsed)) {
+                          updateDraftField("MaxActiveUploads", parsed);
+                        }
+                      }}
+                      onBlur={(e) => {
+                        const parsed = Number(e.currentTarget.value);
+                        const clamped =
+                          Number.isFinite(parsed) && parsed > 0
+                            ? Math.max(1, Math.min(30, Math.round(parsed)))
+                            : 5;
+                        updateDraftField("MaxActiveUploads", clamped);
+                      }}
                       class="w-14 text-center text-sm font-mono font-bold text-indigo-400 px-1.5 py-0.5 rounded-lg bg-slate-950 border border-slate-800 outline-none focus:border-indigo-500"
                     />
                     <span class="text-xs text-slate-400 font-medium">tasks</span>
@@ -147,7 +173,7 @@ export default function BandwidthLimitsSettings(): JSX.Element {
                     type="range"
                     min={1}
                     max={30}
-                    value={draft().MaxActiveUploads ?? 5}
+                    value={Number(draft().MaxActiveUploads) || 5}
                     onInput={(e) =>
                       updateDraftField("MaxActiveUploads", Number(e.currentTarget.value))
                     }

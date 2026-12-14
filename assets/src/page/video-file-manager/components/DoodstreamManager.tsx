@@ -13,6 +13,8 @@ import { showAlert, showConfirm, showPrompt } from "@/lib/dialog";
 import ws from "@/lib/ws";
 import {
   formatBytes,
+  formatCreatedAt,
+  formatDuration,
   formatSpeed,
   loadFavoritesSet,
   saveFavoritesSet,
@@ -114,7 +116,9 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
   const [showUploadModal, setShowUploadModal] = createSignal(false);
   const [syncFolderTarget, setSyncFolderTarget] = createSignal<RemoteItem | null>(null);
   const [activeFolderTaskId, setActiveFolderTaskId] = createSignal<string | null>(null);
+  const [batchDeleting, setBatchDeleting] = createSignal(false);
 
+  let loadSeq = 0;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -133,8 +137,10 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
   });
 
   const load = (fldID: string, noCache = false, pageToken = "") => {
+    const seq = ++loadSeq;
     const cleanToken = (pageToken || "").trim();
-    if (cleanToken) {
+    const appending = Boolean(cleanToken);
+    if (appending) {
       setLoadingMore(true);
     } else {
       setLoading(true);
@@ -145,13 +151,86 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     }
     setError(null);
     const cleanID = fldID !== undefined && fldID !== null ? String(fldID) : "";
-    ws.send(`host/${hostname()}-files`, {
-      title: accountTitle(),
-      fld_id: cleanID,
-      folder_id: cleanID,
-      page_token: cleanToken,
-      no_cache: noCache,
-    });
+    const reqHost = hostname();
+    const reqTitle = accountTitle();
+    void ws
+      .request(
+        `host/${reqHost}-files`,
+        {
+          title: reqTitle,
+          fld_id: cleanID,
+          folder_id: cleanID,
+          page_token: cleanToken,
+          no_cache: noCache,
+        },
+        30000
+      )
+      .then((data: any) => {
+        if (seq !== loadSeq) return;
+        setLoading(false);
+        setLoadingMore(false);
+        if (!data || data.status === "error") {
+          setError(data?.message || "Failed to load folder");
+          return;
+        }
+
+        let nextFolders: RemoteItem[] = [];
+        let nextFiles: RemoteItem[] = [];
+        if (Array.isArray(data.list)) {
+          for (const item of data.list as RemoteItem[]) {
+            if (item?.type === "folder") {
+              nextFolders.push(item);
+            } else {
+              nextFiles.push(item);
+            }
+          }
+        } else {
+          const r = data.data?.result || data.data || {};
+          nextFolders = Array.isArray(r.folders) ? r.folders : [];
+          nextFiles = Array.isArray(r.files) ? r.files : [];
+        }
+
+        const pg = data.pagination || data.data?.pagination || {};
+        const tok = typeof pg.next_token === "string" ? pg.next_token.trim() : "";
+        setNextToken(tok);
+        setHasMore(Boolean(pg.has_more && tok));
+
+        if (appending) {
+          setFolders((prev) => {
+            const seen = new Set(prev.map((x) => resolveItemID(x) || x.name || ""));
+            const merged = [...prev];
+            for (const f of nextFolders) {
+              const k = resolveItemID(f) || f.name || "";
+              if (!k || !seen.has(k)) {
+                if (k) seen.add(k);
+                merged.push(f);
+              }
+            }
+            return merged;
+          });
+          setFiles((prev) => {
+            const seen = new Set(prev.map((x) => resolveItemID(x) || x.name || x.title || ""));
+            const merged = [...prev];
+            for (const f of nextFiles) {
+              const k = resolveItemID(f) || f.name || f.title || "";
+              if (!k || !seen.has(k)) {
+                if (k) seen.add(k);
+                merged.push(f);
+              }
+            }
+            return merged;
+          });
+        } else {
+          setFolders(nextFolders);
+          setFiles(nextFiles);
+        }
+      })
+      .catch((err: any) => {
+        if (seq !== loadSeq) return;
+        setLoading(false);
+        setLoadingMore(false);
+        setError(err?.message || "Failed to load folder");
+      });
   };
 
   const loadMore = () => {
@@ -189,68 +268,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     // Track accountTitle too so listeners re-bind cleanly if account changes
     void accountTitle();
 
-    const handler = (data: any) => {
-      const appending = loadingMore();
-      setLoading(false);
-      setLoadingMore(false);
-      if (data.status === "error") {
-        setError(data.message);
-        return;
-      }
-
-      let nextFolders: RemoteItem[] = [];
-      let nextFiles: RemoteItem[] = [];
-      if (Array.isArray(data.list)) {
-        for (const item of data.list as RemoteItem[]) {
-          if (item?.type === "folder") {
-            nextFolders.push(item);
-          } else {
-            nextFiles.push(item);
-          }
-        }
-      } else {
-        const r = data.data?.result || data.data || {};
-        nextFolders = Array.isArray(r.folders) ? r.folders : [];
-        nextFiles = Array.isArray(r.files) ? r.files : [];
-      }
-
-      const pg = data.pagination || data.data?.pagination || {};
-      const tok = typeof pg.next_token === "string" ? pg.next_token.trim() : "";
-      setNextToken(tok);
-      setHasMore(Boolean(pg.has_more && tok));
-
-      if (appending) {
-        setFolders((prev) => {
-          const seen = new Set(prev.map((x) => resolveItemID(x) || x.name || ""));
-          const merged = [...prev];
-          for (const f of nextFolders) {
-            const k = resolveItemID(f) || f.name || "";
-            if (!k || !seen.has(k)) {
-              if (k) seen.add(k);
-              merged.push(f);
-            }
-          }
-          return merged;
-        });
-        setFiles((prev) => {
-          const seen = new Set(prev.map((x) => resolveItemID(x) || x.name || x.title || ""));
-          const merged = [...prev];
-          for (const f of nextFiles) {
-            const k = resolveItemID(f) || f.name || f.title || "";
-            if (!k || !seen.has(k)) {
-              if (k) seen.add(k);
-              merged.push(f);
-            }
-          }
-          return merged;
-        });
-      } else {
-        setFolders(nextFolders);
-        setFiles(nextFiles);
-      }
-    };
-    ws.on(`host/${h}-files`, handler);
-
     const createFolderHandler = (data: any) => {
       if (data.status === "error") {
         void showAlert({ title: "Create Folder Failed", message: data.message, variant: "error" });
@@ -262,6 +279,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     ws.on(`host/${h}-createfolder`, createFolderHandler);
 
     const deleteHandler = (data: any) => {
+      if (batchDeleting()) return;
       if (data.status === "error") {
         void showAlert({ title: "Delete Failed", message: data.message, variant: "error" });
         setLoading(false);
@@ -292,7 +310,15 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       if (data?.status === "error") {
         setError(data.message || "Cross-host copy failed");
         showToast(`Copy failed: ${data.message || "Unknown error"}`);
+      } else if (data?.status === "cancelled") {
+        showToast(data?.message || "Transfer canceled");
       } else {
+        if ((data?.mode === "cut" || data?.mode === "move") && !data?.warning) {
+          const clip = clipboardItem();
+          if (clip && clip.mode === "cut") {
+            setClipboardItem(null);
+          }
+        }
         showToast(data?.message || "File copied successfully");
         reload();
       }
@@ -321,6 +347,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       });
     };
     const copyFolderDoneHandler = (data: any) => {
+      if (data?.started || data?.dry_run) return;
       setCopyStatus(null);
       setActiveFolderTaskId(null);
       if (data?.status === "error") {
@@ -337,7 +364,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     ws.on("host/copyfolder", copyFolderDoneHandler);
 
     onCleanup(() => {
-      ws.off(`host/${h}-files`, handler);
       ws.off(`host/${h}-createfolder`, createFolderHandler);
       ws.off(`host/${h}-deletefile`, deleteHandler);
       ws.off(`host/${h}-deletefolder`, deleteHandler);
@@ -452,13 +478,15 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       }
       if (field === "size") {
         return (
-          (parseInt(String(a.size || a.length || 0), 10) -
-            parseInt(String(b.size || b.length || 0), 10)) *
-          dirMul
+          (parseInt(String(a.size || 0), 10) - parseInt(String(b.size || 0), 10)) * dirMul
         );
       }
       if (field === "uploaded") {
-        return String(a.uploaded || "").localeCompare(String(b.uploaded || "")) * dirMul;
+        return (
+          String(a.uploaded ?? a.created_at ?? "").localeCompare(
+            String(b.uploaded ?? b.created_at ?? "")
+          ) * dirMul
+        );
       }
       const nameA = a.title || a.name || a.file_code || "";
       const nameB = b.title || b.name || b.file_code || "";
@@ -526,6 +554,58 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       }
       return next;
     });
+  };
+
+  const deleteSelectedItems = async () => {
+    const selKeys = selected();
+    if (selKeys.size === 0 || batchDeleting()) return;
+    const targets = allItems().filter((it) => selKeys.has(it._key || ""));
+    if (targets.length === 0) return;
+
+    const confirmed = await showConfirm({
+      title: `Delete ${targets.length} Selected Item(s)`,
+      message: `Are you sure you want to permanently delete ${targets.length} selected item(s) from ${hostname()}?`,
+      confirmText: `Delete (${targets.length})`,
+      variant: "danger",
+    });
+    if (!confirmed) return;
+
+    setBatchDeleting(true);
+    let deletedCount = 0;
+    let failedCount = 0;
+    let firstErr = "";
+    try {
+      for (const item of targets) {
+        const route =
+          item._type === "folder"
+            ? `host/${hostname()}-deletefolder`
+            : `host/${hostname()}-deletefile`;
+        const id = resolveItemID(item);
+        const payload =
+          item._type === "folder"
+            ? { title: accountTitle(), folder_id: id, fld_id: id }
+            : { title: accountTitle(), file_id: id };
+        const res = await ws.request(route, payload, 20000);
+        if (res?.status === "ok") {
+          deletedCount++;
+        } else {
+          failedCount++;
+          if (!firstErr) firstErr = res?.message || "Delete failed";
+        }
+      }
+    } finally {
+      setBatchDeleting(false);
+    }
+
+    setSelected(new Set<string>());
+    reload();
+    if (failedCount > 0) {
+      showToast(
+        `Deleted ${deletedCount} item(s), ${failedCount} failed${firstErr ? ` (${firstErr})` : ""}`
+      );
+    } else {
+      showToast(`Deleted ${deletedCount} selected item(s)`);
+    }
   };
 
   const openContextMenuAt = (e: MouseEvent, item: RemoteItem) => {
@@ -627,7 +707,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       dst_title: accountTitle(),
       dst_folder_id: targetFolderID || "",
     });
-    if (clip.mode === "cut") setClipboardItem(null);
   };
 
   const handleCopyToHost = (item: RemoteItem, targetAccount: CloudAccountEntry) => {
@@ -679,13 +758,17 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     const downloadUrl = resolveItemShareURL(hostname(), item);
     showToast(`Sending "${fileName}" to Download Manager...`);
     try {
-      const res = await ws.request("host/download-to-local", {
-        hostname: hostname(),
-        title: accountTitle(),
-        file_id: fileId,
-        file_name: fileName,
-        download_url: downloadUrl,
-      });
+      const res = await ws.request(
+        "host/download-to-local",
+        {
+          hostname: hostname(),
+          title: accountTitle(),
+          file_id: fileId,
+          file_name: fileName,
+          download_url: downloadUrl,
+        },
+        45000
+      );
       if (res?.status === "ok") {
         showToast(res.message || `Queued "${fileName}" in Download Manager`);
       } else if (res?.status === "exists") {
@@ -696,14 +779,18 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
           variant: "warning",
         });
         if (overwrite) {
-          const retryRes = await ws.request("host/download-to-local", {
-            hostname: hostname(),
-            title: accountTitle(),
-            file_id: fileId,
-            file_name: fileName,
-            download_url: downloadUrl,
-            force: true,
-          });
+          const retryRes = await ws.request(
+            "host/download-to-local",
+            {
+              hostname: hostname(),
+              title: accountTitle(),
+              file_id: fileId,
+              file_name: fileName,
+              download_url: downloadUrl,
+              force: true,
+            },
+            45000
+          );
           if (retryRes?.status === "ok") {
             showToast(retryRes.message || `Queued "${fileName}" in Download Manager`);
           } else {
@@ -715,9 +802,12 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
           }
         }
       } else {
+        const errMsg = res?.message || "Failed to start download";
         void showAlert({
-          title: "Cloud Download Not Supported",
-          message: res?.message || "Failed to start download",
+          title: /not supported/i.test(errMsg)
+            ? "Cloud Download Not Supported"
+            : "Cloud Download Failed",
+          message: errMsg,
           variant: "error",
         });
       }
@@ -732,11 +822,20 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
 
   const handleShareAction = (mode: "link" | "embed" | "id" | "open", item: RemoteItem) => {
     const url = resolveItemShareURL(hostname(), item);
+    const hasHttpUrl = /^https?:\/\//i.test(url);
     const id = resolveItemID(item);
     if (mode === "link") {
-      void navigator.clipboard?.writeText(url || id);
+      if (!hasHttpUrl) {
+        showToast("No shareable link available for this item");
+        return;
+      }
+      void navigator.clipboard?.writeText(url);
       showToast("Share link copied to clipboard");
     } else if (mode === "embed") {
+      if (!hasHttpUrl) {
+        showToast("No embed URL available for this item");
+        return;
+      }
       const embedCode = `<iframe src="${url}" width="640" height="360" frameborder="0" allowfullscreen></iframe>`;
       void navigator.clipboard?.writeText(embedCode);
       showToast("Embed HTML copied to clipboard");
@@ -744,7 +843,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       void navigator.clipboard?.writeText(id);
       showToast(`Copied ID: ${id}`);
     } else if (mode === "open") {
-      if (/^https?:\/\//i.test(url)) {
+      if (hasHttpUrl) {
         window.open(url, "_blank", "noopener,noreferrer");
       } else {
         setPreviewTarget(item);
@@ -919,6 +1018,33 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
         </div>
       </div>
 
+      <Show when={selected().size > 0}>
+        <div style="margin:8px 16px 0;padding:8px 14px;background:rgba(15,23,42,0.85);border:1px solid rgba(99,102,241,0.35);border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;">
+          <span style="color:#c7d2fe;font-weight:700;">
+            {selected().size} selected
+          </span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <button
+              type="button"
+              disabled={batchDeleting()}
+              onClick={() => void deleteSelectedItems()}
+              class="px-3 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-bold cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+            >
+              {Icons.trash("w-3.5 h-3.5")}
+              <span>{batchDeleting() ? "Deleting..." : "Delete Selected"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={batchDeleting()}
+              onClick={() => setSelected(new Set<string>())}
+              class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      </Show>
+
       <Show when={error()}>
         <div class="fm-error-bar">
           <span class="inline-flex mr-1.5 text-rose-400">{Icons.alertTriangle("w-4 h-4")}</span>
@@ -948,20 +1074,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
                   Name <IconSort />
                 </button>
               </th>
-              <th class="fm-th fm-th-filter">
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
-                </svg>
-              </th>
+              <th class="fm-th fm-th-filter" aria-label="Actions" />
               <th class="fm-th">
                 <button type="button" class="fm-sort-btn" onClick={() => handleSortClick("views")}>
                   Views <IconSort />
@@ -993,8 +1106,14 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
                         <div class="fm-empty-icon flex justify-center text-slate-600 mb-2">
                           {Icons.folderOpen("w-8 h-8")}
                         </div>
-                        <p class="fm-empty-title">This folder is empty</p>
-                        <p class="fm-empty-sub">No files or folders found here</p>
+                        <p class="fm-empty-title">
+                          {search().trim() ? "No items match your search" : "This folder is empty"}
+                        </p>
+                        <p class="fm-empty-sub">
+                          {search().trim()
+                            ? "Try a different search term or clear the filter"
+                            : "No files or folders found here"}
+                        </p>
                       </div>
                     </td>
                   </tr>
@@ -1055,9 +1174,17 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
                             <td class="fm-td fm-meta">
                               {parseInt(String(item.views || 0), 10).toLocaleString()}
                             </td>
-                            <td class="fm-td fm-meta">{item.uploaded || "—"}</td>
                             <td class="fm-td fm-meta">
-                              {formatBytes(parseInt(String(item.size || item.length || 0), 10))}
+                              {formatCreatedAt(item.uploaded ?? item.created_at)}
+                            </td>
+                            <td class="fm-td fm-meta">
+                              {(() => {
+                                const sz = Number(item.size || 0);
+                                if (sz > 0) return formatBytes(sz);
+                                const dur = Number(item.length || 0);
+                                if (dur > 0) return formatDuration(dur);
+                                return "—";
+                              })()}
                             </td>
                           </tr>
                         }
@@ -1112,16 +1239,21 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
           </tbody>
         </table>
 
-        <Show when={!loading() && totalItems() > 0}>
+        <Show when={!loading() && (totalItems() > 0 || (hasMore() && nextToken()))}>
           <div class="fm-pagination">
             <div class="fm-page-summary">
-              Showing <strong>{startIdx() + 1}–{endIdx()}</strong> of{" "}
-              <strong>{totalItems().toLocaleString()}</strong>
-              <span class="fm-page-breakdown">
-                ({filteredFolders().length}{" "}
-                {filteredFolders().length === 1 ? "folder" : "folders"},{" "}
-                {filteredFiles().length} {filteredFiles().length === 1 ? "file" : "files"})
-              </span>
+              <Show
+                when={totalItems() > 0}
+                fallback={<span>0 matching items on loaded pages</span>}
+              >
+                Showing <strong>{startIdx() + 1}–{endIdx()}</strong> of{" "}
+                <strong>{totalItems().toLocaleString()}</strong>
+                <span class="fm-page-breakdown">
+                  ({filteredFolders().length}{" "}
+                  {filteredFolders().length === 1 ? "folder" : "folders"},{" "}
+                  {filteredFiles().length} {filteredFiles().length === 1 ? "file" : "files"})
+                </span>
+              </Show>
             </div>
 
             <div class="fm-page-controls">
@@ -1285,6 +1417,9 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
               if (taskId) setActiveFolderTaskId(taskId);
               setCopyStatus({ text: `Starting ${label}...`, pct: 3 });
               showToast(`Started ${label}`);
+            }}
+            onSaved={(msg) => {
+              showToast(msg);
             }}
           />
         )}

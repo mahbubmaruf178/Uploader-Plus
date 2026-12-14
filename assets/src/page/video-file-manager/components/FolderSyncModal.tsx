@@ -34,6 +34,7 @@ export interface FolderSyncModalProps {
   initialTargetAccount?: CloudAccountEntry | null;
   onClose: () => void;
   onStarted: (taskId: string, label: string) => void;
+  onSaved?: (msg: string) => void;
 }
 
 const ACTION_BADGE: Record<string, string> = {
@@ -126,7 +127,7 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
     setErrorMsg(null);
     setDryRunResult(null);
     try {
-      const res = await ws.request("host/copyfolder", buildPayload(true));
+      const res = await ws.request("host/copyfolder", buildPayload(true), 95000);
       if (res?.status === "ok" && res.summary) {
         setDryRunResult(res.summary as DryRunSummary);
       } else {
@@ -184,7 +185,10 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
         run_immediately: false,
       });
       if (res?.status === "ok") {
-        props.onStarted("", `Saved "${folderLabel}" to Task Runner (/tasks)`);
+        const msg = `Saved "${folderLabel}" to Task Runner (/tasks)`;
+        if (props.onSaved) {
+          props.onSaved(msg);
+        }
         props.onClose();
       } else {
         setErrorMsg(res?.message || "Failed to save to Task Runner");
@@ -216,7 +220,7 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
               <h2 class="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                 <span>One-Time Cloud Folder Sync</span>
                 <span class="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono text-indigo-300">
-                  1-Time · rclone-style
+                  1-Time · Smart Sync
                 </span>
               </h2>
               <p class="text-[11px] text-slate-400 mt-0.5">
@@ -285,7 +289,7 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
           </div>
         </div>
 
-        {/* Mode Selector (rclone copy / sync / move) */}
+        {/* Mode Selector (copy / sync / move) */}
         <div class="grid grid-cols-3 gap-2">
           {[
             { id: "copy", label: "Copy", desc: "Copy new/changed only (no delete)" },
@@ -324,7 +328,7 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
               }}
               class="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs outline-none focus:border-indigo-500"
             >
-              <option value="size_mtime">Size &amp; ModTime (rclone default)</option>
+              <option value="size_mtime">Size &amp; ModTime (Default)</option>
               <option value="size_only">Size Only (--size-only)</option>
               <option value="ignore_existing">Skip Existing (--ignore-existing)</option>
               <option value="update_newer">Skip Newer on Dest (--update)</option>
@@ -390,7 +394,10 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
               min={0}
               max={8}
               value={maxRetries()}
-              onInput={(e) => setMaxRetries(Number(e.currentTarget.value) || 3)}
+              onInput={(e) => {
+                const n = parseInt(e.currentTarget.value, 10);
+                setMaxRetries(Number.isNaN(n) ? 3 : Math.max(0, Math.min(8, n)));
+              }}
               class="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 font-mono text-white"
             />
           </div>
@@ -461,12 +468,35 @@ export default function FolderSyncModal(props: FolderSyncModalProps): JSX.Elemen
                 </div>
               </div>
 
+              <Show when={(plan().errors || []).length > 0}>
+                <div class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 space-y-1">
+                  <div class="font-bold text-[11px] flex items-center gap-1.5">
+                    {Icons.alertTriangle("w-3.5 h-3.5 shrink-0 text-rose-400")}
+                    <span>
+                      {(plan().errors || []).length} error(s) occurred while scanning folders:
+                    </span>
+                  </div>
+                  <ul class="list-disc pl-4 space-y-0.5 text-[10px] font-mono text-rose-200/90 max-h-24 overflow-y-auto">
+                    <For each={plan().errors || []}>{(errLine) => <li>{errLine}</li>}</For>
+                  </ul>
+                </div>
+              </Show>
+
               <Show
                 when={(plan().planned_actions || []).length > 0}
                 fallback={
-                  <div class="text-[11px] text-emerald-400">
-                    Destination is already in sync with source — 0 changes needed!
-                  </div>
+                  <Show
+                    when={(plan().errors || []).length === 0}
+                    fallback={
+                      <div class="text-[11px] text-rose-300 font-semibold">
+                        Dry-run could not complete cleanly due to errors above.
+                      </div>
+                    }
+                  >
+                    <div class="text-[11px] text-emerald-400">
+                      Destination is already in sync with source — 0 changes needed!
+                    </div>
+                  </Show>
                 }
               >
                 <div class="max-h-44 overflow-y-auto divide-y divide-slate-800/60 border border-slate-800 rounded-lg">

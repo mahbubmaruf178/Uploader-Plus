@@ -50,7 +50,7 @@ func InvalidateHostAccountCache(hostname string, title ...string) {
 	for k, entry := range hostListCacheMap {
 		if entry.Hostname == canonHost {
 			if targetTitle == "" || entry.Title == "" || entry.Title == targetTitle {
-				delete(hostListCacheMap, k)
+				deleteMemoryEntryLocked(k)
 			}
 		}
 	}
@@ -79,7 +79,7 @@ func InvalidateHostConfigCache(hostname string, cfg *config.UploadConfig) {
 	hostListCacheMu.Lock()
 	for k, entry := range hostListCacheMap {
 		if entry.Hostname == canonHost && (entry.AccountID == accID || (title != "" && entry.Title == title)) {
-			delete(hostListCacheMap, k)
+			deleteMemoryEntryLocked(k)
 		}
 	}
 	hostListCacheMu.Unlock()
@@ -98,7 +98,7 @@ func InvalidateHostConfigCache(hostname string, cfg *config.UploadConfig) {
 func ClearAllHostListCache() {
 	// 1. Clear L1 memory cache
 	hostListCacheMu.Lock()
-	hostListCacheMap = make(map[string]hostListCacheEntry)
+	clearMemoryCacheLocked()
 	hostListCacheMu.Unlock()
 
 	// 2. Clear L2 SQLite cache in uploaderplus.db

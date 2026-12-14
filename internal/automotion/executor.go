@@ -115,6 +115,7 @@ func (m *Manager) completeUploadTask(task *AutoUploadTask, runGen uint64, upload
 	if snap.DeleteAfterUpload {
 		m.checkAndDeleteLocalFile(snap.FilePath)
 	}
+	m.pruneFinishedTasks()
 }
 
 func (m *Manager) runUploadTask(task *AutoUploadTask) {
@@ -129,11 +130,18 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 
 	task.mu.Lock()
 	if task.deleted {
+		cancelFn := task.cancel
+		task.ctx = nil
+		task.cancel = nil
 		task.mu.Unlock()
+		if cancelFn != nil {
+			cancelFn()
+		}
 		return
 	}
 	runGen = task.runGen
 	ctx := task.ctx
+	runCancel := task.cancel
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -148,6 +156,22 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 	total := task.Total
 	percent := task.Percent
 	task.mu.Unlock()
+
+	defer func() {
+		var cancelToCall context.CancelFunc
+		task.mu.Lock()
+		if task.runGen == runGen {
+			cancelToCall = task.cancel
+			task.ctx = nil
+			task.cancel = nil
+		}
+		task.mu.Unlock()
+		if cancelToCall != nil {
+			cancelToCall()
+		} else if runCancel != nil {
+			runCancel()
+		}
+	}()
 
 	m.saveTask(task)
 	m.broadcast(EventTaskQueued, task.SnapshotPtr())
@@ -274,6 +298,9 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 		curStatus := task.Status
 		task.mu.RUnlock()
 		if stale || curStatus == StatusPaused || errors.Is(uploadErr, context.Canceled) || ctx.Err() != nil {
+			if errors.Is(uploadErr, context.Canceled) || ctx.Err() == context.Canceled {
+				logger.Infof("[AutoMotion] Upload canceled by user: %s (%s)", taskFileName, cand.Host)
+			}
 			return
 		}
 

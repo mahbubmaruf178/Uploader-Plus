@@ -49,7 +49,7 @@ func ValidateSafePath(baseDir, requestedPath string) (string, error) {
 
 	trimmed := strings.TrimSpace(requestedPath)
 	var target string
-	if trimmed == "" || trimmed == "." {
+	if trimmed == "" || trimmed == "." || trimmed == "/" || trimmed == `\` {
 		target = absBase
 	} else if filepath.IsAbs(trimmed) {
 		target = filepath.Clean(trimmed)
@@ -88,4 +88,16 @@ func (s *Service) resolveAndValidateJail(requestPath string) (string, error) {
 // CleanPath cleans and normalizes a given file system path within the root jail.
 func (s *Service) CleanPath(requestPath string) (string, error) {
 	return s.resolveAndValidateJail(requestPath)
+}
+
+// RelativePath converts an absolute path inside the jail into a clean slash-separated
+// path relative to the download root ("" at root, "Sub/Child" inside subfolders).
+func (s *Service) RelativePath(absPath string) string {
+	root := s.absRoot()
+	cleanTarget := filepath.Clean(absPath)
+	rel, err := filepath.Rel(root, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }

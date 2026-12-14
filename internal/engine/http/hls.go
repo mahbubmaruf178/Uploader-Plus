@@ -330,7 +330,17 @@ func (d *Downloader) fetchHLSBytes(ctx context.Context, targetURL string, header
 	}
 
 	var buf bytes.Buffer
-	tmp := make([]byte, ChunkBufferSize)
+	const maxHLSPrealloc = 32 * 1024 * 1024
+	if resp.ContentLength > 0 {
+		prealloc := resp.ContentLength
+		if prealloc > maxHLSPrealloc {
+			prealloc = maxHLSPrealloc
+		}
+		buf.Grow(int(prealloc))
+	}
+	bufPtr := chunkBufPool.Get().(*[]byte)
+	defer chunkBufPool.Put(bufPtr)
+	tmp := *bufPtr
 	for {
 		select {
 		case <-ctx.Done():
@@ -370,9 +380,9 @@ func decryptAES128Segment(cipherBytes, key, iv []byte, seqIndex int) ([]byte, er
 	if len(cipherBytes) == 0 || len(cipherBytes)%aes.BlockSize != 0 {
 		return nil, fmt.Errorf("invalid AES-128 ciphertext length %d (not multiple of %d)", len(cipherBytes), aes.BlockSize)
 	}
-	plain := make([]byte, len(cipherBytes))
 	mode := cipher.NewCBCDecrypter(block, iv)
-	mode.CryptBlocks(plain, cipherBytes)
+	mode.CryptBlocks(cipherBytes, cipherBytes)
+	plain := cipherBytes
 
 	// Strip PKCS#7 padding
 	if len(plain) > 0 {
@@ -502,11 +512,27 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 		err   error
 	}
 
-	jobCh := make(chan hlsSegmentItem, workers*2)
-	resCh := make(chan segResult, workers*2)
+	maxWindow := workers * 2
+	if maxWindow < 4 {
+		maxWindow = 4
+	}
+	const maxHLSPendingBytes int64 = 32 * 1024 * 1024
+
+	jobCh := make(chan hlsSegmentItem, maxWindow)
+	resCh := make(chan segResult, maxWindow)
 
 	ctxDownload, cancelDownload := context.WithCancel(ctx)
 	defer cancelDownload()
+
+	var nextWriteAtomic atomic.Int64
+	var pendingBytes atomic.Int64
+	windowWake := make(chan struct{}, 1)
+	notifyWindow := func() {
+		select {
+		case windowWake <- struct{}{}:
+		default:
+		}
+	}
 
 	sendResult := func(r segResult) bool {
 		select {
@@ -575,6 +601,17 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 	go func() {
 		defer close(jobCh)
 		for _, seg := range playlist.Segments {
+			for {
+				nw := int(nextWriteAtomic.Load())
+				if seg.Index < nw+maxWindow && (seg.Index == nw || pendingBytes.Load() < maxHLSPendingBytes) {
+					break
+				}
+				select {
+				case <-ctxDownload.Done():
+					return
+				case <-windowWake:
+				}
+			}
 			select {
 			case <-ctxDownload.Done():
 				return
@@ -621,13 +658,20 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 				task.SpeedDL = int64(smoothSpeed)
 				if totalSegs > 0 && doneCount > 0 {
 					task.Progress = float64(doneCount) / float64(totalSegs)
-					// Estimate total byte size from average segment size
+					// Estimate total byte size from average segment size, ensuring Size >= Downloaded
 					avgSeg := curDL / doneCount
-					atomic.StoreInt64(&task.Size, avgSeg*int64(totalSegs))
-					estSize := atomic.LoadInt64(&task.Size)
+					estSize := avgSeg * int64(totalSegs)
+					if estSize < curDL {
+						estSize = curDL
+					}
+					atomic.StoreInt64(&task.Size, estSize)
 					if task.SpeedDL > 0 && estSize > curDL {
 						task.ETA = (estSize - curDL) / task.SpeedDL
+					} else {
+						task.ETA = -1
 					}
+				} else {
+					task.ETA = -1
 				}
 				snap := *task
 				snap.Downloaded = curDL
@@ -654,12 +698,15 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 			break
 		}
 		pending[res.index] = res.data
+		pendingBytes.Add(int64(len(res.data)))
+		advanced := false
 		for {
 			chunk, ok := pending[nextWriteIdx]
 			if !ok {
 				break
 			}
 			delete(pending, nextWriteIdx)
+			pendingBytes.Add(-int64(len(chunk)))
 			if _, wErr := outFile.Write(chunk); wErr != nil {
 				logger.Errorf("[Downloader] Downloader.downloadHLSStream: outFile.Write failed: %v", wErr)
 				firstErr = fmt.Errorf("failed writing HLS segment %d: %w", nextWriteIdx, wErr)
@@ -669,12 +716,18 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 			atomic.AddInt64(&task.Downloaded, int64(len(chunk)))
 			atomic.AddInt64(&completedSegs, 1)
 			nextWriteIdx++
+			nextWriteAtomic.Store(int64(nextWriteIdx))
+			advanced = true
+		}
+		if advanced {
+			notifyWindow()
 		}
 		if firstErr != nil {
 			logger.Errorf("[Downloader] Downloader.downloadHLSStream error: %v", firstErr)
 			break
 		}
 	}
+	pending = nil
 
 	cancelDownload()
 	wg.Wait()
@@ -720,6 +773,7 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 	task.Progress = 1.0
 	task.SpeedDL = 0
 	task.SpeedUL = 0
+	task.ETA = 0
 	task.Status = events.StatusCompleted
 	doneSnap := *task
 	doneSnap.Downloaded = finalBytes

@@ -1,8 +1,10 @@
 package logger
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,8 +47,10 @@ var (
 	logSeq     uint64
 
 	// Broadcast listeners (e.g. SockR WebSocket hub)
-	listenersMu sync.RWMutex
-	listeners   []func(LogEntry)
+	listenersMu        sync.RWMutex
+	listeners          []func(LogEntry)
+	listenerChan       = make(chan LogEntry, 512)
+	listenerWorkerOnce sync.Once
 
 	// Optional sink invoked ONLY by explicit LogAndNotify / Notify* calls (never by regular logs)
 	notifyHandlerMu sync.RWMutex
@@ -55,17 +59,23 @@ var (
 	inHook uint32
 
 	// Persistent SQLite Audit Log Store
-	auditDBMu    sync.RWMutex
-	auditDB      *sql.DB
-	auditChan    = make(chan LogEntry, 1000)
-	auditFlushCh = make(chan chan struct{}, 4)
-	auditOnce    sync.Once
+	auditDBMu     sync.RWMutex
+	auditDB       *sql.DB
+	auditChan     = make(chan LogEntry, 1000)
+	auditFlushCh  = make(chan chan struct{}, 4)
+	auditWorkerMu sync.Mutex
+	auditStopCh   chan struct{}
+	auditDoneCh   chan struct{}
 
 	// Regex for masking secrets (API keys, refresh tokens, passwords, cookies)
 	sensitiveRegex = regexp.MustCompile(`(?i)(api_key|apikey|password|pass|secret|refresh_token|access_token|token|cookie|auth)=([^\s&,;"]+)`)
 )
 
-const maxLogFileSize = 10 * 1024 * 1024 // 10MB file rotation limit
+const (
+	maxLogFileSize       = 10 * 1024 * 1024 // 10MB file rotation limit
+	maxAuditLogRows      = 50000
+	auditPruneEveryWrite = 500
+)
 
 // MaskSensitive obscures sensitive credentials like tokens, keys, and passwords.
 func MaskSensitive(input string) string {
@@ -299,11 +309,16 @@ func dispatchLog(entry LogEntry) {
 		logToFileWithCaller(entry.Level, entry.Message, entry.Caller)
 	}
 
-	// Append to ring buffer
+	// Append to ring buffer without pinning evicted LogEntry structs/maps in the backing array
 	logsMu.Lock()
 	recentLogs = append(recentLogs, entry)
 	if len(recentLogs) > maxLogs {
-		recentLogs = recentLogs[len(recentLogs)-maxLogs:]
+		excess := len(recentLogs) - maxLogs
+		copy(recentLogs, recentLogs[excess:])
+		for i := maxLogs; i < len(recentLogs); i++ {
+			recentLogs[i] = LogEntry{}
+		}
+		recentLogs = recentLogs[:maxLogs]
 	}
 	logsMu.Unlock()
 
@@ -314,15 +329,41 @@ func dispatchLog(entry LogEntry) {
 		// Queue full, drop to prevent blocking real-time operations
 	}
 
-	// Broadcast to real-time subscribers (SockR WebSocket)
+	// Broadcast to real-time subscribers (SockR WebSocket) via bounded background dispatcher
 	listenersMu.RLock()
-	activeListeners := make([]func(LogEntry), len(listeners))
-	copy(activeListeners, listeners)
+	hasListeners := len(listeners) > 0
 	listenersMu.RUnlock()
 
-	for _, fn := range activeListeners {
-		go fn(entry)
+	if hasListeners {
+		ensureListenerWorker()
+		select {
+		case listenerChan <- entry:
+		default:
+			// Drop under burst to avoid unbounded goroutine pileups
+		}
 	}
+}
+
+func ensureListenerWorker() {
+	listenerWorkerOnce.Do(func() {
+		go func() {
+			for entry := range listenerChan {
+				listenersMu.RLock()
+				activeListeners := make([]func(LogEntry), len(listeners))
+				copy(activeListeners, listeners)
+				listenersMu.RUnlock()
+
+				for _, fn := range activeListeners {
+					func(cb func(LogEntry)) {
+						defer func() {
+							_ = recover()
+						}()
+						cb(entry)
+					}(fn)
+				}
+			}
+		}()
+	})
 }
 
 type systemLogHook struct{}
@@ -354,9 +395,13 @@ func (h systemLogHook) Run(e *zerolog.Event, level zerolog.Level, message string
 
 // AddListener registers a callback that receives every logged entry in real-time.
 func AddListener(fn func(LogEntry)) {
+	if fn == nil {
+		return
+	}
 	listenersMu.Lock()
-	defer listenersMu.Unlock()
 	listeners = append(listeners, fn)
+	listenersMu.Unlock()
+	ensureListenerWorker()
 }
 
 // SetNotifyHandler registers the callback invoked exclusively by LogAndNotify / Notify* methods.
@@ -373,33 +418,38 @@ func (e LogEntry) IsNotification() bool {
 	return e.IsNotify
 }
 
-func emitConsoleWithoutHook(level, component, action, taskID, msg string) {
+func withHookDisabled(fn func()) {
 	if !atomic.CompareAndSwapUint32(&inHook, 0, 1) {
 		return
 	}
 	defer atomic.StoreUint32(&inHook, 0)
+	fn()
+}
 
-	var ev *zerolog.Event
-	switch strings.ToLower(level) {
-	case "error", "fatal", "panic":
-		ev = Log.Error()
-	case "warn", "warning":
-		ev = Log.Warn()
-	case "debug":
-		ev = Log.Debug()
-	default:
-		ev = Log.Info()
-	}
-	if component != "" {
-		ev = ev.Str("component", component)
-	}
-	if taskID != "" {
-		ev = ev.Str("task_id", taskID)
-	}
-	if action != "" {
-		ev = ev.Str("action", action)
-	}
-	ev.Msg(msg)
+func emitConsoleWithoutHook(level, component, action, taskID, msg string) {
+	withHookDisabled(func() {
+		var ev *zerolog.Event
+		switch strings.ToLower(level) {
+		case "error", "fatal", "panic":
+			ev = Log.Error()
+		case "warn", "warning":
+			ev = Log.Warn()
+		case "debug":
+			ev = Log.Debug()
+		default:
+			ev = Log.Info()
+		}
+		if component != "" {
+			ev = ev.Str("component", component)
+		}
+		if taskID != "" {
+			ev = ev.Str("task_id", taskID)
+		}
+		if action != "" {
+			ev = ev.Str("action", action)
+		}
+		ev.Msg(msg)
+	})
 }
 
 func buildNotificationLogEntry(skipFrames int, level, component, action, taskID, msg string, args ...any) LogEntry {
@@ -583,17 +633,44 @@ func InitAuditStoreWithDB(db *sql.DB) {
 
 	hydrateRecentLogsFromDB(db, 500)
 
-	auditOnce.Do(func() {
-		// Prune logs older than 14 days asynchronously
-		go func() {
-			if _, err := db.Exec("DELETE FROM audit_logs WHERE timestamp < datetime('now', '-14 days')"); err != nil {
-				Warnf("[Audit] Failed to prune old audit logs: %v", err)
-			}
-		}()
+	auditWorkerMu.Lock()
+	if auditStopCh == nil {
+		stopCh := make(chan struct{})
+		doneCh := make(chan struct{})
+		auditStopCh = stopCh
+		auditDoneCh = doneCh
+
+		// Prune logs older than 14 days and enforce max row cap asynchronously
+		go func(targetDB *sql.DB) {
+			pruneAuditLogsDB(targetDB)
+		}(db)
 
 		// Start background audit writer worker
-		go auditLogWorker()
-	})
+		go auditLogWorker(stopCh, doneCh)
+	}
+	auditWorkerMu.Unlock()
+}
+
+func pruneAuditLogsDB(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	if _, err := db.Exec("DELETE FROM audit_logs WHERE timestamp < datetime('now', '-14 days')"); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "database is closed") {
+			Warnf("[Audit] Failed to prune old audit logs: %v", err)
+		}
+		return
+	}
+	if _, err := db.Exec(`
+		DELETE FROM audit_logs
+		WHERE id NOT IN (
+			SELECT id FROM audit_logs ORDER BY timestamp DESC LIMIT ?
+		)
+	`, maxAuditLogRows); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "database is closed") {
+			Warnf("[Audit] Failed to enforce audit_logs row cap: %v", err)
+		}
+	}
 }
 
 // hydrateRecentLogsFromDB loads the latest persisted audit_logs from SQLite into the in-memory ring buffer
@@ -666,23 +743,37 @@ func hydrateRecentLogsFromDB(db *sql.DB, limit int) {
 	}
 	merged = append(merged, recentLogs...)
 	if len(merged) > maxLogs {
-		merged = merged[len(merged)-maxLogs:]
+		excess := len(merged) - maxLogs
+		copy(merged, merged[excess:])
+		for i := maxLogs; i < len(merged); i++ {
+			merged[i] = LogEntry{}
+		}
+		merged = merged[:maxLogs]
 	}
 	recentLogs = merged
 	logsMu.Unlock()
 }
 
-// Shutdown flushes any buffered audit logs to SQLite and detaches the DB handle before exit.
+// Shutdown flushes any buffered audit logs to SQLite, stops the background audit worker,
+// and detaches the DB handle before exit.
 func Shutdown() {
-	done := make(chan struct{})
-	select {
-	case auditFlushCh <- done:
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
+	auditWorkerMu.Lock()
+	stopCh := auditStopCh
+	doneCh := auditDoneCh
+	auditStopCh = nil
+	auditDoneCh = nil
+	auditWorkerMu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+			case <-time.After(2 * time.Second):
+			}
 		}
-	default:
 	}
+
 	// Detach DB handle after final flush so late shutdown logs never touch a closed SQLite DB.
 	auditDBMu.Lock()
 	auditDB = nil
@@ -691,8 +782,18 @@ func Shutdown() {
 
 // auditLogWorker drains auditChan and writes batches to SQLite.
 // When idle (batch empty), it blocks cleanly with zero timer wakeups.
-func auditLogWorker() {
+func auditLogWorker(stopCh <-chan struct{}, doneCh chan<- struct{}) {
+	defer close(doneCh)
+
 	batch := make([]LogEntry, 0, 50)
+	writtenSincePrune := 0
+
+	clearBatch := func() {
+		for i := range batch {
+			batch[i] = LogEntry{}
+		}
+		batch = batch[:0]
+	}
 
 	flush := func() {
 		if len(batch) == 0 {
@@ -702,7 +803,7 @@ func auditLogWorker() {
 		db := auditDB
 		auditDBMu.RUnlock()
 		if db == nil {
-			batch = batch[:0]
+			clearBatch()
 			return
 		}
 
@@ -711,7 +812,7 @@ func auditLogWorker() {
 			if !strings.Contains(strings.ToLower(err.Error()), "database is closed") {
 				fmt.Fprintf(os.Stderr, "[Logger] auditLogWorker: db.Begin failed: %v\n", err)
 			}
-			batch = batch[:0]
+			clearBatch()
 			return
 		}
 		stmt, err := tx.Prepare(`
@@ -721,10 +822,9 @@ func auditLogWorker() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[Logger] auditLogWorker: tx.Prepare failed: %v\n", err)
 			_ = tx.Rollback()
-			batch = batch[:0]
+			clearBatch()
 			return
 		}
-		defer stmt.Close()
 
 		for _, item := range batch {
 			fieldsJSON := "{}"
@@ -745,8 +845,16 @@ func auditLogWorker() {
 				fieldsJSON,
 			)
 		}
+		_ = stmt.Close()
+		flushedCount := len(batch)
 		_ = tx.Commit()
-		batch = batch[:0]
+		clearBatch()
+
+		writtenSincePrune += flushedCount
+		if writtenSincePrune >= auditPruneEveryWrite {
+			writtenSincePrune = 0
+			pruneAuditLogsDB(db)
+		}
 	}
 
 	var timer *time.Timer
@@ -763,8 +871,30 @@ func auditLogWorker() {
 		}
 	}
 
+	drainChan := func() {
+		for {
+			select {
+			case item, ok := <-auditChan:
+				if !ok {
+					return
+				}
+				batch = append(batch, item)
+				if len(batch) >= 50 {
+					flush()
+				}
+			default:
+				return
+			}
+		}
+	}
+
 	for {
 		select {
+		case <-stopCh:
+			stopTimer()
+			drainChan()
+			flush()
+			return
 		case item, ok := <-auditChan:
 			if !ok {
 				stopTimer()
@@ -788,15 +918,7 @@ func auditLogWorker() {
 			flush()
 		case done := <-auditFlushCh:
 			stopTimer()
-		drain:
-			for {
-				select {
-				case item := <-auditChan:
-					batch = append(batch, item)
-				default:
-					break drain
-				}
-			}
+			drainChan()
 			flush()
 			close(done)
 		}
@@ -820,7 +942,7 @@ func Audit(component, action, msg string, args ...any) {
 		Fields:    maskFields(fields),
 	}
 	dispatchLog(entry)
-	Log.Info().Str("component", component).Str("action", action).Msg(entry.Message)
+	emitConsoleWithoutHook(entry.Level, component, action, "", entry.Message)
 }
 
 // AuditTask logs task-specific lifecycle events (queued, started, progress, completed, failed, retry).
@@ -842,7 +964,7 @@ func AuditTask(component, taskID, action, msg string, args ...any) {
 		Fields:    maskFields(fields),
 	}
 	dispatchLog(entry)
-	Log.Info().Str("component", component).Str("task_id", taskID).Str("action", action).Msg(entry.Message)
+	emitConsoleWithoutHook(entry.Level, component, action, taskID, entry.Message)
 }
 
 // AuditAPIError logs failed external API calls with provider, endpoint, status code, raw body snippet, and error.
@@ -881,13 +1003,15 @@ func AuditAPIError(provider, endpoint string, statusCode int, rawBody []byte, er
 		Fields:    fields,
 	}
 	dispatchLog(entry)
-	Log.Error().
-		Str("component", entry.Component).
-		Str("endpoint", endpoint).
-		Int("status_code", statusCode).
-		Str("raw_snippet", snippet).
-		Err(err).
-		Msg(msg)
+	withHookDisabled(func() {
+		Log.Error().
+			Str("component", entry.Component).
+			Str("endpoint", endpoint).
+			Int("status_code", statusCode).
+			Str("raw_snippet", snippet).
+			Err(err).
+			Msg(msg)
+	})
 }
 
 // GetLogEntries returns paginated and filtered log records from memory.
@@ -986,7 +1110,9 @@ func GetLogEntries(page, limit int, level, search string, onlyNotifications bool
 		end = total
 	}
 
-	return filtered[start:end], total, levelCounts
+	pageSlice := make([]LogEntry, end-start)
+	copy(pageSlice, filtered[start:end])
+	return pageSlice, total, levelCounts
 }
 
 // ClearLogEntries clears the in-memory log buffer, SQLite audit_logs table, and truncates logs.txt.
@@ -1162,8 +1288,36 @@ func Warn(msg string, args ...any) {
 	Log.Warn().Msg(msg)
 }
 
+func isContextCanceledArgs(args []any) bool {
+	for _, a := range args {
+		if err, ok := a.(error); ok && errors.Is(err, context.Canceled) {
+			return true
+		}
+	}
+	return false
+}
+
+func isContextCanceledMessage(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "context canceled")
+}
+
+func formatUserCanceledMessage(msg string) string {
+	trimmed := strings.TrimSpace(msg)
+	if strings.HasPrefix(trimmed, "[") {
+		if end := strings.Index(trimmed, "]"); end > 0 && end < 40 {
+			return trimmed[:end+1] + " Canceled by user"
+		}
+	}
+	return "Canceled by user"
+}
+
 // Error logs an error message with structured key-value pairs.
+// User-initiated context cancellations are logged cleanly at Info level instead of Error.
 func Error(msg string, args ...any) {
+	if isContextCanceledArgs(args) || isContextCanceledMessage(msg) {
+		Log.Info().Msg(formatUserCanceledMessage(msg))
+		return
+	}
 	if len(args) > 0 {
 		event := Log.Error()
 		addKV(event, args)
@@ -1206,8 +1360,18 @@ func Warnf(format string, args ...any) {
 }
 
 // Errorf logs a formatted error string.
+// User-initiated context cancellations are logged cleanly at Info level instead of Error.
 func Errorf(format string, args ...any) {
-	Log.Error().Msgf(format, args...)
+	if isContextCanceledArgs(args) {
+		Log.Info().Msg(formatUserCanceledMessage(format))
+		return
+	}
+	formatted := fmt.Sprintf(format, args...)
+	if isContextCanceledMessage(formatted) {
+		Log.Info().Msg(formatUserCanceledMessage(formatted))
+		return
+	}
+	Log.Error().Msg(formatted)
 }
 
 // Debugf logs a formatted debug string.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -63,6 +64,13 @@ var (
 	rclonePikPakSessionCacheMu sync.Mutex
 )
 
+// InvalidateSessionCache clears all cached PikPak auth sessions so updated credentials or device IDs take effect immediately.
+func InvalidateSessionCache() {
+	rclonePikPakSessionCacheMu.Lock()
+	clear(rclonePikPakSessionCache)
+	rclonePikPakSessionCacheMu.Unlock()
+}
+
 // PikPakManager implements domain.HostFileManager modeled after rclone/backend/pikpak.
 type PikPakManager struct {
 	Config config.UploadConfig
@@ -87,6 +95,11 @@ func (p *PikPakManager) deviceID() string {
 }
 
 func (p *PikPakManager) userAgent() string {
+	if appCfg, err := config.GetAppConfig(); err == nil && appCfg != nil {
+		if ua := strings.TrimSpace(appCfg.UserAgent); ua != "" {
+			return ua
+		}
+	}
 	return rclonePikPakDefaultUA
 }
 
@@ -158,6 +171,27 @@ func (p *PikPakManager) fetchCaptchaToken(ctx context.Context, action, userID, e
 	return strings.TrimSpace(res.CaptchaToken)
 }
 
+// isPikPakJWT reports whether raw looks like a JWT Bearer Access Token (such as a PikPak
+// Personal Access Token generated under Account & Security -> Connected Apps -> Personal Access Tokens).
+func isPikPakJWT(raw string) bool {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimSpace(strings.TrimPrefix(s, "Bearer "))
+	s = strings.TrimSpace(strings.TrimPrefix(s, "bearer "))
+	if !strings.HasPrefix(s, "eyJ") {
+		return false
+	}
+	parts := strings.Split(s, ".")
+	return len(parts) == 3 && len(parts[0]) > 8 && len(parts[1]) > 8 && len(parts[2]) > 8
+}
+
+func cleanBearerToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 7 && strings.EqualFold(s[:7], "bearer ") {
+		s = strings.TrimSpace(s[7:])
+	}
+	return s
+}
+
 func (p *PikPakManager) GetAccessToken(ctx context.Context) (string, string, error) {
 	return p.getAccessToken(ctx)
 }
@@ -167,18 +201,40 @@ func (p *PikPakManager) getAccessToken(ctx context.Context) (string, string, err
 	rawPass := strings.TrimSpace(p.Config.Pass)
 	apiKey := strings.TrimSpace(p.Config.APIKey)
 	devID := p.deviceID()
+	directBearer := ""
 
-	// Support pasting rclone token JSON in refresh_token or api_key
+	// Support pasting token JSON ({"access_token":"...","refresh_token":"..."}) in refresh_token or api_key
 	for _, candidate := range []string{refreshToken, apiKey} {
-		if strings.HasPrefix(candidate, "{") && strings.Contains(candidate, "refresh_token") {
+		if strings.HasPrefix(candidate, "{") && (strings.Contains(candidate, "refresh_token") || strings.Contains(candidate, "access_token")) {
 			var tokObj struct {
 				AccessToken  string `json:"access_token"`
 				RefreshToken string `json:"refresh_token"`
 			}
-			if json.Unmarshal([]byte(candidate), &tokObj) == nil && tokObj.RefreshToken != "" {
-				refreshToken = tokObj.RefreshToken
+			if json.Unmarshal([]byte(candidate), &tokObj) == nil {
+				if tokObj.RefreshToken != "" {
+					refreshToken = strings.TrimSpace(tokObj.RefreshToken)
+				}
+				if tokObj.AccessToken != "" {
+					directBearer = cleanBearerToken(tokObj.AccessToken)
+				}
 			}
 		}
+	}
+
+	// 0. PikPak Personal Access Token (PAT) / Direct JWT Bearer Token (eyJ...)
+	// Personal Access Tokens from PikPak Settings -> Connected Apps are ready-to-use RS256 JWTs
+	// and must be sent directly as `Authorization: Bearer <token>` without calling /v1/auth/token or /v1/auth/signin.
+	for _, candidate := range []string{apiKey, refreshToken} {
+		if candidate == "" {
+			continue
+		}
+		if isPikPakJWT(candidate) || (len(candidate) >= 7 && strings.EqualFold(candidate[:7], "bearer ")) {
+			return cleanBearerToken(candidate), "", nil
+		}
+	}
+	// If a JSON payload only supplied access_token without a refresh_token, use it directly.
+	if directBearer != "" && (refreshToken == "" || strings.HasPrefix(refreshToken, "{")) {
+		return directBearer, "", nil
 	}
 
 	cacheKey := fmt.Sprintf("rclone_pikpak|%s|%s|%s|%s", devID, username, refreshToken, apiKey)
@@ -196,8 +252,9 @@ func (p *PikPakManager) getAccessToken(ctx context.Context) (string, string, err
 
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 
-	// 1. Refresh Token flow (user.mypikpak.com/v1/auth/token)
-	if refreshToken != "" {
+	// 1. OAuth Refresh Token flow (user.mypikpak.com/v1/auth/token)
+	var refreshErr error
+	if refreshToken != "" && !strings.HasPrefix(refreshToken, "{") {
 		payload := map[string]string{
 			"client_id":     rclonePikPakClientID,
 			"client_secret": rclonePikPakClientSecret,
@@ -233,12 +290,24 @@ func (p *PikPakManager) getAccessToken(ctx context.Context) (string, string, err
 						rclonePikPakSessionCacheMu.Unlock()
 						return tok.AccessToken, capTok, nil
 					}
+				} else {
+					refreshErr = fmt.Errorf("PikPak token refresh failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 				}
+			} else {
+				refreshErr = fmt.Errorf("PikPak token refresh request failed: %w", rErr)
 			}
 		}
 	}
 
-	// 2. Username + Password flow with shield captcha/init (rclone backend/pikpak)
+	// 2. Direct bearer access token in api_key (preferred over password login)
+	if apiKey != "" && !strings.HasPrefix(apiKey, "{") {
+		return cleanBearerToken(apiKey), "", nil
+	}
+	if directBearer != "" {
+		return directBearer, "", nil
+	}
+
+	// 3. Username + Password flow with shield captcha/init
 	if username != "" && rawPass != "" {
 		passwordsToTry := []string{rawPass}
 		if revealed := revealRcloneSecret(rawPass); revealed != "" && revealed != rawPass {
@@ -301,21 +370,25 @@ func (p *PikPakManager) getAccessToken(ctx context.Context) (string, string, err
 					return tok.AccessToken, apiCapTok, nil
 				}
 			}
-			lastErr = fmt.Errorf("pikpak signin failed (%d): %s", resp.StatusCode, string(body))
+			bodyStr := string(body)
+			if resp.StatusCode == http.StatusBadRequest && (strings.Contains(bodyStr, "captcha_required") || strings.Contains(bodyStr, `"error_code":4001`)) {
+				lastErr = fmt.Errorf("PikPak requires interactive safety verification for password sign-in (error 4001). Generate a Personal Access Token in PikPak Settings -> Connected Apps and paste it in Host Manager -> Edit PikPak Account")
+				break
+			}
+			if strings.Contains(strings.ToLower(bodyStr), "too frequent") || resp.StatusCode == http.StatusTooManyRequests {
+				lastErr = fmt.Errorf("PikPak rate-limited this request (%d): reduce concurrent uploads or wait a moment before retrying", resp.StatusCode)
+				break
+			}
+			lastErr = fmt.Errorf("pikpak signin failed (%d): %s", resp.StatusCode, bodyStr)
 		}
-		if apiKey == "" {
-			return "", "", lastErr
-		}
+		return "", "", lastErr
 	}
 
-	// 3. Direct bearer access token in api_key
-	if apiKey != "" {
-		cleanToken := strings.TrimSpace(strings.TrimPrefix(apiKey, "Bearer "))
-		capTok := p.fetchCaptchaToken(ctx, "GET:/drive/v1/files", "", username)
-		return cleanToken, capTok, nil
+	if refreshErr != nil {
+		return "", "", refreshErr
 	}
 
-	return "", "", fmt.Errorf("pikpak credentials required (username + password, refresh_token, or api_key)")
+	return "", "", fmt.Errorf("pikpak credentials required (Personal Access Token, refresh_token, or username + password)")
 }
 
 func (p *PikPakManager) setHeaders(req *http.Request, token, captchaToken string) {
@@ -643,7 +716,10 @@ func signPikPakS3Request(req *http.Request, params pikpakResumableParams, payloa
 		} else {
 			val = strings.TrimSpace(req.Header.Get(h))
 		}
-		canonicalHeaders.WriteString(h + ":" + val + "\n")
+		_, err := canonicalHeaders.WriteString(h + ":" + val + "\n")
+		if err != nil {
+			logger.Errorf("[PikPak] PikPakManager.signPikPakS3Request: canonicalHeaders.WriteString failed: %v", err)
+		}
 	}
 	signedHeaders := strings.Join(headersToSign, ";")
 
@@ -883,35 +959,37 @@ func (p *PikPakManager) uploadS3Multipart(ctx context.Context, filePath string, 
 	var uploadedTotal int64
 	var completedParts []pikpakCompletePart
 
-	chunkBuf := make([]byte, pikpakDefaultChunkSize)
+	smallBuf := make([]byte, 32*1024)
 	partNum := 1
+	var offset int64
 
 	for {
-		n, rErr := io.ReadFull(f, chunkBuf)
-		if n == 0 && (rErr == io.EOF || rErr == nil) {
-			if partNum == 1 && fileSize == 0 {
-				// Empty file edge case: upload a single 0-byte part
-			} else {
-				break
+		chunkLen := int64(pikpakDefaultChunkSize)
+		if offset+chunkLen > fileSize {
+			chunkLen = fileSize - offset
+		}
+		if chunkLen < 0 {
+			chunkLen = 0
+		}
+
+		h := sha256.New()
+		if chunkLen > 0 {
+			if _, copyErr := io.CopyBuffer(h, io.NewSectionReader(f, offset, chunkLen), smallBuf); copyErr != nil {
+				logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: io.CopyBuffer failed: %v", copyErr)
+				return copyErr
 			}
 		}
-		if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
-			logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart error: %v", rErr)
-			return rErr
-		}
-
-		partBytes := chunkBuf[:n]
-		payloadHash := sha256Hex(partBytes)
+		payloadHash := hex.EncodeToString(h.Sum(nil))
 
 		partURL := fmt.Sprintf("%s?partNumber=%d&uploadId=%s", baseURL, partNum, url.QueryEscape(initMP.UploadID))
-		progressTracker.Reader = bytes.NewReader(partBytes)
+		progressTracker.Reader = io.NewSectionReader(f, offset, chunkLen)
 
 		partReq, err := http.NewRequestWithContext(ctx, http.MethodPut, partURL, progressTracker)
 		if err != nil {
 			logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: http.NewRequestWithContext failed: %v", err)
 			return err
 		}
-		partReq.ContentLength = int64(len(partBytes))
+		partReq.ContentLength = chunkLen
 		partReq.Header.Set("Content-Type", "application/octet-stream")
 		partReq.Header.Set("User-Agent", p.userAgent())
 		signPikPakS3Request(partReq, params, payloadHash)
@@ -934,10 +1012,11 @@ func (p *PikPakManager) uploadS3Multipart(ctx context.Context, filePath string, 
 			ETag:       etag,
 		})
 
-		uploadedTotal += int64(n)
+		offset += chunkLen
+		uploadedTotal += chunkLen
 		partNum++
 
-		if rErr == io.EOF || rErr == io.ErrUnexpectedEOF || uploadedTotal >= fileSize {
+		if uploadedTotal >= fileSize {
 			break
 		}
 	}

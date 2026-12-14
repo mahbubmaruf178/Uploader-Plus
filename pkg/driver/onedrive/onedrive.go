@@ -328,7 +328,7 @@ func StartOneDriveOAuthFlow(clientID, clientSecret, targetTitle string, onComple
 	ln, err := net.Listen("tcp", OneDriveOAuthListenAddr)
 	if err != nil {
 		logger.Errorf("[OneDrive] StartOneDriveOAuthFlow: net.Listen failed: %v", err)
-		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by rclone or another process): %w", OneDriveOAuthListenAddr, err)
+		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by another process): %w", OneDriveOAuthListenAddr, err)
 	}
 	// Also listen on IPv6 loopback [::1]:53682 if available so http://localhost:53682/ works on both IPv4 and IPv6.
 	ln6, _ := net.Listen("tcp6", "[::1]:53682")
@@ -608,7 +608,7 @@ func (o *OneDriveManager) getAccessToken(ctx context.Context) (string, error) {
 		if strings.TrimSpace(o.Config.Pass) != "" {
 			return strings.TrimSpace(o.Config.Pass), nil
 		}
-		return "", fmt.Errorf("onedrive requires refresh_token (use Auto Token or rclone authorize \"onedrive\")")
+		return "", fmt.Errorf("onedrive requires refresh_token (use Auto Token sign-in in Host Manager)")
 	}
 
 	cid, csec := resolveOneDriveOAuthCreds(o.Config.ClientID, o.Config.ClientSecret)

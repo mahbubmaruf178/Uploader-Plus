@@ -455,7 +455,7 @@ export const parseFriendlyNotification = (
       savedPath: "",
       tags: [{ label: "Paused", class: "text-amber-400 bg-amber-500/10 border border-amber-500/25" }],
       relativeTime: relTime,
-      action: { label: "Download Manager", href: "/downloads" },
+      action: { label: "Download Manager", href: "/download" },
       url: "",
     };
   }
@@ -550,7 +550,7 @@ export const parseFriendlyNotification = (
       savedPath: "",
       tags,
       relativeTime: relTime,
-      action: { label: "Download Manager", href: "/downloads" },
+      action: { label: "Download Manager", href: "/download" },
       url: "",
     };
   }
@@ -712,7 +712,7 @@ export const parseFriendlyNotification = (
       tags,
       relativeTime: relTime,
       action: isDownload
-        ? { label: "Download Manager", href: "/downloads" }
+        ? { label: "Download Manager", href: "/download" }
         : isUpload
           ? { label: "Upload Manager", href: "/uploder" }
           : null,

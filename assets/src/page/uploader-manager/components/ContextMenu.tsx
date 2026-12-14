@@ -3,9 +3,12 @@ import { Icons } from "@/components/Icons";
 import {
   contextMenuSignal,
   selectedTaskIdSignal,
+  handleCancelUpload,
+  handleRetryUpload,
   handleDeleteUpload,
   showToast,
 } from "../signals";
+import { canRetryUpload } from "../helpers";
 
 export default function ContextMenu(): JSX.Element {
   const closeMenu = () => {
@@ -32,8 +35,18 @@ export default function ContextMenu(): JSX.Element {
           closeMenu();
         };
 
+        const onPauseCancel = () => {
+          handleCancelUpload(task());
+          closeMenu();
+        };
+
+        const onRetry = () => {
+          handleRetryUpload(task());
+          closeMenu();
+        };
+
         const onDelete = () => {
-          handleDeleteUpload(task());
+          void handleDeleteUpload(task());
           closeMenu();
         };
 
@@ -59,6 +72,26 @@ export default function ContextMenu(): JSX.Element {
               <span class="inline-flex">{Icons.info("w-3.5 h-3.5")}</span>
               <span>{isSelected() ? "Hide Details" : "Show Details"}</span>
             </button>
+
+            <Show when={task().status === "UPLOADING" || task().status === "QUEUED"}>
+              <button
+                onClick={onPauseCancel}
+                class="w-full px-3 py-2 text-left hover:bg-slate-800/80 text-amber-300 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <span class="inline-flex">{Icons.pause("w-3.5 h-3.5 text-amber-400")}</span>
+                <span>Pause / Cancel Upload</span>
+              </button>
+            </Show>
+
+            <Show when={canRetryUpload(task())}>
+              <button
+                onClick={onRetry}
+                class="w-full px-3 py-2 text-left hover:bg-slate-800/80 text-indigo-300 flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <span class="inline-flex">{Icons.refresh("w-3.5 h-3.5 text-indigo-400")}</span>
+                <span>Retry Upload</span>
+              </button>
+            </Show>
 
             <Show when={task().resultUrl}>
               <button

@@ -66,6 +66,22 @@ export interface ActiveUploadProgress {
 const filemanagerGroup = ws.group("filemanager");
 const hostGroup = ws.group("host");
 
+const MAX_BACK_STACK = 50;
+const MAX_UPLOAD_LOGS = 200;
+
+const pushBackStack = (path: string) => {
+  const next = [...backStackSignal.value, path];
+  backStackSignal.value =
+    next.length > MAX_BACK_STACK ? next.slice(next.length - MAX_BACK_STACK) : next;
+};
+
+const appendUploadLogs = (...entries: string[]) => {
+  if (entries.length === 0) return;
+  const next = [...uploadLogsSignal.value, ...entries];
+  uploadLogsSignal.value =
+    next.length > MAX_UPLOAD_LOGS ? next.slice(next.length - MAX_UPLOAD_LOGS) : next;
+};
+
 // --- Core FileStore State Signals ---
 
 const filesSignal = signal<LocalFileEntry[]>([]);
@@ -78,6 +94,7 @@ const foldersFirstSignal = signal<boolean>(true);
 const backStackSignal = signal<string[]>([]);
 const menuSignal = signal<FileMenuState>({ open: false, x: 0, y: 0, item: null });
 const isLoadingSignal = signal<boolean>(false);
+const listErrorSignal = signal<string | null>(null);
 const selectedFileSignal = signal<LocalFileEntry | null>(null);
 const selectedFilesSignal = signal<string[]>([]);
 const categoryFilterSignal = signal<string>("ALL");
@@ -138,7 +155,7 @@ const visibleFilesComputed = computed<LocalFileEntry[]>(() => {
     .filter((f) => {
       if (q && !f.name.toLowerCase().includes(q)) return false;
       if (cat !== "ALL") {
-        if (f.type === "folder") return false;
+        if (f.type === "folder") return true;
         return getFileCategory(f.name).toUpperCase() === cat;
       }
       return true;
@@ -193,6 +210,7 @@ export const fileStore = {
   backStack: backStackSignal,
   menu: menuSignal,
   isLoading: isLoadingSignal,
+  listError: listErrorSignal,
   selectedFile: selectedFileSignal,
   selectedFiles: selectedFilesSignal,
   categoryFilter: categoryFilterSignal,
@@ -213,27 +231,56 @@ export const fileStore = {
   isAllSelected: isAllSelectedComputed,
 };
 
+let toastTimeout: ReturnType<typeof setTimeout> | null = null;
+let activeUploadIds = new Set<string>();
+let fetchSeq = 0;
+
+const normalizeRelativePath = (p: string | undefined | null): string => {
+  if (!p) return "";
+  const clean = String(p).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return clean === "." ? "" : clean;
+};
+
 // --- Action Methods ---
 
 export const actions = {
   fetchList: async (path: string = fileStore.currentPath.value): Promise<void> => {
+    const seq = ++fetchSeq;
+    const reqPath = normalizeRelativePath(path);
     fileStore.isLoading.value = true;
+    fileStore.listError.value = null;
     try {
-      const res = await filemanagerGroup.get("list", { path });
-      const items: LocalFileEntry[] = res?.files || [];
+      const res = await filemanagerGroup.get("list", { path: reqPath });
+      if (seq !== fetchSeq) return;
+      if (!res || (res.status && res.status !== "ok")) {
+        const msg = res?.message || "Failed to load directory";
+        fileStore.listError.value = msg;
+        actions.showToast(`Failed to open folder: ${msg}`, "error");
+        return;
+      }
+      const items: LocalFileEntry[] = Array.isArray(res.files) ? res.files : [];
+      const nextPath =
+        res.path !== undefined ? normalizeRelativePath(res.path) : reqPath;
 
       batch(() => {
         fileStore.files.value = items;
+        fileStore.listError.value = null;
         fileStore.selectedFile.value = null;
         fileStore.selectedFiles.value = [];
-        if (res?.path !== undefined) {
-          fileStore.currentPath.value = res.path || "";
+        if (fileStore.currentPath.value !== nextPath) {
+          fileStore.currentPath.value = nextPath;
         }
       });
-    } catch (e) {
+    } catch (e: any) {
+      if (seq !== fetchSeq) return;
       console.error("Failed to load files:", e);
+      const msg = e?.message || "Failed to load directory";
+      fileStore.listError.value = msg;
+      actions.showToast(`Failed to load files: ${msg}`, "error");
     } finally {
-      fileStore.isLoading.value = false;
+      if (seq === fetchSeq) {
+        fileStore.isLoading.value = false;
+      }
     }
   },
 
@@ -330,7 +377,7 @@ export const actions = {
         path: fileStore.currentPath.value,
         names,
       });
-      if (res && res.status && res.status !== "ok") {
+      if (res && res.status && res.status !== "ok" && res.status !== "partial") {
         throw new Error(res.message || "Batch delete failed");
       }
       batch(() => {
@@ -338,7 +385,17 @@ export const actions = {
         fileStore.selectedFile.value = null;
       });
       await actions.fetchList(fileStore.currentPath.value);
-      actions.showToast(`Deleted ${res?.deleted || names.length} item(s)`, "success");
+      const failedCount = Number(res?.failed || 0);
+      const deletedCount = Number(res?.deleted ?? names.length - failedCount);
+      if (res?.status === "partial" || failedCount > 0) {
+        const firstErr = Array.isArray(res?.errors) && res.errors.length > 0 ? ` (${res.errors[0]})` : "";
+        actions.showToast(
+          `Deleted ${deletedCount} item(s), ${failedCount} failed${firstErr}`,
+          "warning"
+        );
+      } else {
+        actions.showToast(`Deleted ${deletedCount} item(s)`, "success");
+      }
     } catch (err: any) {
       console.error("Batch delete failed:", err);
       actions.showToast(`Batch delete failed: ${err?.message || err}`, "error");
@@ -371,29 +428,44 @@ export const actions = {
 
   showToast: (message: string, type = "info") => {
     if (type === "info") return;
+    if (toastTimeout) clearTimeout(toastTimeout);
     fileStore.toast.value = { message, type };
-    setTimeout(() => {
+    toastTimeout = setTimeout(() => {
       fileStore.toast.value = null;
-    }, 4000);
+      toastTimeout = null;
+    }, 4500);
+  },
+
+  navigateToPath: (targetPath: string) => {
+    const next = normalizeRelativePath(targetPath);
+    const curr = normalizeRelativePath(fileStore.currentPath.value);
+    if (next === curr) return;
+    batch(() => {
+      pushBackStack(curr);
+      fileStore.query.value = "";
+      fileStore.currentPath.value = next;
+    });
   },
 
   openFolder: (name: string) => {
-    const next = joinPath(fileStore.currentPath.value, name);
+    const next = normalizeRelativePath(joinPath(fileStore.currentPath.value, name));
     batch(() => {
-      fileStore.backStack.value = [...fileStore.backStack.value, fileStore.currentPath.value];
+      pushBackStack(normalizeRelativePath(fileStore.currentPath.value));
+      fileStore.query.value = "";
       fileStore.currentPath.value = next;
     });
   },
 
   goUp: () => {
-    const curr = fileStore.currentPath.value;
-    if (!curr || curr === ".") return;
-    const parts = curr.replace(/\\/g, "/").split("/").filter(Boolean);
+    const curr = normalizeRelativePath(fileStore.currentPath.value);
+    if (!curr) return;
+    const parts = curr.split("/").filter(Boolean);
     parts.pop();
     const up = parts.join("/");
 
     batch(() => {
-      fileStore.backStack.value = [...fileStore.backStack.value, curr];
+      pushBackStack(curr);
+      fileStore.query.value = "";
       fileStore.currentPath.value = up;
     });
   },
@@ -401,17 +473,21 @@ export const actions = {
   goBack: () => {
     const stack = fileStore.backStack.value;
     if (stack.length === 0) return;
-    const prev = stack[stack.length - 1];
+    const prev = normalizeRelativePath(stack[stack.length - 1]);
 
     batch(() => {
+      fileStore.query.value = "";
       fileStore.currentPath.value = prev;
       fileStore.backStack.value = stack.slice(0, -1);
     });
   },
 
   goHome: () => {
+    const curr = normalizeRelativePath(fileStore.currentPath.value);
+    if (!curr) return;
     batch(() => {
-      fileStore.backStack.value = [...fileStore.backStack.value, fileStore.currentPath.value];
+      pushBackStack(curr);
+      fileStore.query.value = "";
       fileStore.currentPath.value = "";
     });
   },
@@ -498,56 +574,61 @@ export const actions = {
 
       batch(() => {
         fileStore.isUploadingHost.value = true;
-        fileStore.uploadLogs.value = [
-          ...fileStore.uploadLogs.value,
+        fileStore.uploadError.value = null;
+        fileStore.uploadResult.value = null;
+        appendUploadLogs(
           `[${now}] [START] Dispatching ${targets.length} upload task(s) across configured hosts: ${targets
             .map((t) => `${t.label}${t.title ? ` (${t.title})` : ""}`)
-            .join(", ")}`,
-        ];
+            .join(", ")}`
+        );
       });
 
-      targets.forEach((t) => {
+      activeUploadIds = new Set<string>();
+      targets.forEach((t, idx) => {
+        const uid = `fm_up_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
+        activeUploadIds.add(uid);
         ws.send("host/upload", {
+          upload_id: uid,
           hostname: t.hostname,
           title: t.title,
           folder_id: modal.folderID || "",
           file_path: modal.filePath,
         });
       });
-      setTimeout(() => {
-        actions.closeHostUpload();
-      }, 300);
       return;
     }
 
     batch(() => {
       fileStore.isUploadingHost.value = true;
-      fileStore.uploadLogs.value = [
-        ...fileStore.uploadLogs.value,
+      fileStore.uploadError.value = null;
+      fileStore.uploadResult.value = null;
+      appendUploadLogs(
         `[${now}] [START] Connecting to ${meta.label.toUpperCase()}${
           modal.accountTitle ? ` [${modal.accountTitle}]` : ""
         }${modal.folderID ? ` (folder: ${modal.folderID})` : ""} upload server...`,
-        `[${now}] [STREAM] Preparing streaming payload...`,
-      ];
+        `[${now}] [STREAM] Preparing streaming payload...`
+      );
     });
 
     const uploadPath =
       modal.filePath ||
       modal.item?.path ||
       joinPath(fileStore.currentPath.value, modal.item?.name || "");
+    const uid = `fm_up_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    activeUploadIds = new Set<string>([uid]);
     ws.send("host/upload", {
+      upload_id: uid,
       hostname: modal.hostname,
       title: modal.accountTitle || "",
       folder_id: modal.folderID || "",
       file_path: uploadPath,
     });
-
-    setTimeout(() => {
-      actions.closeHostUpload();
-    }, 300);
   },
 
+  appendUploadLogs,
+
   closeHostUpload: () => {
+    activeUploadIds = new Set<string>();
     fileStore.hostUploadModal.value = {
       ...fileStore.hostUploadModal.value,
       open: false,
@@ -561,35 +642,49 @@ export const initWebSocketListeners = (): (() => void) => {
 
   let lastProgressLogTime = 0;
 
+  const matchesModalUpload = (data: any): boolean => {
+    if (!fileStore.hostUploadModal.value.open) return false;
+    if (activeUploadIds.size === 0) return false;
+    if (data?.upload_id) {
+      return activeUploadIds.has(String(data.upload_id));
+    }
+    return false;
+  };
+
   const handleProgress = (data: any) => {
-    if (!fileStore.hostUploadModal.value.open) return;
+    if (!matchesModalUpload(data)) return;
     const nowTs = Date.now();
     const nowStr = new Date().toLocaleTimeString();
 
     batch(() => {
       fileStore.activeUploadProgress.value = {
-        percent: data.percent,
-        uploaded: data.uploaded,
-        total: data.total,
-        speed: data.speed,
+        percent: Number(data.percent || 0),
+        uploaded: Number(data.uploaded || 0),
+        total: Number(data.total || 0),
+        speed: Number(data.speed || 0),
       };
 
-      if (nowTs - lastProgressLogTime > 2000 || data.percent >= 100) {
+      if (nowTs - lastProgressLogTime > 2000 || Number(data.percent || 0) >= 100) {
         lastProgressLogTime = nowTs;
         const speedStr = data.speed ? `${formatBytes(data.speed)}/s` : "calculating...";
-        const logLine = `[${nowStr}] [PROGRESS] ${data.percent.toFixed(1)}% | ${formatBytes(
+        const logLine = `[${nowStr}] [PROGRESS] ${Number(data.percent || 0).toFixed(1)}% | ${formatBytes(
           data.uploaded
         )} / ${formatBytes(data.total)} | ${speedStr}`;
-        fileStore.uploadLogs.value = [...fileStore.uploadLogs.value, logLine];
+        appendUploadLogs(logLine);
       }
     });
   };
 
   const handleComplete = (data: any) => {
-    if (!fileStore.hostUploadModal.value.open) return;
+    if (!matchesModalUpload(data)) return;
     const nowStr = new Date().toLocaleTimeString();
+    if (data?.upload_id) {
+      activeUploadIds.delete(String(data.upload_id));
+    }
+    const allDone = activeUploadIds.size === 0;
 
     const res = data.result || {};
+    const host = String(data.hostname || fileStore.hostUploadModal.value.hostname || "").toLowerCase();
     let url = "";
     if (typeof res === "string") {
       url = res;
@@ -597,40 +692,53 @@ export const initWebSocketListeners = (): (() => void) => {
       url = res.result.url;
     } else if (res.url) {
       url = res.url;
-    } else if (res.result && res.result.file_id) {
+    } else if (res.watch_url) {
+      url = res.watch_url;
+    } else if (res.link) {
+      url = res.link;
+    } else if (host === "streamtape" && res.result && res.result.file_id) {
       url = `https://streamtape.com/v/${res.result.file_id}`;
     }
 
     batch(() => {
-      fileStore.isUploadingHost.value = false;
+      if (allDone) {
+        fileStore.isUploadingHost.value = false;
+      }
       fileStore.uploadResult.value =
         typeof res === "object" && res !== null
           ? { ...res, formattedUrl: url }
           : { value: res, formattedUrl: url };
-      fileStore.uploadLogs.value = [
-        ...fileStore.uploadLogs.value,
-        `[${nowStr}] [SUCCESS] File streaming completed successfully!`,
+      appendUploadLogs(
+        `[${nowStr}] [SUCCESS]${host ? ` [${host.toUpperCase()}]` : ""} File streaming completed successfully!`,
         url
-          ? `[${nowStr}] [LINK] Video Watch URL: ${url}`
-          : `[${nowStr}] [RESPONSE] ${JSON.stringify(res)}`,
-      ];
+          ? `[${nowStr}] [LINK] Watch URL: ${url}`
+          : `[${nowStr}] [RESPONSE] ${JSON.stringify(res)}`
+      );
     });
   };
 
   const handleError = (data: any) => {
-    if (!fileStore.hostUploadModal.value.open) return;
+    if (!matchesModalUpload(data)) return;
     const nowStr = new Date().toLocaleTimeString();
+    if (data?.upload_id) {
+      activeUploadIds.delete(String(data.upload_id));
+    }
+    const allDone = activeUploadIds.size === 0;
     batch(() => {
-      fileStore.isUploadingHost.value = false;
+      if (allDone) {
+        fileStore.isUploadingHost.value = false;
+      }
       fileStore.uploadError.value = data.message || "Upload failed";
-      fileStore.uploadLogs.value = [
-        ...fileStore.uploadLogs.value,
-        `[${nowStr}] [ERROR] Upload failed: ${data.message || "Unknown error"}`,
-      ];
+      appendUploadLogs(`[${nowStr}] [ERROR] Upload failed: ${data.message || "Unknown error"}`);
     });
   };
 
+  let initializedOpen = false;
   const handleWsOpen = () => {
+    if (!initializedOpen) {
+      initializedOpen = true;
+      if (fileStore.isLoading.value) return;
+    }
     void actions.fetchList();
     void actions.fetchHostConfigs();
   };

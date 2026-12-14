@@ -10,6 +10,7 @@ import (
 	"uploaderplus/internal/cache"
 	"uploaderplus/internal/config"
 	"uploaderplus/internal/host_regiester"
+	"uploaderplus/internal/notifications"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -240,6 +241,22 @@ func handleImportHostConfig(c *sockr.Ctx) {
 
 	logger.Infof("[Host] Config imported successfully: %d account(s) across hosts: %s (mode: %s)",
 		totalImported, strings.Join(hostSummaries, ", "), mode)
+
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    notifications.SeveritySuccess,
+		Title:       "Host Accounts Imported",
+		Message:     fmt.Sprintf("Imported %d account(s) across %d provider(s) (%s mode): %s.", totalImported, len(affectedHosts), mode, strings.Join(hostSummaries, ", ")),
+		ActionLabel: "Open Host Manager",
+		ActionHref:  "/host",
+		Metadata: map[string]any{
+			"resource":       "host",
+			"action":         "import",
+			"mode":           mode,
+			"total_imported": totalImported,
+		},
+	})
 
 	c.Write(sockr.Msg{
 		"status":         "ok",

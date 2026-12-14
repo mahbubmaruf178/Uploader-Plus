@@ -16,6 +16,9 @@ export function OAuthBanner(): JSX.Element {
       : "Google Drive";
   };
 
+  const defaultLocalUrl = () =>
+    flow().provider === "google_drive" ? "http://127.0.0.1:53682/" : "http://localhost:53682/";
+
   return (
     <Show when={!modalOpenSignal.value && flow().status !== "idle"}>
       <Switch>
@@ -26,12 +29,12 @@ export function OAuthBanner(): JSX.Element {
               <span>
                 Listening for <strong>{provLabel()}</strong> OAuth authorization on
                 <a
-                  href={flow().localUrl || "http://127.0.0.1:53682/"}
+                  href={flow().localUrl || defaultLocalUrl()}
                   target="_blank"
                   rel="noopener noreferrer"
                   class="underline ml-1 font-mono text-emerald-200"
                 >
-                  {flow().localUrl || "http://127.0.0.1:53682/"}
+                  {flow().localUrl || defaultLocalUrl()}
                 </a>
               </span>
             </div>

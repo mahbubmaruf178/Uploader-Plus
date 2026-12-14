@@ -48,7 +48,7 @@ export default function HttpEngineSettings(): JSX.Element {
                   </span>
                 </div>
                 <span class="text-sm font-mono font-bold text-indigo-400 px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800">
-                  {draft().DefaultConnections || 4} conns
+                  {draft().DefaultConnections || 8} conns
                 </span>
               </div>
               <div class="flex items-center gap-3">
@@ -57,7 +57,7 @@ export default function HttpEngineSettings(): JSX.Element {
                   type="range"
                   min={1}
                   max={32}
-                  value={draft().DefaultConnections || 4}
+                  value={draft().DefaultConnections || 8}
                   onInput={(e) =>
                     updateDraftField("DefaultConnections", Number(e.currentTarget.value))
                   }
@@ -74,13 +74,13 @@ export default function HttpEngineSettings(): JSX.Element {
                       type="button"
                       onClick={() => updateDraftField("DefaultConnections", connVal)}
                       class={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all ${
-                        (draft().DefaultConnections || 4) === connVal
+                        (draft().DefaultConnections || 8) === connVal
                           ? "bg-indigo-600 text-white shadow-sm"
                           : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
                       }`}
                     >
                       {connVal}
-                      {connVal === 4 ? " (Def)" : ""}
+                      {connVal === 8 ? " (Def)" : ""}
                     </button>
                   )}
                 </For>
@@ -91,7 +91,7 @@ export default function HttpEngineSettings(): JSX.Element {
               </p>
               <SettingMeta
                 tomlKey="DefaultConnections"
-                def="4"
+                def="8"
                 range="Min: 1 | Max: 32"
                 note="Higher = speed, lower = saves CPU"
               />
@@ -107,7 +107,7 @@ export default function HttpEngineSettings(): JSX.Element {
                   </span>
                 </div>
                 <span class="text-sm font-mono font-bold text-indigo-400 px-2 py-0.5 rounded-lg bg-slate-950 border border-slate-800">
-                  {draft().MaxSegments || 8} chunks
+                  {draft().MaxSegments || 32} chunks
                 </span>
               </div>
               <div class="flex items-center gap-3">
@@ -116,7 +116,7 @@ export default function HttpEngineSettings(): JSX.Element {
                   type="range"
                   min={1}
                   max={64}
-                  value={draft().MaxSegments || 8}
+                  value={draft().MaxSegments || 32}
                   onInput={(e) => updateDraftField("MaxSegments", Number(e.currentTarget.value))}
                   class="w-full accent-indigo-500 cursor-pointer"
                 />
@@ -131,13 +131,13 @@ export default function HttpEngineSettings(): JSX.Element {
                       type="button"
                       onClick={() => updateDraftField("MaxSegments", segVal)}
                       class={`px-2 py-0.5 rounded text-[10px] font-mono font-bold transition-all ${
-                        (draft().MaxSegments || 8) === segVal
+                        (draft().MaxSegments || 32) === segVal
                           ? "bg-indigo-600 text-white shadow-sm"
                           : "bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800"
                       }`}
                     >
                       {segVal}
-                      {segVal === 8 ? " (Def)" : ""}
+                      {segVal === 32 ? " (Def)" : ""}
                     </button>
                   )}
                 </For>
@@ -147,7 +147,7 @@ export default function HttpEngineSettings(): JSX.Element {
               </p>
               <SettingMeta
                 tomlKey="MaxSegments"
-                def="8"
+                def="32"
                 range="Min: 1 | Max: 64"
                 note="Dynamic split ceiling"
               />
@@ -275,8 +275,13 @@ export default function HttpEngineSettings(): JSX.Element {
               </p>
               <input
                 type="text"
-                value={draft().UserAgent || "UploaderPlus/2.0"}
+                value={draft().UserAgent ?? ""}
                 onInput={(e) => updateDraftField("UserAgent", e.currentTarget.value)}
+                onBlur={(e) => {
+                  if (!e.currentTarget.value.trim()) {
+                    updateDraftField("UserAgent", "UploaderPlus/2.0");
+                  }
+                }}
                 class="w-full py-2 px-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 font-mono text-xs focus:border-indigo-500 outline-none"
                 placeholder="UploaderPlus/2.0"
               />
@@ -298,8 +303,27 @@ export default function HttpEngineSettings(): JSX.Element {
                         type="number"
                         min={5}
                         max={300}
-                        value={draft().Timeout || 30}
-                        onInput={(e) => updateDraftField("Timeout", Number(e.currentTarget.value))}
+                        value={draft().Timeout ?? ""}
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value;
+                          if (raw === "") {
+                            updateDraftField("Timeout", "");
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (!Number.isNaN(parsed)) {
+                            updateDraftField("Timeout", parsed);
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const parsed = Number(e.currentTarget.value);
+                          updateDraftField(
+                            "Timeout",
+                            Number.isFinite(parsed) && parsed > 0
+                              ? Math.max(5, Math.min(300, Math.round(parsed)))
+                              : 30
+                          );
+                        }}
                         class="w-16 py-1 px-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-center font-mono font-bold"
                       />
                       <span class="text-slate-500 text-[10px]">sec</span>
@@ -319,10 +343,27 @@ export default function HttpEngineSettings(): JSX.Element {
                         type="number"
                         min={2}
                         max={120}
-                        value={draft().ResponseHeaderTimeout || 15}
-                        onInput={(e) =>
-                          updateDraftField("ResponseHeaderTimeout", Number(e.currentTarget.value))
-                        }
+                        value={draft().ResponseHeaderTimeout ?? ""}
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value;
+                          if (raw === "") {
+                            updateDraftField("ResponseHeaderTimeout", "");
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (!Number.isNaN(parsed)) {
+                            updateDraftField("ResponseHeaderTimeout", parsed);
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const parsed = Number(e.currentTarget.value);
+                          updateDraftField(
+                            "ResponseHeaderTimeout",
+                            Number.isFinite(parsed) && parsed > 0
+                              ? Math.max(2, Math.min(120, Math.round(parsed)))
+                              : 15
+                          );
+                        }}
                         class="w-16 py-1 px-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-center font-mono font-bold"
                       />
                       <span class="text-slate-500 text-[10px]">sec</span>
@@ -346,10 +387,27 @@ export default function HttpEngineSettings(): JSX.Element {
                         type="number"
                         min={10}
                         max={600}
-                        value={draft().IdleConnTimeout || 90}
-                        onInput={(e) =>
-                          updateDraftField("IdleConnTimeout", Number(e.currentTarget.value))
-                        }
+                        value={draft().IdleConnTimeout ?? ""}
+                        onInput={(e) => {
+                          const raw = e.currentTarget.value;
+                          if (raw === "") {
+                            updateDraftField("IdleConnTimeout", "");
+                            return;
+                          }
+                          const parsed = Number(raw);
+                          if (!Number.isNaN(parsed)) {
+                            updateDraftField("IdleConnTimeout", parsed);
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const parsed = Number(e.currentTarget.value);
+                          updateDraftField(
+                            "IdleConnTimeout",
+                            Number.isFinite(parsed) && parsed > 0
+                              ? Math.max(10, Math.min(600, Math.round(parsed)))
+                              : 90
+                          );
+                        }}
                         class="w-16 py-1 px-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 text-center font-mono font-bold"
                       />
                       <span class="text-slate-500 text-[10px]">sec</span>

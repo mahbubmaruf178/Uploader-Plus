@@ -1,13 +1,15 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { ActiveTaskRunnerBanner } from "@/components/ActiveTaskRunnerBanner";
+import { ListSkeleton } from "@/components/Skeleton";
+
 import ws from "@/lib/ws";
 import type { DownloadTask } from "@/types/app";
 
 // Signals & State
 import {
   tasksSignal,
+  initialLoadedSignal,
   globalStatsSignal,
   filteredTasksComputed,
   statusCountsComputed,
@@ -87,27 +89,75 @@ export default function DownloadManagerPage(): JSX.Element {
     };
     window.addEventListener("click", handleWindowClick);
 
+    let silentRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSilentRefresh = () => {
+      if (silentRefreshTimer !== null) clearTimeout(silentRefreshTimer);
+      silentRefreshTimer = setTimeout(() => {
+        silentRefreshTimer = null;
+        void fetchTasks(true);
+      }, 250);
+    };
+
+    const countsChanged = (
+      prev: Record<string, number> | null | undefined,
+      next: Record<string, number> | null | undefined
+    ): boolean => {
+      if (!next) return false;
+      if (!prev) return true;
+      for (const key of ["ALL", "DOWNLOADING", "QUEUED", "PAUSED", "COMPLETED", "FAILED"]) {
+        if ((prev[key] || 0) !== (next[key] || 0)) return true;
+      }
+      return false;
+    };
+
     const handleStreamUpdate = (data: any) => {
       if (data) {
+        const prevCounts = statusCountsSignal.value;
+        const didCountsChange = countsChanged(prevCounts, data.status_counts);
+
         if (data.status_counts) statusCountsSignal.value = data.status_counts;
         if (data.category_counts) categoryCountsSignal.value = data.category_counts;
         if (data.global) globalStatsSignal.value = data.global;
 
-        if (statusFilterSignal.value === "DOWNLOADING" || statusFilterSignal.value === "QUEUED") {
+        const currentFilter = statusFilterSignal.value;
+        if (currentFilter === "DOWNLOADING" || currentFilter === "QUEUED") {
           if (data.tasks) tasksSignal.value = data.tasks;
-        } else if (statusFilterSignal.value === "ALL" && data.tasks) {
-          const activeMap = new Map<string, DownloadTask>(
-            data.tasks.map((t: DownloadTask) => [t.id, t])
-          );
-          let changed = false;
-          const updated = (tasksSignal.value || []).map((t) => {
-            if (activeMap.has(t.id)) {
-              changed = true;
-              return { ...t, ...activeMap.get(t.id) };
+        } else {
+          let activeTransitioned = false;
+          if (currentFilter === "ALL" && Array.isArray(data.tasks)) {
+            const activeMap = new Map<string, DownloadTask>(
+              data.tasks.map((t: DownloadTask) => [t.id, t])
+            );
+            const currentTasks = tasksSignal.value || [];
+            const currentIds = new Set(currentTasks.map((t) => t.id));
+            let changed = false;
+            const updated = currentTasks.map((t) => {
+              if (activeMap.has(t.id)) {
+                changed = true;
+                return { ...t, ...activeMap.get(t.id) };
+              }
+              if (
+                t.status === "DOWNLOADING" ||
+                t.status === "STARTING" ||
+                t.status === "RESUMING" ||
+                t.status === "QUEUED"
+              ) {
+                activeTransitioned = true;
+              }
+              return t;
+            });
+            for (const id of activeMap.keys()) {
+              if (!currentIds.has(id)) {
+                activeTransitioned = true;
+                break;
+              }
             }
-            return t;
-          });
-          if (changed) tasksSignal.value = updated;
+            if (changed) tasksSignal.value = updated;
+          }
+
+          if (didCountsChange || activeTransitioned) {
+            scheduleSilentRefresh();
+          }
         }
       }
     };
@@ -160,6 +210,7 @@ export default function DownloadManagerPage(): JSX.Element {
     ws.send("download/start_stream", {});
 
     onCleanup(() => {
+      if (silentRefreshTimer !== null) clearTimeout(silentRefreshTimer);
       window.removeEventListener("click", handleWindowClick);
       ws.off("download/start_stream", handleStreamUpdate);
       ws.off("download/stats", handleStreamUpdate);
@@ -169,11 +220,6 @@ export default function DownloadManagerPage(): JSX.Element {
       ws.send("download/stop_stream", {});
     });
   });
-
-  const activeTotalCount = () =>
-    activeStatus() === "DOWNLOADING"
-      ? activeDownloadingCount()
-      : (statusCounts()[activeStatus()] ?? filteredTasks().length);
 
   const allTotalCount = () => statusCounts().ALL ?? allTasks().length;
 
@@ -186,13 +232,12 @@ export default function DownloadManagerPage(): JSX.Element {
           {(toast) => (
             <div class="fixed top-4 right-4 z-50 animate-bounce">
               <div
-                class={`px-4 py-2.5 rounded-xl shadow-xl border text-xs font-semibold flex items-center gap-2 ${
-                  toast().type === "error"
+                class={`px-4 py-2.5 rounded-xl shadow-xl border text-xs font-semibold flex items-center gap-2 ${toast().type === "error"
                     ? "bg-rose-950/90 text-rose-200 border-rose-800"
                     : toast().type === "info"
                       ? "bg-sky-950/90 text-sky-200 border-sky-800"
                       : "bg-emerald-950/90 text-emerald-200 border-emerald-800"
-                }`}
+                  }`}
               >
                 <span>
                   {toast().type === "error"
@@ -230,8 +275,8 @@ export default function DownloadManagerPage(): JSX.Element {
               </span>
               <Show when={filteredTasks().length > 0}>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                  Showing {displayedTasks().length} of {activeTotalCount()}
-                  {allTotalCount() > activeTotalCount() ? ` (${allTotalCount()} total)` : ""}
+                  Showing {displayedTasks().length} of {filteredTasks().length}
+                  {allTotalCount() > filteredTasks().length ? ` (${allTotalCount()} total)` : ""}
                 </span>
               </Show>
             </div>
@@ -240,9 +285,11 @@ export default function DownloadManagerPage(): JSX.Element {
             </span>
           </div>
 
-          <ActiveTaskRunnerBanner />
-
-          {/* Empty State vs List */}
+          {/* Loading Skeleton vs Empty State vs List */}
+          <Show
+            when={initialLoadedSignal.value || filteredTasks().length > 0}
+            fallback={<ListSkeleton rows={5} />}
+          >
           <Show
             when={filteredTasks().length > 0}
             fallback={
@@ -311,15 +358,13 @@ export default function DownloadManagerPage(): JSX.Element {
                     />
                   </svg>
                   <span>
-                    Showing {displayedTasks().length} of{" "}
-                    {activeStatus() === "DOWNLOADING"
-                      ? activeDownloadingCount()
-                      : filteredTasks().length}{" "}
-                    — Scroll down or click to load more
+                    Showing {displayedTasks().length} of {filteredTasks().length} — Scroll down or
+                    click to load more
                   </span>
                 </button>
               </div>
             </Show>
+          </Show>
           </Show>
         </div>
       </div>

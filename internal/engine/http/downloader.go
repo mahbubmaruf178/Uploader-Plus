@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -303,6 +304,7 @@ func (d *Downloader) Pause(ctx context.Context, task *events.Task) error {
 	task.Status = events.StatusPaused
 	task.SpeedDL = 0
 	task.SpeedUL = 0
+	task.ETA = 0
 	snap := *task
 	_ = d.repo.UpdateTask(&snap)
 	d.eventBus.Publish(events.Event{Type: events.EventTaskPaused, Task: &snap})
@@ -404,9 +406,12 @@ func (d *Downloader) snapshotSegmentsLocked(taskID string) []events.HTTPSegment 
 func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer *storage.FileWriter, doneCh chan struct{}) {
 	defer func() {
 		d.mu.Lock()
-		delete(d.active, task.ID)
-		delete(d.writers, task.ID)
-		delete(d.done, task.ID)
+		if ch, ok := d.done[task.ID]; !ok || ch == doneCh {
+			delete(d.active, task.ID)
+			delete(d.writers, task.ID)
+			delete(d.done, task.ID)
+			delete(d.taskSegs, task.ID)
+		}
 		d.mu.Unlock()
 
 		if doneCh != nil {
@@ -649,11 +654,15 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 	}
 	task.SpeedDL = 0
 	task.SpeedUL = 0
+	task.ETA = 0
 	doneSnap := *task
 	doneSnap.Downloaded = atomic.LoadInt64(&task.Downloaded)
 	doneSnap.Size = finalSize
 	_ = d.repo.UpdateTask(&doneSnap)
 	_ = d.repo.DeleteSegments(task.ID)
+	d.mu.Lock()
+	delete(d.taskSegs, task.ID)
+	d.mu.Unlock()
 	d.eventBus.Publish(events.Event{Type: events.EventTaskCompleted, Task: &doneSnap})
 }
 
@@ -1247,6 +1256,8 @@ func (d *Downloader) progressTicker(ctx context.Context, task *events.Task, done
 				} else {
 					task.ETA = -1
 				}
+			} else {
+				task.ETA = -1
 			}
 
 			// Throttle SQLite checkpoints to every 10s (matching torrent engine) to cut write amplification
@@ -1274,12 +1285,38 @@ func (d *Downloader) progressTicker(ctx context.Context, task *events.Task, done
 }
 
 // failTask marks task status as FAILED and publishes failure event.
+// User-initiated context cancellations are recorded cleanly as paused/canceled without an error.
 func (d *Downloader) failTask(task *events.Task, err error) {
+	if errors.Is(err, context.Canceled) {
+		logger.Infof("[Download] Download canceled by user: %s", task.Name)
+		d.mu.Lock()
+		delete(d.taskSegs, task.ID)
+		d.mu.Unlock()
+		if task.Status != events.StatusPaused {
+			task.Status = events.StatusCancelled
+		}
+		task.Error = ""
+		task.SpeedDL = 0
+		task.SpeedUL = 0
+		task.ETA = 0
+		snap := *task
+		if d.repo != nil {
+			_ = d.repo.UpdateTask(&snap)
+		}
+		if d.eventBus != nil {
+			d.eventBus.Publish(events.Event{Type: events.EventTaskPaused, Task: &snap})
+		}
+		return
+	}
 	logger.Errorf("HTTP download task %s failed: %v", task.ID, err)
+	d.mu.Lock()
+	delete(d.taskSegs, task.ID)
+	d.mu.Unlock()
 	task.Status = events.StatusFailed
 	task.Error = err.Error()
 	task.SpeedDL = 0
 	task.SpeedUL = 0
+	task.ETA = 0
 	snap := *task
 	if d.repo != nil {
 		_ = d.repo.UpdateTask(&snap)

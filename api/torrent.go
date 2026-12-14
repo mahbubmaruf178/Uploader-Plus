@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -13,9 +14,50 @@ import (
 	sockr "uploaderplus/pkg/sockr"
 )
 
+const maxTorrentPayloadBytes = 10 * 1024 * 1024 // 10 MiB max .torrent payload size
+
 var (
-	torrentStreamOnce sync.Once
+	torrentStreamMu      sync.Mutex
+	torrentStreamCancel  context.CancelFunc
+	torrentStreamRunning bool
+
+	apiLifecycleCtxMu sync.RWMutex
+	apiLifecycleCtx   = context.Background()
 )
+
+func setAPILifecycleContext(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	apiLifecycleCtxMu.Lock()
+	apiLifecycleCtx = ctx
+	apiLifecycleCtxMu.Unlock()
+}
+
+func getAPILifecycleContext() context.Context {
+	apiLifecycleCtxMu.RLock()
+	ctx := apiLifecycleCtx
+	apiLifecycleCtxMu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// decodeTorrentBase64 enforces the 10 MiB .torrent payload limit BEFORE decoding base64.
+func decodeTorrentBase64(b64 string) ([]byte, error) {
+	if base64.StdEncoding.DecodedLen(len(b64)) > maxTorrentPayloadBytes {
+		return nil, fmt.Errorf("torrent file exceeds maximum allowed size of %d MiB", maxTorrentPayloadBytes/(1024*1024))
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxTorrentPayloadBytes {
+		return nil, fmt.Errorf("torrent file exceeds maximum allowed size of %d MiB", maxTorrentPayloadBytes/(1024*1024))
+	}
+	return data, nil
+}
 
 // InitTorrentRoutes registers torrent management WebSocket routes.
 func InitTorrentRoutes(router *sockr.Router) {
@@ -46,11 +88,34 @@ func startSharedTorrentStreamBroadcaster(hub *sockr.Hub) {
 	if hub == nil {
 		return
 	}
-	torrentStreamOnce.Do(func() {
-		go func() {
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
+	torrentStreamMu.Lock()
+	if torrentStreamRunning {
+		torrentStreamMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(getAPILifecycleContext())
+	torrentStreamCancel = cancel
+	torrentStreamRunning = true
+	torrentStreamMu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			torrentStreamMu.Lock()
+			if torrentStreamRunning {
+				torrentStreamRunning = false
+				torrentStreamCancel = nil
+			}
+			torrentStreamMu.Unlock()
+		}()
+
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
 				if hub.TopicClientCount("torrents") == 0 {
 					continue
 				}
@@ -58,8 +123,19 @@ func startSharedTorrentStreamBroadcaster(hub *sockr.Hub) {
 					hub.BroadcastTopic("torrents", "torrent/stats", payload)
 				}
 			}
-		}()
-	})
+		}
+	}()
+}
+
+func stopSharedTorrentStreamBroadcaster() {
+	torrentStreamMu.Lock()
+	cancel := torrentStreamCancel
+	torrentStreamCancel = nil
+	torrentStreamRunning = false
+	torrentStreamMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func broadcastStreamUpdate() {
@@ -128,9 +204,9 @@ func handleAdd(c *sockr.Ctx) {
 				fName, _ := fm["name"].(string)
 				fData, _ := fm["fileData"].(string)
 				if fName != "" && fData != "" {
-					data, err := base64.StdEncoding.DecodeString(fData)
+					data, err := decodeTorrentBase64(fData)
 					if err != nil {
-						logger.Errorf("[Torrent] handleAdd: base64.StdEncoding.DecodeString failed: %v", err)
+						logger.Errorf("[Torrent] handleAdd: decodeTorrentBase64 failed: %v", err)
 						lastErr = err
 						continue
 					}
@@ -154,10 +230,10 @@ func handleAdd(c *sockr.Ctx) {
 	}
 
 	if fileDataB64 != "" && filename != "" {
-		data, err := base64.StdEncoding.DecodeString(fileDataB64)
+		data, err := decodeTorrentBase64(fileDataB64)
 		if err != nil {
-			logger.Errorf("[Torrent] handleAdd: base64.StdEncoding.DecodeString failed: %v", err)
-			c.JSON(http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid base64 payload: %v", err)})
+			logger.Errorf("[Torrent] handleAdd: decodeTorrentBase64 failed: %v", err)
+			c.JSON(http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("invalid torrent payload: %v", err)})
 			return
 		}
 

@@ -17,11 +17,24 @@ export const formatBytes = (bytes?: number | null): string => {
  * Formats remaining upload transfer time into an estimated countdown.
  */
 export const formatETA = (seconds?: number | null): string => {
-  if (seconds === undefined || seconds === null || seconds < 0 || !isFinite(seconds)) return "∞";
+  if (seconds === undefined || seconds === null || seconds <= 0 || !isFinite(seconds)) return "—";
   if (seconds < 60) return `${Math.round(seconds)}s`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
   return `${Math.round(seconds / 86400)}d`;
+};
+
+/**
+ * Returns true if the upload task can be retried (AUTO, MANUAL, or Direct URL with a valid filePath/URL).
+ */
+export const canRetryUpload = (task?: UploadTask | null): boolean => {
+  if (!task) return false;
+  if (task.status !== "PAUSED" && task.status !== "CANCELLED" && task.status !== "FAILED") {
+    return false;
+  }
+  if (task.source === "AUTO") return true;
+  const fp = (task.filePath || "").trim();
+  return Boolean(fp) && !fp.startsWith("[");
 };
 
 /**

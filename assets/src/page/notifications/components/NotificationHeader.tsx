@@ -25,12 +25,23 @@ export function NotificationHeader(): JSX.Element {
   const isRaw = () => viewTabSignal.value === "RAW_LOGS";
 
   const handleClearWithConfirm = async () => {
-    const ok = await showConfirm({
-      title: "Clear Notification History",
-      message: "Are you sure you want to permanently clear all notification history?",
-      confirmText: "Clear All",
-      variant: "danger",
-    });
+    const raw = isRaw();
+    const ok = await showConfirm(
+      raw
+        ? {
+            title: "Clear Developer Logs",
+            message:
+              "Clear Developer Logs — permanently clear the developer log buffer and logs.txt?",
+            confirmText: "Clear Logs",
+            variant: "danger",
+          }
+        : {
+            title: "Clear Notification History?",
+            message: "Are you sure you want to permanently clear all notification history?",
+            confirmText: "Clear All",
+            variant: "danger",
+          }
+    );
     if (ok) {
       void clearLogs();
     }
@@ -139,7 +150,7 @@ export function NotificationHeader(): JSX.Element {
           type="button"
           onClick={() => void handleClearWithConfirm()}
           class="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 font-semibold text-xs transition-all flex items-center gap-1.5 shadow-sm"
-          title="Clear all notifications"
+          title={isRaw() ? "Clear developer logs" : "Clear all notifications"}
         >
           <span>{Icons.trash("w-3.5 h-3.5")}</span>
           <span>Clear</span>

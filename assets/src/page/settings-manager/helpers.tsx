@@ -153,7 +153,7 @@ DeleteAfterUpload = false
 AuthUsername = 'admin'
 
 # AuthPassword: Password required to access the Web UI and API.
-# - Set plain password (e.g. 'admin') or rclone-obscured string.
+# - Set plain password (e.g. 'admin') or obscured string.
 # Default: 'admin' | Min: 1 | Max: 128 characters
 AuthPassword = 'admin'
 
@@ -208,11 +208,11 @@ GlobalUploadLimit = 0
 # DefaultConnections: Number of parallel TCP byte-range connection workers per download task.
 # - Higher values increase speed on throttled servers; lower values save CPU and network sockets.
 # Default: 8 | Min: 1 | Max: 32
-DefaultConnections = 4
+DefaultConnections = 8
 
 # MaxSegments: Maximum ceiling of dynamic split chunks allowed for any single download task.
 # Default: 32 | Min: 1 | Max: 64
-MaxSegments = 8
+MaxSegments = 32
 
 # EnableDynamicSplitting: Work-stealing chunk algorithm; fast workers split slow chunks in half.
 # Default: true | Allowed: true | false
@@ -241,13 +241,13 @@ TorrentPort = 0
 
 # EnableDHT: Distributed Hash Table (Mainline DHT) for trackerless peer discovery.
 # - Set to false if you want to reduce background UDP socket wakeups when not downloading torrents.
-# Default: true | Allowed: true | false
-EnableDHT = true
+# Default: false | Allowed: true | false
+EnableDHT = false
 
 # EnableUTP: Micro Transport Protocol (uTP) over UDP.
 # - Set to false (recommended) to disable go-libutp CGO timers and run pure TCP BitTorrent connections.
 # Default: false | Allowed: true | false
-EnableUTP = true
+EnableUTP = false
 
 # EnablePEX: Peer Exchange (PEX) for discovering swarm peers directly from connected peers.
 # Default: true | Allowed: true | false
@@ -263,7 +263,7 @@ MaxPeersPerTorrent = 80
 
 # AllowSeeding: Continue uploading blocks to the swarm after a torrent reaches 100% completion.
 # Default: true | Allowed: true | false
-AllowSeeding = false
+AllowSeeding = true
 
 # CustomTrackers: Extra newline-separated tracker URLs to append to all torrent downloads.
 # Default: '' (empty string) | Allowed: Valid tracker URL list

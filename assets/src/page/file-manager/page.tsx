@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onCleanup, untrack, type JSX } from "solid-js";
+import { Show, createEffect, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import FileHeader from "./components/FileHeader";
@@ -14,11 +14,65 @@ export function FileManagerPage(): JSX.Element {
   const [isDragging, setIsDragging] = createSignal(false);
   let dragCounter = 0;
 
-  createEffect(() => {
-    void fileStore.currentPath.value;
-    const cleanup = untrack(() => initWebSocketListeners());
-    onCleanup(cleanup);
+  let cleanupWs: (() => void) | undefined;
+
+  onMount(() => {
+    cleanupWs = initWebSocketListeners();
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (fileStore.modalState.value.open || fileStore.hostUploadModal.value.open) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase();
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (e.key === "F2") {
+        const selected = fileStore.selectedItems.value;
+        const single = selected.length === 1 ? selected[0] : selected.length === 0 ? fileStore.selectedFile.value : null;
+        if (single) {
+          e.preventDefault();
+          actions.openModal("rename", single);
+        }
+      } else if (e.key === "Delete") {
+        const selected = fileStore.selectedItems.value;
+        if (selected.length === 1) {
+          e.preventDefault();
+          actions.openModal("delete", selected[0]);
+        } else if (selected.length > 1) {
+          e.preventDefault();
+          actions.openModal("batchDelete");
+        } else if (fileStore.selectedFile.value) {
+          e.preventDefault();
+          actions.openModal("delete", fileStore.selectedFile.value);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    onCleanup(() => {
+      window.removeEventListener("keydown", handleKeyDown);
+    });
   });
+
+  onCleanup(() => {
+    cleanupWs?.();
+  });
+
+  createEffect(
+    on(
+      () => fileStore.currentPath.value,
+      (path) => {
+        void actions.fetchList(path);
+      },
+      { defer: true }
+    )
+  );
 
   // Drag and drop handlers
   const handleDragEnter = (e: DragEvent) => {
@@ -56,12 +110,13 @@ export function FileManagerPage(): JSX.Element {
 
     fileStore.isLoading.value = true;
     let uploadedCount = 0;
-    const targetDir = fileStore.currentPath.value || ".";
+    const failedMessages: string[] = [];
+    const targetDir = fileStore.currentPath.value || "";
 
     for (const file of Array.from(files)) {
       const formData = new FormData();
       formData.append("file", file);
-      formData.append("path", targetDir);
+      formData.append("path", targetDir || ".");
 
       try {
         const resp = await fetch("/api/upload", {
@@ -73,18 +128,38 @@ export function FileManagerPage(): JSX.Element {
         });
         if (resp.ok) {
           uploadedCount++;
+        } else {
+          let errMsg = resp.statusText || `HTTP ${resp.status}`;
+          try {
+            const errJson = await resp.json();
+            if (errJson?.message) errMsg = String(errJson.message);
+          } catch {
+            // non-JSON response body
+          }
+          failedMessages.push(`${file.name}: ${errMsg}`);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error("Drop upload error:", err);
+        failedMessages.push(`${file.name}: ${err?.message || "network error"}`);
       }
     }
 
     fileStore.isLoading.value = false;
     await actions.fetchList(targetDir);
-    if (uploadedCount > 0) {
+    if (uploadedCount > 0 && failedMessages.length === 0) {
       actions.showToast(`Uploaded ${uploadedCount} dropped item(s) to folder`, "success");
+    } else if (uploadedCount > 0 && failedMessages.length > 0) {
+      actions.showToast(
+        `Uploaded ${uploadedCount} item(s), ${failedMessages.length} failed (${failedMessages[0]})`,
+        "warning"
+      );
     } else {
-      actions.showToast("Failed to upload dropped files", "error");
+      actions.showToast(
+        `Failed to upload ${failedMessages.length || files.length} dropped file(s)${
+          failedMessages[0] ? `: ${failedMessages[0]}` : ""
+        }`,
+        "error"
+      );
     }
   };
 
@@ -105,7 +180,9 @@ export function FileManagerPage(): JSX.Element {
           <h3 class="text-xl font-bold text-white mb-1">Drop files here to upload</h3>
           <p class="text-sm text-indigo-300 font-mono">
             Destination:{" "}
-            {fileStore.currentPath.value ? `/${fileStore.currentPath.value}` : "Default Downloads"}
+            {fileStore.currentPath.value
+              ? `Downloads/${fileStore.currentPath.value.replace(/^\/+/, "")}`
+              : "Downloads (Root)"}
           </p>
         </div>
       </Show>
@@ -120,13 +197,15 @@ export function FileManagerPage(): JSX.Element {
                   ? "bg-emerald-950/90 text-emerald-300 border-emerald-500/40"
                   : toast().type === "error"
                     ? "bg-rose-950/90 text-rose-300 border-rose-500/40"
-                    : "bg-slate-900/90 text-slate-200 border-indigo-500/30"
+                    : toast().type === "warning"
+                      ? "bg-amber-950/90 text-amber-300 border-amber-500/40"
+                      : "bg-slate-900/90 text-slate-200 border-indigo-500/30"
               }`}
             >
               <span class="inline-flex">
                 {toast().type === "success"
                   ? Icons.checkCircle("w-4 h-4")
-                  : toast().type === "error"
+                  : toast().type === "error" || toast().type === "warning"
                     ? Icons.alertTriangle("w-4 h-4")
                     : Icons.info("w-4 h-4")}
               </span>
@@ -141,6 +220,23 @@ export function FileManagerPage(): JSX.Element {
         <FileHeader />
 
         <div class="flex-1 overflow-y-auto px-3.5 sm:px-6 pb-6 min-h-0 scrollbar-thin">
+          <Show when={fileStore.listError.value}>
+            {(errMsg) => (
+              <div class="mt-4 mb-2 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2 min-w-0">
+                  {Icons.alertTriangle("w-4 h-4 shrink-0 text-rose-400")}
+                  <span class="truncate">{errMsg()}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void actions.fetchList()}
+                  class="px-3 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+          </Show>
           <Show
             when={!fileStore.isLoading.value}
             fallback={

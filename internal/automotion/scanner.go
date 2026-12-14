@@ -242,6 +242,7 @@ func (m *Manager) ScanAndQueue(targetPath string, cfg *Config) ([]*AutoUploadTas
 			m.tasks = append([]*AutoUploadTask{task}, m.tasks...) // newest first
 			fileBatch = append(fileBatch, task)
 		}
+		m.pruneFinishedTasksLocked()
 		m.tasksMu.Unlock()
 
 		for _, task := range fileBatch {
@@ -250,7 +251,7 @@ func (m *Manager) ScanAndQueue(targetPath string, cfg *Config) ([]*AutoUploadTas
 			m.broadcast(EventTaskQueued, task.SnapshotPtr())
 		}
 		for _, task := range fileBatch {
-			go m.runUploadTask(task)
+			m.enqueueTask(task)
 		}
 	}
 

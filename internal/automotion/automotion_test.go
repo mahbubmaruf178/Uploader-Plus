@@ -1,9 +1,11 @@
 package automotion
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"uploaderplus/internal/persistence"
 )
@@ -328,5 +330,35 @@ func TestDisableAllTargetsPersists(t *testing.T) {
 		if target.Enabled {
 			t.Fatalf("Expected target[%d] (%s) to remain disabled, got Enabled=true", i, target.Host)
 		}
+	}
+}
+
+func TestPruneFinishedTasksCapsMemory(t *testing.T) {
+	mgr := NewManager()
+	base := time.Now().Add(-time.Hour)
+
+	mgr.tasksMu.Lock()
+	for i := 0; i < 3; i++ {
+		mgr.tasks = append(mgr.tasks, &AutoUploadTask{
+			ID:        fmt.Sprintf("active_%d", i),
+			Status:    StatusQueued,
+			CreatedAt: base.Add(time.Duration(i) * time.Second),
+		})
+	}
+	for i := 0; i < 620; i++ {
+		doneAt := base.Add(time.Duration(i) * time.Second)
+		mgr.tasks = append(mgr.tasks, &AutoUploadTask{
+			ID:          fmt.Sprintf("done_%04d", i),
+			Status:      StatusCompleted,
+			CreatedAt:   doneAt,
+			CompletedAt: &doneAt,
+		})
+	}
+	mgr.pruneFinishedTasksLocked()
+	total := len(mgr.tasks)
+	mgr.tasksMu.Unlock()
+
+	if total != 3+maxFinishedTasksInMemory {
+		t.Fatalf("expected %d tasks retained (3 active + %d finished), got %d", 3+maxFinishedTasksInMemory, maxFinishedTasksInMemory, total)
 	}
 }

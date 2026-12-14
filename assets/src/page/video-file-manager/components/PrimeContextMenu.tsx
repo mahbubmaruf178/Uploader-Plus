@@ -14,7 +14,12 @@ import {
   IconHash,
   IconChevron,
 } from "../icons";
-import type { RemoteItem } from "../helpers";
+import {
+  canDownloadToLocal,
+  canSyncFromSource,
+  resolveItemShareURL,
+  type RemoteItem,
+} from "../helpers";
 import type { ClipboardItem, CloudAccountEntry } from "../signals";
 
 export interface ContextMenuState {
@@ -83,6 +88,9 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
     const clip = props.clipboardItem;
     const isFav = props.isFavorite;
     const others = otherAccounts();
+    const canSyncSrc = canSyncFromSource(props.hostname);
+    const canDlLocal = canDownloadToLocal(props.hostname);
+    const isTelegram = (props.hostname || "").toLowerCase().trim() === "telegram";
 
     const list: MenuEntry[] = [
       {
@@ -96,7 +104,10 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
           props.onClose();
         },
       },
-      {
+    ];
+
+    if (it._type !== "folder" || canSyncSrc) {
+      list.push({
         kind: "action",
         id: "copy",
         label: it._type === "folder" ? "Copy Folder (Sync)" : "Copy",
@@ -106,31 +117,32 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
           props.onCopy(it);
           props.onClose();
         },
-      },
-      {
-        kind: "action",
-        id: "paste",
-        label: clip
-          ? `Paste (${clip.mode === "cut" ? "Move" : "Copy"} from ${
-              clip.srcHostname === "local" ? "Local File" : clip.srcHostname || props.hostname
-            })`
-          : "Paste",
-        icon: () => <IconPaste />,
-        disabled: !clip,
-        run: () => {
-          if (clip) {
-            props.onPaste(it);
-            props.onClose();
-          }
-        },
-      },
-    ];
+      });
+    }
 
-    if (it._type === "folder" && props.onSyncFolderDialog) {
+    list.push({
+      kind: "action",
+      id: "paste",
+      label: clip
+        ? `Paste (${clip.mode === "cut" ? "Move" : "Copy"} from ${
+            clip.srcHostname === "local" ? "Local File" : clip.srcHostname || props.hostname
+          })`
+        : "Paste",
+      icon: () => <IconPaste />,
+      disabled: !clip,
+      run: () => {
+        if (clip) {
+          props.onPaste(it);
+          props.onClose();
+        }
+      },
+    });
+
+    if (it._type === "folder" && canSyncSrc && props.onSyncFolderDialog) {
       list.push({
         kind: "action",
         id: "sync_folder_dialog",
-        label: "Sync Folder (rclone Options)...",
+        label: "Sync Folder (Options)...",
         icon: () => Icons.refresh("w-3.5 h-3.5"),
         disabled: false,
         run: () => {
@@ -140,7 +152,7 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
       });
     }
 
-    if (others.length > 0 && props.onCopyToHost) {
+    if (others.length > 0 && props.onCopyToHost && (it._type !== "folder" || canSyncSrc)) {
       list.push({
         kind: "action",
         id: "copy_to_host",
@@ -153,11 +165,11 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
       });
     }
 
-    if (it._type !== "folder" && props.onDownloadToLocal) {
+    if (it._type !== "folder" && canDlLocal && props.onDownloadToLocal) {
       list.push({
         kind: "action",
         id: "download_to_local",
-        label: "Download to Local (Multi-Seg)",
+        label: isTelegram ? "Download to Local (MTProto)" : "Download to Local (Multi-Seg)",
         icon: () => Icons.download("w-3.5 h-3.5"),
         disabled: false,
         run: () => {
@@ -393,70 +405,81 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
                   </Show>
 
                   <Show when={act.submenuType === "share" && isSubOpen()}>
-                    <div
-                      role="menu"
-                      aria-label="Share submenu"
-                      class={`pr-cm-submenu ${layout().flipSubmenuLeft ? "pr-cm-submenu-left" : ""} ${
-                        layout().flipSubmenuUp ? "pr-cm-submenu-up" : ""
-                      }`}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div
-                        role="menuitem"
-                        class="pr-cm-item"
-                        onClick={() => {
-                          props.onShareAction("link", it());
-                          props.onClose();
-                        }}
-                      >
-                        <span class="pr-cm-item-icon">
-                          <IconShare />
-                        </span>
-                        <span class="pr-cm-item-label">Copy Share Link</span>
-                      </div>
-                      <div
-                        role="menuitem"
-                        class="pr-cm-item"
-                        onClick={() => {
-                          props.onShareAction("embed", it());
-                          props.onClose();
-                        }}
-                      >
-                        <span class="pr-cm-item-icon">
-                          <IconCode />
-                        </span>
-                        <span class="pr-cm-item-label">Copy Embed HTML</span>
-                      </div>
-                      <div
-                        role="menuitem"
-                        class="pr-cm-item"
-                        onClick={() => {
-                          props.onShareAction("id", it());
-                          props.onClose();
-                        }}
-                      >
-                        <span class="pr-cm-item-icon">
-                          <IconHash />
-                        </span>
-                        <span class="pr-cm-item-label">
-                          Copy {it()._type === "folder" ? "Folder" : "File"} ID
-                        </span>
-                      </div>
-                      <div role="separator" class="pr-cm-separator" />
-                      <div
-                        role="menuitem"
-                        class="pr-cm-item"
-                        onClick={() => {
-                          props.onShareAction("open", it());
-                          props.onClose();
-                        }}
-                      >
-                        <span class="pr-cm-item-icon">
-                          <IconExternal />
-                        </span>
-                        <span class="pr-cm-item-label">Open in New Tab</span>
-                      </div>
-                    </div>
+                    {(() => {
+                      const shareUrl = resolveItemShareURL(props.hostname, it());
+                      const hasValidUrl =
+                        it()._type !== "folder" && /^https?:\/\//i.test(shareUrl);
+                      return (
+                        <div
+                          role="menu"
+                          aria-label="Share submenu"
+                          class={`pr-cm-submenu ${layout().flipSubmenuLeft ? "pr-cm-submenu-left" : ""} ${
+                            layout().flipSubmenuUp ? "pr-cm-submenu-up" : ""
+                          }`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Show when={hasValidUrl}>
+                            <div
+                              role="menuitem"
+                              class="pr-cm-item"
+                              onClick={() => {
+                                props.onShareAction("link", it());
+                                props.onClose();
+                              }}
+                            >
+                              <span class="pr-cm-item-icon">
+                                <IconShare />
+                              </span>
+                              <span class="pr-cm-item-label">Copy Share Link</span>
+                            </div>
+                            <div
+                              role="menuitem"
+                              class="pr-cm-item"
+                              onClick={() => {
+                                props.onShareAction("embed", it());
+                                props.onClose();
+                              }}
+                            >
+                              <span class="pr-cm-item-icon">
+                                <IconCode />
+                              </span>
+                              <span class="pr-cm-item-label">Copy Embed HTML</span>
+                            </div>
+                          </Show>
+                          <div
+                            role="menuitem"
+                            class="pr-cm-item"
+                            onClick={() => {
+                              props.onShareAction("id", it());
+                              props.onClose();
+                            }}
+                          >
+                            <span class="pr-cm-item-icon">
+                              <IconHash />
+                            </span>
+                            <span class="pr-cm-item-label">
+                              Copy {it()._type === "folder" ? "Folder" : "File"} ID
+                            </span>
+                          </div>
+                          <Show when={hasValidUrl}>
+                            <div role="separator" class="pr-cm-separator" />
+                            <div
+                              role="menuitem"
+                              class="pr-cm-item"
+                              onClick={() => {
+                                props.onShareAction("open", it());
+                                props.onClose();
+                              }}
+                            >
+                              <span class="pr-cm-item-icon">
+                                <IconExternal />
+                              </span>
+                              <span class="pr-cm-item-label">Open in New Tab</span>
+                            </div>
+                          </Show>
+                        </div>
+                      );
+                    })()}
                   </Show>
                 </div>
               );

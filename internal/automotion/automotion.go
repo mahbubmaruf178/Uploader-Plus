@@ -17,6 +17,8 @@ import (
 	"uploaderplus/pkg/logger"
 )
 
+const maxFinishedTasksInMemory = 500
+
 // Manager coordinates automated post-download uploads.
 type Manager struct {
 	tasks           []*AutoUploadTask
@@ -26,6 +28,12 @@ type Manager struct {
 	repo            *persistence.Repository
 	recentDownloads map[string]time.Time
 	recentMu        sync.Mutex
+
+	dispatchMu      sync.Mutex
+	dispatchQueue   []*AutoUploadTask
+	dispatchNotify  chan struct{}
+	dispatchWorkers int
+	dispatcherOnce  sync.Once
 }
 
 var (
@@ -37,12 +45,220 @@ func NewManager() *Manager {
 	return &Manager{
 		tasks:           make([]*AutoUploadTask, 0),
 		recentDownloads: make(map[string]time.Time),
+		dispatchNotify:  make(chan struct{}, 1),
+	}
+}
+
+func isFinishedTaskStatus(status string) bool {
+	return status == StatusCompleted || status == StatusFailed || status == "CANCELLED"
+}
+
+// pruneFinishedTasksLocked caps finished tasks in m.tasks to the most recent maxFinishedTasksInMemory
+// while preserving all active (QUEUED/UPLOADING/PAUSED) tasks.
+// Caller must hold m.tasksMu.Lock().
+func (m *Manager) pruneFinishedTasksLocked() {
+	type taskEntry struct {
+		task      *AutoUploadTask
+		finished  bool
+		failed    bool
+		filePath  string
+		sortTime  time.Time
+		createdAt time.Time
+		id        string
+	}
+
+	finishedCount := 0
+	for _, t := range m.tasks {
+		if t == nil {
+			continue
+		}
+		t.mu.RLock()
+		st := t.Status
+		t.mu.RUnlock()
+		if isFinishedTaskStatus(st) {
+			finishedCount++
+		}
+	}
+	if finishedCount <= maxFinishedTasksInMemory {
+		return
+	}
+
+	var active []*AutoUploadTask
+	finished := make([]taskEntry, 0, finishedCount)
+	for _, t := range m.tasks {
+		if t == nil {
+			continue
+		}
+		t.mu.RLock()
+		st := t.Status
+		fp := normalizeComparePath(t.FilePath)
+		cre := t.CreatedAt
+		sortT := cre
+		if t.CompletedAt != nil && !t.CompletedAt.IsZero() {
+			sortT = *t.CompletedAt
+		}
+		id := t.ID
+		t.mu.RUnlock()
+
+		if isFinishedTaskStatus(st) {
+			finished = append(finished, taskEntry{
+				task:      t,
+				finished:  true,
+				failed:    st == StatusFailed,
+				filePath:  fp,
+				sortTime:  sortT,
+				createdAt: cre,
+				id:        id,
+			})
+		} else {
+			active = append(active, t)
+		}
+	}
+
+	sort.SliceStable(finished, func(i, j int) bool {
+		if !finished[i].sortTime.Equal(finished[j].sortTime) {
+			return finished[i].sortTime.After(finished[j].sortTime)
+		}
+		if !finished[i].createdAt.Equal(finished[j].createdAt) {
+			return finished[i].createdAt.After(finished[j].createdAt)
+		}
+		return finished[i].id > finished[j].id
+	})
+
+	failedEvictedFiles := make(map[string]bool)
+	for _, evicted := range finished[maxFinishedTasksInMemory:] {
+		if evicted.failed && evicted.filePath != "" {
+			failedEvictedFiles[evicted.filePath] = true
+		}
+	}
+	if len(failedEvictedFiles) > 0 {
+		for _, t := range active {
+			t.mu.Lock()
+			if failedEvictedFiles[normalizeComparePath(t.FilePath)] {
+				t.DeleteAfterUpload = false
+			}
+			t.mu.Unlock()
+		}
+	}
+
+	kept := make([]*AutoUploadTask, 0, len(active)+maxFinishedTasksInMemory)
+	kept = append(kept, active...)
+	for _, item := range finished[:maxFinishedTasksInMemory] {
+		kept = append(kept, item.task)
+	}
+	m.tasks = kept
+}
+
+func (m *Manager) pruneFinishedTasks() {
+	m.tasksMu.Lock()
+	m.pruneFinishedTasksLocked()
+	m.tasksMu.Unlock()
+}
+
+func (m *Manager) notifyDispatcher() {
+	m.dispatchMu.Lock()
+	ch := m.dispatchNotify
+	m.dispatchMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (m *Manager) ensureDispatcher() {
+	m.dispatcherOnce.Do(func() {
+		m.dispatchMu.Lock()
+		if m.dispatchNotify == nil {
+			m.dispatchNotify = make(chan struct{}, 1)
+		}
+		notifyCh := m.dispatchNotify
+		m.dispatchMu.Unlock()
+
+		go m.runDispatcher(notifyCh)
+	})
+}
+
+func (m *Manager) enqueueTask(task *AutoUploadTask) {
+	if task == nil {
+		return
+	}
+	m.ensureDispatcher()
+	m.dispatchMu.Lock()
+	m.dispatchQueue = append(m.dispatchQueue, task)
+	m.dispatchMu.Unlock()
+	m.notifyDispatcher()
+}
+
+func (m *Manager) onDispatchWorkerDone() {
+	m.dispatchMu.Lock()
+	if m.dispatchWorkers > 0 {
+		m.dispatchWorkers--
+	}
+	m.dispatchMu.Unlock()
+	m.notifyDispatcher()
+}
+
+func (m *Manager) runDispatcher(notifyCh <-chan struct{}) {
+	for {
+		var toLaunch []*AutoUploadTask
+		m.dispatchMu.Lock()
+		workerCap := uploadqueue.Global.Limit()
+		if workerCap < 1 {
+			workerCap = 1
+		}
+		if workerCap > 64 {
+			workerCap = 64
+		}
+
+		for len(m.dispatchQueue) > 0 && m.dispatchWorkers < workerCap {
+			task := m.dispatchQueue[0]
+			m.dispatchQueue[0] = nil
+			m.dispatchQueue = m.dispatchQueue[1:]
+			if len(m.dispatchQueue) == 0 {
+				m.dispatchQueue = nil
+			}
+			if task == nil {
+				continue
+			}
+
+			task.mu.Lock()
+			skip := task.deleted || task.Status == StatusPaused || task.Status == StatusCompleted || task.Status == StatusFailed
+			var skipCancel context.CancelFunc
+			if skip && task.deleted {
+				skipCancel = task.cancel
+				task.ctx = nil
+				task.cancel = nil
+			}
+			task.mu.Unlock()
+			if skipCancel != nil {
+				skipCancel()
+			}
+			if skip {
+				continue
+			}
+
+			m.dispatchWorkers++
+			toLaunch = append(toLaunch, task)
+		}
+		m.dispatchMu.Unlock()
+
+		for _, task := range toLaunch {
+			go func(t *AutoUploadTask) {
+				defer m.onDispatchWorkerDone()
+				m.runUploadTask(t)
+			}(task)
+		}
+
+		<-notifyCh
 	}
 }
 
 // SetMaxActiveUploads configures the maximum concurrent uploads limit across the system.
 func (m *Manager) SetMaxActiveUploads(limit int) {
 	uploadqueue.Global.SetLimit(limit)
+	m.notifyDispatcher()
 }
 
 // GetMaxActiveUploads returns the maximum concurrent uploads limit.
@@ -117,15 +333,17 @@ func (m *Manager) SetRepository(repo *persistence.Repository) {
 
 	m.tasksMu.Lock()
 	m.tasks = loaded
+	m.pruneFinishedTasksLocked()
+	retainedCount := len(m.tasks)
 	m.tasksMu.Unlock()
 
 	if len(loaded) > 0 {
-		logger.Infof("[AutoMotion] Restored %d upload task(s) from SQLite (%d queued to automatically start)", len(loaded), len(pendingToStart))
+		logger.Infof("[AutoMotion] Restored %d upload task(s) from SQLite (retained %d in memory, %d queued to automatically start)", len(loaded), retainedCount, len(pendingToStart))
 	}
 
-	// Automatically launch pending/interrupted upload tasks (concurrency bounded by uploadqueue.Global)
+	// Automatically launch pending/interrupted upload tasks via bounded dispatcher
 	for _, task := range pendingToStart {
-		go m.runUploadTask(task)
+		m.enqueueTask(task)
 	}
 }
 
@@ -160,6 +378,7 @@ type UploadProgressSummary struct {
 	Active    []UploadProgressItem
 	Uploading int
 	Queued    int
+	Paused    int
 	Completed int
 	Failed    int
 	Total     int
@@ -206,6 +425,8 @@ func (m *Manager) GetProgressSummary() UploadProgressSummary {
 			})
 		case StatusQueued:
 			summary.Queued++
+		case StatusPaused, "CANCELLED":
+			summary.Paused++
 		case StatusCompleted:
 			summary.Completed++
 		case StatusFailed:
@@ -286,6 +507,8 @@ func (m *Manager) DeleteTask(id string) bool {
 			t.deleted = true
 			t.runGen++
 			cancelFn = t.cancel
+			t.ctx = nil
+			t.cancel = nil
 			t.mu.Unlock()
 			m.tasks = append(m.tasks[:i], m.tasks[i+1:]...)
 			found = true
@@ -327,6 +550,7 @@ func (m *Manager) PauseTask(id string) (*AutoUploadTask, error) {
 	wasPaused := target.Status == StatusPaused
 	target.Status = StatusPaused
 	target.Speed = 0
+	target.Error = ""
 	cancelFn := target.cancel
 	fileName := target.FileName
 	fileSize := target.FileSize
@@ -340,12 +564,13 @@ func (m *Manager) PauseTask(id string) (*AutoUploadTask, error) {
 	}
 
 	if !wasPaused {
+		logger.Infof("[AutoMotion] Upload canceled/paused by user: %s (%s)", fileName, host)
 		notifications.PublishAndLog(notifications.Notification{
 			Type:        notifications.EventUploadPaused,
 			Category:    notifications.CategoryUpload,
-			Severity:    notifications.SeverityWarning,
+			Severity:    notifications.SeverityInfo,
 			Title:       fileName,
-			Message:     fmt.Sprintf("Upload paused for %s on %s.", fileName, host),
+			Message:     fmt.Sprintf("Upload canceled/paused by user for %s on %s.", fileName, host),
 			TaskID:      taskID,
 			Host:        host,
 			FileName:    fileName,
@@ -425,7 +650,7 @@ func (m *Manager) UpdateTask(id, filePath, hostName, accountTitle, folderID stri
 
 	if restart {
 		m.broadcast(EventTaskQueued, snap)
-		go m.runUploadTask(target)
+		m.enqueueTask(target)
 	} else {
 		m.broadcast(EventTaskProgress, snap)
 	}
@@ -508,10 +733,11 @@ func (m *Manager) AddTask(filePath string, target HostTarget) (*AutoUploadTask, 
 
 	m.tasksMu.Lock()
 	m.tasks = append([]*AutoUploadTask{task}, m.tasks...)
+	m.pruneFinishedTasksLocked()
 	m.tasksMu.Unlock()
 
 	m.saveTask(task)
 	m.broadcast(EventTaskQueued, task)
-	go m.runUploadTask(task)
+	m.enqueueTask(task)
 	return task, nil
 }

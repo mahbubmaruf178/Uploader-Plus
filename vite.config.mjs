@@ -54,5 +54,15 @@ export default defineConfig({
     emptyOutDir: true,
     target: "es2022",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/solid-js") || id.includes("node_modules/@solidjs")) {
+            return "vendor-solid";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

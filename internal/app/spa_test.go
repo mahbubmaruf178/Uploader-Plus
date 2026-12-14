@@ -54,6 +54,9 @@ func TestSPAHandlerServesEmbeddedAssetsWithoutDiskDir(t *testing.T) {
 	if recJS.Code != http.StatusOK || recJS.Body.Len() == 0 {
 		t.Fatalf("GET %s status = %d len = %d, want 200 non-empty", assetMatch[1], recJS.Code, recJS.Body.Len())
 	}
+	if cc := recJS.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("GET %s Cache-Control = %q, want immutable", assetMatch[1], cc)
+	}
 
 	// 3. Client-side SPA route should fall back to embedded index.html.
 	recRoute := httptest.NewRecorder()

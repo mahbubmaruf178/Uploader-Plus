@@ -49,8 +49,8 @@ func TestS3StorjProtonDriveManagers(t *testing.T) {
 
 func TestCentralDriverRegistryMetadata(t *testing.T) {
 	drivers := ListDrivers()
-	if len(drivers) != 20 {
-		t.Fatalf("expected 20 registered drivers, got %d", len(drivers))
+	if len(drivers) != 21 {
+		t.Fatalf("expected 21 registered drivers, got %d", len(drivers))
 	}
 
 	seen := make(map[string]bool)
@@ -78,5 +78,8 @@ func TestCentralDriverRegistryMetadata(t *testing.T) {
 	}
 	if got := CanonicalHostID("ftps"); got != "ftp" {
 		t.Errorf("expected CanonicalHostID(\"ftps\") = \"ftp\", got %q", got)
+	}
+	if got := CanonicalHostID("tg"); got != "telegram" {
+		t.Errorf("expected CanonicalHostID(\"tg\") = \"telegram\", got %q", got)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"uploaderplus/internal/config"
 	"uploaderplus/internal/engine"
+	"uploaderplus/internal/notifications"
 	"uploaderplus/internal/persistence"
 	"uploaderplus/internal/scheduler"
 	"uploaderplus/pkg/logger"
@@ -155,7 +156,40 @@ func handleSchedulerSave(c *sockr.Ctx) {
 	}
 
 	ws := getOrInitWindowScheduler()
+	prevCfg := ws.GetConfig()
 	st := ws.UpdateConfig(context.Background(), cfg)
+
+	action := "edit"
+	title := "Bandwidth Schedule Updated"
+	severity := notifications.SeverityInfo
+	if len(cfg.Rules) > len(prevCfg.Rules) {
+		action = "add"
+		title = "Schedule Rule Added"
+		severity = notifications.SeveritySuccess
+	} else if len(cfg.Rules) < len(prevCfg.Rules) {
+		action = "delete"
+		title = "Schedule Rule Deleted"
+		severity = notifications.SeverityWarning
+	}
+	stateLabel := "disabled"
+	if cfg.Enabled {
+		stateLabel = "enabled"
+	}
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    severity,
+		Title:       title,
+		Message:     fmt.Sprintf("Bandwidth & queue scheduler saved (%s, %d rule(s)).", stateLabel, len(cfg.Rules)),
+		ActionLabel: "Open Settings",
+		ActionHref:  "/settings",
+		Metadata: map[string]any{
+			"resource": "scheduler",
+			"action":   action,
+			"enabled":  cfg.Enabled,
+			"rules":    len(cfg.Rules),
+		},
+	})
 
 	c.Write(sockr.Msg{
 		"status":     "ok",

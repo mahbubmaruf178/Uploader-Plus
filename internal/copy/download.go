@@ -177,6 +177,14 @@ var hostDownloadHandlers = map[string]hostDownloadHandler{
 	"mega": func(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, dstFilePath string, progressCb host_regiester.HostUploadProgressFunc) error {
 		return downloadMegaFileToPath(ctx, *cfg, req.FileID, dstFilePath, progressCb)
 	},
+	"telegram": func(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, dstFilePath string, progressCb host_regiester.HostUploadProgressFunc) error {
+		mgr := host_regiester.NewTelegramManager(*cfg)
+		return mgr.DownloadFileToPath(ctx, req.FileID, dstFilePath, progressCb)
+	},
+	"protondrive": func(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, dstFilePath string, progressCb host_regiester.HostUploadProgressFunc) error {
+		mgr := host_regiester.NewProtonDriveManager(cfg)
+		return mgr.DownloadFileToPath(ctx, req.FileID, dstFilePath, progressCb)
+	},
 }
 
 // DownloadHostFileToPath streams a file from any supported source host driver into dstFilePath.

@@ -72,6 +72,17 @@ func FlatTrackers() []string {
 	return out
 }
 
+// SetCustomTrackers replaces the user-supplied custom tracker list in memory.
+func SetCustomTrackers(list []string) int {
+	trackersMu.Lock()
+	customTrackers = nil
+	trackersMu.Unlock()
+	if len(list) == 0 {
+		return 0
+	}
+	return AddCustomTrackers(list)
+}
+
 // AddCustomTrackers appends user-supplied tracker URLs.
 func AddCustomTrackers(list []string) int {
 	trackersMu.Lock()
@@ -111,7 +122,7 @@ func RefreshPublicTrackers() (int, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		logger.Errorf("[Torrent] RefreshPublicTrackers: io.ReadAll failed: %v", err)
 		return 0, err

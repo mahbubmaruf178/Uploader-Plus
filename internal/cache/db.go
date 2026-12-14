@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"uploaderplus/pkg/logger"
@@ -14,23 +15,37 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const sqlitePurgeEveryWrites = 100
+
 var (
 	// L2 SQLite persistent storage
 	cacheDB           *sql.DB
 	cacheDBMu         sync.RWMutex
 	cacheDBPath       = "./data/uploaderplus.db"
 	cacheDBIsExternal bool
+	cacheWriteCount   uint64
 )
+
+func purgeExpiredSQLiteCache(db *sql.DB) {
+	if db == nil {
+		return
+	}
+	_, _ = db.Exec(`DELETE FROM host_list_cache WHERE expires_at < ?`, time.Now())
+}
 
 // SetDB allows injecting an existing *sql.DB handle (e.g. from central persistence repository).
 func SetDB(db *sql.DB) {
 	cacheDBMu.Lock()
-	defer cacheDBMu.Unlock()
 	if cacheDB != nil && cacheDB != db && !cacheDBIsExternal {
 		_ = cacheDB.Close()
 	}
 	cacheDB = db
 	cacheDBIsExternal = (db != nil)
+	cacheDBMu.Unlock()
+
+	if db != nil {
+		purgeExpiredSQLiteCache(db)
+	}
 }
 
 // GetDB returns the currently attached SQLite database instance.
@@ -102,6 +117,7 @@ func getCacheDB() (*sql.DB, error) {
 		return nil, fmt.Errorf("failed to initialize host_list_cache schema: %w", err)
 	}
 
+	purgeExpiredSQLiteCache(db)
 	cacheDB = db
 	return cacheDB, nil
 }
@@ -164,6 +180,9 @@ func saveSQLiteCacheEntry(cacheKey string, entry *HostListCacheEntry) error {
 		expires_at = excluded.expires_at;
 	`
 	_, err = db.Exec(query, cacheKey, entry.Hostname, entry.Title, entry.AccountID, entry.FolderID, entry.RawJSON, entry.CachedAt, entry.ExpiresAt)
+	if err == nil && atomic.AddUint64(&cacheWriteCount, 1)%sqlitePurgeEveryWrites == 0 {
+		purgeExpiredSQLiteCache(db)
+	}
 	return err
 }
 

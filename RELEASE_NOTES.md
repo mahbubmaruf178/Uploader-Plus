@@ -1,6 +1,6 @@
 # Uploader Plus v1.0.0-beta
 
-> **First Public Beta Release** — Single-binary multi-protocol downloader, BitTorrent client, cross-cloud file manager, rclone-style folder sync & task runner, and automated multi-host uploader.
+> **First Public Beta Release** — Single-binary multi-protocol downloader, BitTorrent client, cross-cloud file manager, recursive folder sync & task runner, and automated multi-host uploader.
 
 ---
 
@@ -10,7 +10,7 @@
 - **Built-In BitTorrent Engine**: Magnet links and `.torrent` files with selective file download, tracker/peer telemetry, and seeding controls.
 - **20 Cloud & Video Host Drivers**: Google Drive, OneDrive, Dropbox, MEGA, pCloud, PikPak, Proton Drive, TeraBox, Cloudflare R2, Amazon S3 / S3-compatible, Storj, Cloudinary, FTP/FTPS, Akamai NetStorage, Doodstream, Streamtape, Mixdrop, LuluStream, and VOE.
 - **Cross-Cloud Copy & Direct URL → Cloud Streaming**: Zero-disk `io.Pipe` streaming bridge for URL mirroring and server-side/streaming cross-cloud transfers, with automatic disk-buffered fallback where needed.
-- **rclone-Style Folder Sync & Cloud Task Runner (`/tasks`)**:
+- **Recursive Folder Sync & Cloud Task Runner (`/tasks`)**:
   - One-time **Copy / Sync (Mirror) / Move** with dry-run previews, size/mtime comparison policies, glob include/exclude filters, concurrent transfers/checkers, and safety guards (`max_delete`, `delete-after`).
   - **Folder Watcher Tasks** to automatically detect and sync newly added cloud files on a schedule, with live progress visible across `/tasks`, `/download`, and `/uploder`.
 - **AutoMotion Upload Pipeline**: Event-driven automatic uploading of completed downloads to multiple targets with **account rotation & failover**.

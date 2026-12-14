@@ -43,6 +43,12 @@ export default function TorrentEngineSettings(): JSX.Element {
             </span>
           </div>
 
+          {/* Restart Required Notice */}
+          <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex items-center gap-2.5">
+            <span class="shrink-0 text-amber-400">{Icons.alert("w-4 h-4")}</span>
+            <span>BitTorrent engine changes take effect after restarting the app.</span>
+          </div>
+
           {/* Settings Grid */}
           <div class="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
             {/* 1. Listening Port */}
@@ -60,8 +66,27 @@ export default function TorrentEngineSettings(): JSX.Element {
                   type="number"
                   min={0}
                   max={65535}
-                  value={draft().TorrentPort ?? 0}
-                  onInput={(e) => updateDraftField("TorrentPort", Number(e.currentTarget.value))}
+                  value={draft().TorrentPort ?? ""}
+                  onInput={(e) => {
+                    const raw = e.currentTarget.value;
+                    if (raw === "") {
+                      updateDraftField("TorrentPort", "");
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (!Number.isNaN(parsed)) {
+                      updateDraftField("TorrentPort", parsed);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    const parsed = Number(e.currentTarget.value);
+                    updateDraftField(
+                      "TorrentPort",
+                      Number.isFinite(parsed) && parsed >= 0
+                        ? Math.max(0, Math.min(65535, Math.round(parsed)))
+                        : 0
+                    );
+                  }}
                   class="w-full py-2 px-3 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 font-mono font-bold focus:border-indigo-500 outline-none"
                   placeholder="0 (Random)"
                 />
@@ -156,7 +181,7 @@ export default function TorrentEngineSettings(): JSX.Element {
                     <label class="relative inline-flex items-center cursor-pointer shrink-0 ml-2">
                       <input
                         type="checkbox"
-                        checked={draft().EnableDHT !== false}
+                        checked={draft().EnableDHT === true}
                         onChange={(e) => updateDraftField("EnableDHT", e.currentTarget.checked)}
                         class="sr-only peer"
                       />
@@ -164,9 +189,9 @@ export default function TorrentEngineSettings(): JSX.Element {
                     </label>
                   </div>
                   <p class="text-[10px] text-slate-500 leading-snug">
-                    Set to false to reduce background UDP socket wakeups when idle.
+                    Disabled by default to reduce background UDP socket wakeups when idle.
                   </p>
-                  <SettingMeta tomlKey="EnableDHT" def="true" range="true | false" />
+                  <SettingMeta tomlKey="EnableDHT" def="false" range="true | false" />
                 </div>
 
                 {/* uTP */}
@@ -179,7 +204,7 @@ export default function TorrentEngineSettings(): JSX.Element {
                     <label class="relative inline-flex items-center cursor-pointer shrink-0 ml-2">
                       <input
                         type="checkbox"
-                        checked={draft().EnableUTP !== false}
+                        checked={draft().EnableUTP === true}
                         onChange={(e) => updateDraftField("EnableUTP", e.currentTarget.checked)}
                         class="sr-only peer"
                       />
@@ -189,7 +214,7 @@ export default function TorrentEngineSettings(): JSX.Element {
                   <p class="text-[10px] text-slate-500 leading-snug">
                     Set to false (recommended) to disable CGO timers and run pure TCP.
                   </p>
-                  <SettingMeta tomlKey="EnableUTP" def="true" range="true | false" />
+                  <SettingMeta tomlKey="EnableUTP" def="false" range="true | false" />
                 </div>
 
                 {/* PEX */}
@@ -250,7 +275,7 @@ export default function TorrentEngineSettings(): JSX.Element {
                     </label>
                     <SettingMeta
                       tomlKey="AllowSeeding"
-                      def="false"
+                      def="true"
                       range="true | false"
                       note="Upload after 100%"
                     />

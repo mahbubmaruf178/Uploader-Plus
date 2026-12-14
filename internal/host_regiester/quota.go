@@ -30,7 +30,7 @@ type AccountQuota struct {
 // SupportsAccountQuota reports whether a provider exposes a storage quota API.
 func SupportsAccountQuota(hostname string) bool {
 	switch CanonicalHostID(hostname) {
-	case "google_drive", "onedrive", "dropbox", "pcloud":
+	case "google_drive", "onedrive", "dropbox", "pcloud", "protondrive":
 		return true
 	default:
 		return false
@@ -80,6 +80,16 @@ func GetAccountQuota(ctx context.Context, hostname, title string) AccountQuota {
 		return fetchDropboxQuota(qCtx, cfg, res)
 	case "pcloud":
 		return fetchPCloudQuota(qCtx, cfg, res)
+	case "protondrive":
+		mgr := NewProtonDriveManager(cfg)
+		used, total, err := mgr.GetStorageQuota(qCtx)
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		res.UsedBytes = used
+		res.TotalBytes = total
+		return finalizeQuota(res)
 	default:
 		res.Supported = false
 		return res

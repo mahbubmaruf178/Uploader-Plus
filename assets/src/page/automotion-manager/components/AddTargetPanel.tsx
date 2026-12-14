@@ -89,6 +89,7 @@ export default function AddTargetPanel(): JSX.Element {
                   ...draft(),
                   host: nextHost,
                   account_title: getDefaultAccountForHost(nextHost, accounts()),
+                  folder_id: "",
                 };
               }}
               class="am-input text-xs"
@@ -241,6 +242,7 @@ export default function AddTargetPanel(): JSX.Element {
                     fallback_account_title: nextFb
                       ? getDefaultAccountForHost(nextFb, accounts())
                       : "",
+                    fallback_folder_id: "",
                   };
                 }}
                 class="am-input text-xs"

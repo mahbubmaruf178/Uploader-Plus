@@ -3,6 +3,7 @@ package requests
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,11 @@ import (
 
 	_ "modernc.org/sqlite"
 	"uploaderplus/pkg/logger"
+)
+
+const (
+	requestsCacheMaxRows       = 5000
+	requestsCachePurgeInterval = 100
 )
 
 // CacheEntry defines the structure of stored response payloads in SQLite.
@@ -30,6 +36,7 @@ type SQLiteCache struct {
 	db       *sql.DB
 	external bool
 	mu       sync.Mutex
+	setCount uint64
 }
 
 // BoltCache is an alias for SQLiteCache for backwards compatibility.
@@ -59,11 +66,13 @@ func NewSQLiteCacheWithDB(db *sql.DB) (*SQLiteCache, error) {
 		return nil, fmt.Errorf("failed to create requests_cache table: %w", err)
 	}
 
-	return &SQLiteCache{
+	c := &SQLiteCache{
 		dbPath:   "shared",
 		db:       db,
 		external: true,
-	}, nil
+	}
+	_ = c.PurgeExpired()
+	return c, nil
 }
 
 // SetDefaultDB configures the default HTTP requests cache to use a shared *sql.DB instance.
@@ -123,10 +132,12 @@ func NewSQLiteCache(dbPath string) (*SQLiteCache, error) {
 		return nil, fmt.Errorf("failed to create cache table: %w", err)
 	}
 
-	return &SQLiteCache{
+	c := &SQLiteCache{
 		dbPath: dbPath,
 		db:     db,
-	}, nil
+	}
+	_ = c.PurgeExpired()
+	return c, nil
 }
 
 // GetDefaultCache returns the singleton default SQLite cache instance.
@@ -194,11 +205,14 @@ func (c *SQLiteCache) Get(key string) (*Response, bool) {
 
 	row := c.db.QueryRow(`SELECT value, expires_at FROM requests_cache WHERE key = ?`, key)
 	if err := row.Scan(&data, &expiresAt); err != nil {
-		logger.Errorf("[Requests] SQLiteCache.Get: row.Scan failed: %v", err)
+		if !errors.Is(err, sql.ErrNoRows) {
+			logger.Errorf("[Requests] SQLiteCache.Get: row.Scan failed: %v", err)
+		}
 		return nil, false
 	}
 
 	if time.Now().After(expiresAt) {
+		_, _ = c.db.Exec(`DELETE FROM requests_cache WHERE key = ?`, key)
 		return nil, false
 	}
 
@@ -250,7 +264,25 @@ func (c *SQLiteCache) Set(key string, resp *Response, ttl time.Duration) error {
 		expires_at = excluded.expires_at;
 	`
 	_, err = c.db.Exec(query, key, data, expiresAt)
-	return err
+	if err != nil {
+		return err
+	}
+
+	c.setCount++
+	if c.setCount%requestsCachePurgeInterval == 0 {
+		c.purgeAndCapLocked(now)
+	}
+	return nil
+}
+
+func (c *SQLiteCache) purgeAndCapLocked(now time.Time) {
+	_, _ = c.db.Exec(`DELETE FROM requests_cache WHERE expires_at <= ?`, now)
+	_, _ = c.db.Exec(`
+		DELETE FROM requests_cache
+		WHERE key NOT IN (
+			SELECT key FROM requests_cache ORDER BY expires_at DESC LIMIT ?
+		)
+	`, requestsCacheMaxRows)
 }
 
 // Delete removes a single entry from the cache by key.
@@ -271,12 +303,21 @@ func (c *SQLiteCache) Clear() error {
 	return err
 }
 
-// PurgeExpired removes all expired entries from SQLite.
+// PurgeExpired removes all expired entries from SQLite and enforces the max row cap.
 func (c *SQLiteCache) PurgeExpired() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	_, err := c.db.Exec(`DELETE FROM requests_cache WHERE expires_at <= ?`, time.Now())
+	if err != nil {
+		return err
+	}
+	_, err = c.db.Exec(`
+		DELETE FROM requests_cache
+		WHERE key NOT IN (
+			SELECT key FROM requests_cache ORDER BY expires_at DESC LIMIT ?
+		)
+	`, requestsCacheMaxRows)
 	return err
 }
 

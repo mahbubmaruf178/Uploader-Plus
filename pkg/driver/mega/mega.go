@@ -707,8 +707,14 @@ func (m *MegaManager) fetchAllNodes(ctx context.Context) (*megaSession, []megaDe
 	}
 
 	accID, _ := cache.AccountCacheIdentityFromConfig(&m.Config)
+	now := time.Now()
 	megaNodesCacheMu.Lock()
-	if cached, ok := megaNodesCache[accID]; ok && time.Now().Before(cached.expiresAt) && len(cached.nodes) > 0 {
+	for k, entry := range megaNodesCache {
+		if !now.Before(entry.expiresAt) {
+			delete(megaNodesCache, k)
+		}
+	}
+	if cached, ok := megaNodesCache[accID]; ok && now.Before(cached.expiresAt) && len(cached.nodes) > 0 {
 		nodesCopy := append([]megaDecodedNode(nil), cached.nodes...)
 		megaNodesCacheMu.Unlock()
 		return sess, nodesCopy, cached.rootHandle, nil
@@ -758,12 +764,18 @@ func (m *MegaManager) fetchAllNodes(ctx context.Context) (*megaSession, []megaDe
 		nodes = append(nodes, dn)
 	}
 
+	storeNow := time.Now()
 	megaNodesCacheMu.Lock()
+	for k, entry := range megaNodesCache {
+		if !storeNow.Before(entry.expiresAt) {
+			delete(megaNodesCache, k)
+		}
+	}
 	megaNodesCache[accID] = megaNodesCacheEntry{
 		sess:       sess,
 		nodes:      nodes,
 		rootHandle: rootHandle,
-		expiresAt:  time.Now().Add(cache.DefaultFolderListCacheTTL),
+		expiresAt:  storeNow.Add(cache.DefaultFolderListCacheTTL),
 	}
 	megaNodesCacheMu.Unlock()
 
@@ -829,14 +841,15 @@ func (m *MegaManager) ListFolder(ctx context.Context, folderID string) (*MegaLis
 		if n.Parent != parentHandle {
 			continue
 		}
-		if n.Type == megaNodeFolder {
+		switch n.Type {
+		case megaNodeFolder:
 			out.Result.Folders = append(out.Result.Folders, MegaFolder{
 				ID:    n.Handle,
 				FldID: n.Handle,
 				Name:  n.Name,
 				Code:  n.Handle,
 			})
-		} else if n.Type == megaNodeFile {
+		case megaNodeFile:
 			upTime := ""
 			if n.Timestamp > 0 {
 				upTime = time.Unix(n.Timestamp, 0).UTC().Format(time.RFC3339)
@@ -1114,58 +1127,67 @@ func (m *MegaManager) UploadFileFromFileWithContext(ctx context.Context, filePat
 	}
 	var completionToken string
 
+	// Allocate a single reusable buffer (max chunk size in megaChunkSizes is 1 MiB) and encrypt in-place.
+	bufCap := int64(1048576)
+	if fileSize < bufCap {
+		bufCap = fileSize
+	}
+	chunkBuf := make([]byte, bufCap)
+	var chunkMAC [16]byte
+	var ctrIV [16]byte
+
 	for _, ch := range chunks {
 		offset := ch[0]
 		sz := ch[1]
 
-		plainChunk := make([]byte, sz)
+		if sz > int64(len(chunkBuf)) {
+			chunkBuf = make([]byte, sz)
+		}
+		chunkSlice := chunkBuf[:sz]
 		if sz > 0 {
-			if _, err := io.ReadFull(f, plainChunk); err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			if _, err := io.ReadFull(f, chunkSlice); err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 				logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: io.ReadFull failed: %v", err)
 				return nil, fmt.Errorf("failed reading local file chunk: %w", err)
 			}
 		}
 
-		// Calculate chunk MAC over 16-byte blocks with IV = nonce || nonce
-		chunkMAC := make([]byte, 16)
+		// Calculate chunk MAC over plaintext 16-byte blocks BEFORE encrypting in-place (IV = nonce || nonce)
 		copy(chunkMAC[0:8], nonce)
 		copy(chunkMAC[8:16], nonce)
 
-		for pos := 0; pos < len(plainChunk); pos += 16 {
+		for pos := 0; pos < len(chunkSlice); pos += 16 {
 			end := pos + 16
 			var blk [16]byte
-			if end <= len(plainChunk) {
-				copy(blk[:], plainChunk[pos:end])
+			if end <= len(chunkSlice) {
+				copy(blk[:], chunkSlice[pos:end])
 			} else {
-				copy(blk[:], plainChunk[pos:])
+				copy(blk[:], chunkSlice[pos:])
 			}
 			for j := 0; j < 16; j++ {
 				chunkMAC[j] ^= blk[j]
 			}
-			block.Encrypt(chunkMAC, chunkMAC)
+			block.Encrypt(chunkMAC[:], chunkMAC[:])
 		}
 		for j := 0; j < 16; j++ {
 			metaMAC[j] ^= chunkMAC[j]
 		}
 		block.Encrypt(metaMAC, metaMAC)
 
-		// Encrypt chunk with AES-128-CTR where IV = nonce (8 bytes) || bigEndianUint64(offset / 16)
-		ctrIV := make([]byte, 16)
+		// Encrypt chunk in-place with AES-128-CTR where IV = nonce (8 bytes) || bigEndianUint64(offset / 16)
 		copy(ctrIV[0:8], nonce)
 		binary.BigEndian.PutUint64(ctrIV[8:16], uint64(offset/16))
-		ctrStream := cipher.NewCTR(block, ctrIV)
-		encChunk := make([]byte, len(plainChunk))
-		ctrStream.XORKeyStream(encChunk, plainChunk)
+		ctrStream := cipher.NewCTR(block, ctrIV[:])
+		ctrStream.XORKeyStream(chunkSlice, chunkSlice)
 
 		chunkURL := fmt.Sprintf("%s/%d", strings.TrimRight(uRes.UploadURL, "/"), offset)
-		progressTracker.Reader = bytes.NewReader(encChunk)
+		progressTracker.Reader = bytes.NewReader(chunkSlice)
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, chunkURL, progressTracker)
 		if err != nil {
 			logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
 			return nil, err
 		}
-		req.ContentLength = int64(len(encChunk))
+		req.ContentLength = int64(len(chunkSlice))
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("User-Agent", megaDefaultUA)
 

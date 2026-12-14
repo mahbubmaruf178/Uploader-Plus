@@ -23,6 +23,7 @@ export interface DownloadToastState {
 
 // --- Core State Signals ---
 export const tasksSignal = signal<DownloadTask[]>([]);
+export const initialLoadedSignal = signal<boolean>(false);
 export const globalStatsSignal = signal<DownloadGlobalStats>({
   downloadSpeed: 0,
   uploadSpeed: 0,
@@ -45,12 +46,12 @@ export const deleteDiskFilesSignal = signal<boolean>(false);
 export const refreshUrlTaskSignal = signal<DownloadTask | null>(null);
 export const contextMenuSignal = signal<DownloadContextMenuState | null>(null);
 export const toastSignal = signal<DownloadToastState | null>(null);
+export const torrentDetailsRefreshSignal = signal<number>(0);
 
 /**
  * Triggers a toast notification alert.
  */
 export function showNotification(message: string, type: "success" | "error" | "info" = "success"): void {
-  if (type === "info") return; // Don't toast notification for info
   toastSignal.value = { message, type };
   setTimeout(() => {
     if (toastSignal.value?.message === message) {
@@ -79,15 +80,60 @@ export const categoryCountsSignal = signal<Record<string, number>>({
   General: 0,
 });
 
-// Computed: Categories counts for category filter pills
+// Computed: Categories counts for category filter pills (respects active status, engine & search filters)
 export const categoryCountsComputed = computed<Record<string, number>>(() => {
-  const fromServer = categoryCountsSignal.value;
-  if (fromServer && typeof fromServer.ALL === "number" && fromServer.ALL > 0) {
-    return fromServer;
-  }
   const tasks = tasksSignal.value || [];
-  const counts: Record<string, number> = { ALL: tasks.length };
+  const statusFilter = statusFilterSignal.value;
+  const engineFilter = engineFilterSignal.value;
+  const searchQuery = searchQuerySignal.value.trim().toLowerCase();
+
+  if (
+    tasks.length === 0 &&
+    statusFilter === "ALL" &&
+    engineFilter === "ALL" &&
+    searchQuery === ""
+  ) {
+    const fromServer = categoryCountsSignal.value;
+    if (fromServer && typeof fromServer.ALL === "number" && fromServer.ALL > 0) {
+      return fromServer;
+    }
+  }
+
+  const counts: Record<string, number> = {
+    ALL: 0,
+    Video: 0,
+    Compressed: 0,
+    Music: 0,
+    Programs: 0,
+    Documents: 0,
+    General: 0,
+  };
+
   for (const t of tasks) {
+    if (statusFilter === "DOWNLOADING") {
+      if (t.status !== "DOWNLOADING" && t.status !== "STARTING" && t.status !== "RESUMING") {
+        continue;
+      }
+    } else if (statusFilter === "PAUSED") {
+      if (t.status !== "PAUSED" && t.status !== "PAUSING" && t.status !== "CANCELLED") {
+        continue;
+      }
+    } else if (statusFilter === "FAILED") {
+      if (t.status !== "FAILED") {
+        continue;
+      }
+    } else if (statusFilter !== "ALL" && t.status !== statusFilter) {
+      continue;
+    }
+    if (engineFilter !== "ALL" && t.engine !== engineFilter) continue;
+    if (searchQuery !== "") {
+      const match =
+        (t.name || "").toLowerCase().includes(searchQuery) ||
+        (t.url || "").toLowerCase().includes(searchQuery) ||
+        String(t.infoHash || "").toLowerCase().includes(searchQuery);
+      if (!match) continue;
+    }
+    counts.ALL++;
     const cat = classifyClientSide(t);
     counts[cat] = (counts[cat] || 0) + 1;
   }
@@ -121,11 +167,11 @@ export const statusCountsComputed = computed<Record<string, number>>(() => {
       counts.DOWNLOADING++;
     } else if (t.status === "QUEUED") {
       counts.QUEUED++;
-    } else if (t.status === "PAUSED" || t.status === "PAUSING") {
+    } else if (t.status === "PAUSED" || t.status === "PAUSING" || t.status === "CANCELLED") {
       counts.PAUSED++;
     } else if (t.status === "COMPLETED") {
       counts.COMPLETED++;
-    } else if (t.status === "FAILED" || t.status === "CANCELLED") {
+    } else if (t.status === "FAILED") {
       counts.FAILED++;
     }
   }
@@ -147,11 +193,11 @@ export const filteredTasksComputed = computed<DownloadTask[]>(() => {
         return false;
       }
     } else if (statusFilter === "PAUSED") {
-      if (t.status !== "PAUSED" && t.status !== "PAUSING") {
+      if (t.status !== "PAUSED" && t.status !== "PAUSING" && t.status !== "CANCELLED") {
         return false;
       }
     } else if (statusFilter === "FAILED") {
-      if (t.status !== "FAILED" && t.status !== "CANCELLED") {
+      if (t.status !== "FAILED") {
         return false;
       }
     } else if (statusFilter !== "ALL" && t.status !== statusFilter) {
@@ -180,7 +226,11 @@ export const filteredTasksComputed = computed<DownloadTask[]>(() => {
 });
 
 // Actions
-export async function fetchTasks(status: string = statusFilterSignal.value): Promise<void> {
+export async function fetchTasks(statusOrSilent?: string | boolean): Promise<void> {
+  const status =
+    typeof statusOrSilent === "string" && statusOrSilent
+      ? statusOrSilent
+      : statusFilterSignal.value;
   try {
     const response = await ws.request("download/list", { status });
     if (response && response.status === "ok") {
@@ -189,10 +239,12 @@ export async function fetchTasks(status: string = statusFilterSignal.value): Pro
         if (response.global) globalStatsSignal.value = response.global;
         if (response.status_counts) statusCountsSignal.value = response.status_counts;
         if (response.category_counts) categoryCountsSignal.value = response.category_counts;
+        initialLoadedSignal.value = true;
       });
     }
   } catch (err) {
     console.error("Failed to fetch download list:", err);
+    initialLoadedSignal.value = true;
   }
 }
 
@@ -200,7 +252,7 @@ export async function handlePause(id: string): Promise<void> {
   try {
     const res = await ws.request("download/pause", { id });
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed to pause download", "error");
+      showNotification(res?.message || res?.error || "Failed to pause download", "error");
       return;
     }
     showNotification("Download paused");
@@ -214,7 +266,7 @@ export async function handleResume(id: string): Promise<void> {
   try {
     const res = await ws.request("download/resume", { id });
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed to resume download", "error");
+      showNotification(res?.message || res?.error || "Failed to resume download", "error");
       return;
     }
     showNotification("Download resumed");
@@ -228,7 +280,7 @@ export async function handlePauseAll(): Promise<void> {
   try {
     const res = await ws.request("download/pause_all", {});
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed to pause all downloads", "error");
+      showNotification(res?.message || res?.error || "Failed to pause all downloads", "error");
       return;
     }
     showNotification(res?.message || "Paused all active downloads");
@@ -242,7 +294,7 @@ export async function handleResumeAll(): Promise<void> {
   try {
     const res = await ws.request("download/resume_all", {});
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed to resume all downloads", "error");
+      showNotification(res?.message || res?.error || "Failed to resume all downloads", "error");
       return;
     }
     showNotification(res?.message || "Resumed all downloads");
@@ -256,7 +308,7 @@ export async function handleClearCompleted(): Promise<void> {
   try {
     const res = await ws.request("download/clear_completed", { deleteFiles: false });
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed to clear completed downloads", "error");
+      showNotification(res?.message || res?.error || "Failed to clear completed downloads", "error");
       return;
     }
     showNotification(res?.message || "Cleared completed downloads");
@@ -283,7 +335,7 @@ export async function confirmDeleteTask(): Promise<void> {
       deleteFiles,
     });
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed to delete task", "error");
+      showNotification(res?.message || res?.error || "Failed to delete task", "error");
       return;
     }
     batch(() => {
@@ -303,7 +355,11 @@ export function openRefreshUrlModal(task: DownloadTask): void {
   refreshUrlTaskSignal.value = task;
 }
 
-export async function handleTorrentAction(id: string, action: string, trackerText = ""): Promise<void> {
+export async function handleTorrentAction(
+  id: string,
+  action: string,
+  trackerText = ""
+): Promise<boolean> {
   try {
     const res = await ws.request("download/torrent_action", {
       id,
@@ -311,17 +367,24 @@ export async function handleTorrentAction(id: string, action: string, trackerTex
       trackerText,
     });
     if (res?.status !== "ok") {
-      showNotification(res?.message || `Failed executing ${action}`, "error");
-      return;
+      showNotification(res?.message || res?.error || `Failed executing ${action}`, "error");
+      return false;
     }
+    torrentDetailsRefreshSignal.value = torrentDetailsRefreshSignal.value + 1;
     showNotification(res?.message || `Action ${action} executed`);
-    await fetchTasks();
+    await fetchTasks(true);
+    return true;
   } catch (err: any) {
     showNotification(err?.message || `Failed executing ${action}`, "error");
+    return false;
   }
 }
 
-export async function handleSetFilePriority(id: string, fileIndex: number, priority: number): Promise<void> {
+export async function handleSetFilePriority(
+  id: string,
+  fileIndex: number,
+  priority: string
+): Promise<boolean> {
   try {
     const res = await ws.request("download/torrent_file_priority", {
       id,
@@ -329,11 +392,14 @@ export async function handleSetFilePriority(id: string, fileIndex: number, prior
       priority,
     });
     if (res?.status !== "ok") {
-      showNotification(res?.message || "Failed updating file priority", "error");
-      return;
+      showNotification(res?.message || res?.error || "Failed updating file priority", "error");
+      return false;
     }
+    torrentDetailsRefreshSignal.value = torrentDetailsRefreshSignal.value + 1;
     showNotification(res?.message || "Updated file priority");
+    return true;
   } catch (err: any) {
     showNotification(err?.message || "Failed updating file priority", "error");
+    return false;
   }
 }

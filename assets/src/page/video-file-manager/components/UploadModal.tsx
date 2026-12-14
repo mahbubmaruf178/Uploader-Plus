@@ -3,7 +3,7 @@ import { Icons } from "@/components/Icons";
 import { showAlert } from "@/lib/dialog";
 import { getProviderName } from "@/lib/providers";
 import ws from "@/lib/ws";
-import { formatBytes } from "../helpers";
+import { formatBytes, formatSpeed } from "../helpers";
 
 export interface UploadModalProps {
   hostname: string;
@@ -34,9 +34,10 @@ export default function UploadModal(props: UploadModalProps): JSX.Element {
   const [progress, setProgress] = createSignal<UploadProgressState | null>(null);
   const [uploadResult, setUploadResult] = createSignal<Record<string, any> | null>(null);
   const [uploadError, setUploadError] = createSignal<string | null>(null);
+  const [activeUploadId, setActiveUploadId] = createSignal<string | null>(null);
 
   createEffect(() => {
-    const hostname = props.hostname;
+    void props.hostname;
     const handler = (data: any) => {
       if (data.status === "ok" && data.files) {
         setLocalFiles(data.files);
@@ -48,28 +49,38 @@ export default function UploadModal(props: UploadModalProps): JSX.Element {
     ws.on("host/local-files", handler);
     ws.send("host/local-files", {});
 
+    const matchesActive = (data: any) => {
+      const uid = activeUploadId();
+      return Boolean(uid && data?.upload_id && String(data.upload_id) === uid);
+    };
+
     const handleProgress = (data: any) => {
-      if (data.hostname === hostname) {
+      if (matchesActive(data)) {
         setProgress({
-          percent: data.percent,
-          uploaded: data.uploaded,
-          total: data.total,
-          speed: data.speed,
+          percent: Number(data.percent || 0),
+          uploaded: Number(data.uploaded || 0),
+          total: Number(data.total || 0),
+          speed: Number(data.speed || 0),
         });
       }
     };
 
     const handleComplete = (data: any) => {
-      if (data.hostname === hostname) {
+      if (matchesActive(data)) {
         setUploading(false);
-        setUploadResult(data.result);
+        setActiveUploadId(null);
+        const res = data.result;
+        setUploadResult(
+          typeof res === "object" && res !== null ? res : { url: typeof res === "string" ? res : "" }
+        );
         if (props.onComplete) props.onComplete();
       }
     };
 
     const handleError = (data: any) => {
-      if (data.hostname === hostname) {
+      if (matchesActive(data)) {
         setUploading(false);
+        setActiveUploadId(null);
         setUploadError(data.message || "Upload failed");
       }
     };
@@ -91,12 +102,15 @@ export default function UploadModal(props: UploadModalProps): JSX.Element {
       setUploadError("Please select or enter a valid local file path");
       return;
     }
+    const uid = `vfm_up_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    setActiveUploadId(uid);
     setUploading(true);
     setUploadError(null);
     setUploadResult(null);
     setProgress({ percent: 0, uploaded: 0, total: 0, speed: 0 });
 
     ws.send("host/upload", {
+      upload_id: uid,
       hostname: props.hostname,
       title: props.accountTitle || "",
       file_path: selectedFilePath().trim(),
@@ -107,11 +121,21 @@ export default function UploadModal(props: UploadModalProps): JSX.Element {
   const videoURL = createMemo(() => {
     const res = uploadResult();
     if (!res) return "";
-    if (res.url) return String(res.url);
-    if (res.filecode) {
-      return props.hostname === "streamtape"
-        ? "https://streamtape.com/v/" + res.filecode
-        : "https://doodstream.com/d/" + res.filecode;
+    const direct =
+      res.url ||
+      res.watch_url ||
+      res.link ||
+      res.result?.url ||
+      res.result?.watch_url ||
+      res.result?.link;
+    if (typeof direct === "string" && /^https?:\/\//i.test(direct.trim())) {
+      return direct.trim();
+    }
+    const code = res.filecode || res.file_code || res.result?.filecode || res.result?.file_id;
+    const h = (props.hostname || "").toLowerCase();
+    if (code) {
+      if (h === "streamtape") return `https://streamtape.com/v/${code}`;
+      if (h === "doodstream" || h === "dood") return `https://doodstream.com/d/${code}`;
     }
     return "";
   });
@@ -206,7 +230,7 @@ export default function UploadModal(props: UploadModalProps): JSX.Element {
               value={selectedFilePath()}
               onInput={(e) => setSelectedFilePath(e.currentTarget.value)}
               disabled={uploading()}
-              placeholder="Or enter file path e.g. downloads/PureTaboo...mp4"
+              placeholder="Or enter file path e.g. downloads/sample-video.mp4"
               style="width:100%;padding:10px 12px;background:#090d16;border:1px solid #1e293b;border-radius:10px;color:#f1f5f9;font-size:12px;font-family:monospace;outline:none;"
             />
           </div>
@@ -246,7 +270,7 @@ export default function UploadModal(props: UploadModalProps): JSX.Element {
 
                 <div style="display:flex;justify-content:space-between;font-size:11px;font-family:monospace;color:#94a3b8;">
                   <span>
-                    Speed: <strong style="color:#38bdf8;">{formatBytes(prog().speed || 0)}/s</strong>
+                    Speed: <strong style="color:#38bdf8;">{formatSpeed(prog().speed) || "0 B/s"}</strong>
                   </span>
                   <span>
                     Uploaded:{" "}

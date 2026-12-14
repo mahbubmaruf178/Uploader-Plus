@@ -9,6 +9,7 @@ import (
 	"uploaderplus/internal/config"
 	"uploaderplus/internal/filemanager"
 	"uploaderplus/internal/host_regiester"
+	"uploaderplus/internal/notifications"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -226,6 +227,12 @@ func handleAutoMotionSaveConfig(c *sockr.Ctx) {
 		}
 	}
 
+	prevCfg, _ := automotion.LoadConfig()
+	prevCount := 0
+	if prevCfg != nil {
+		prevCount = len(prevCfg.Targets)
+	}
+
 	cfg := &automotion.Config{
 		Enabled:      enabled,
 		Targets:      targets,
@@ -242,6 +249,40 @@ func handleAutoMotionSaveConfig(c *sockr.Ctx) {
 	}
 
 	logger.Debugf("[AutoMotion] Configuration updated: Targets=%+v", cfg.Targets)
+
+	enabledTargets := 0
+	for _, t := range cfg.Targets {
+		if t.Enabled {
+			enabledTargets++
+		}
+	}
+	amAction := "edit"
+	amTitle := "AutoMotion Rules Updated"
+	amSeverity := notifications.SeverityInfo
+	if len(cfg.Targets) > prevCount {
+		amAction = "add"
+		amTitle = "AutoMotion Rule Added"
+		amSeverity = notifications.SeveritySuccess
+	} else if len(cfg.Targets) < prevCount {
+		amAction = "delete"
+		amTitle = "AutoMotion Rule Deleted"
+		amSeverity = notifications.SeverityWarning
+	}
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventSystemAlert,
+		Category:    notifications.CategorySystem,
+		Severity:    amSeverity,
+		Title:       amTitle,
+		Message:     fmt.Sprintf("AutoMotion pipeline saved (%d/%d target rule(s) enabled).", enabledTargets, len(cfg.Targets)),
+		ActionLabel: "Open AutoMotion",
+		ActionHref:  "/automotion",
+		Metadata: map[string]any{
+			"resource":        "automotion",
+			"action":          amAction,
+			"total_targets":   len(cfg.Targets),
+			"enabled_targets": enabledTargets,
+		},
+	})
 
 	c.Write(sockr.Msg{
 		"status":  "ok",

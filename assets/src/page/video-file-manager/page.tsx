@@ -103,7 +103,6 @@ export function VideoFileManagerPage(): JSX.Element {
                   accounts={accountsComputed.value}
                   clipboardItem={clipboardItemSignal.value}
                   setClipboardItem={setClipboardItem}
-                  onBack={onBack}
                 />
               </ErrorBoundary>
             </div>

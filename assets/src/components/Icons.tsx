@@ -641,6 +641,12 @@ export const Icons: Record<string, IconFn> = {
       <line x1="12" y1="15" x2="12" y2="18" />
     </>
   )),
+  telegram: makeIcon(() => (
+    <>
+      <path d="m22 2-7 20-4-9-9-4Z" />
+      <path d="M22 2 11 13" />
+    </>
+  )),
 };
 
 export function getHostIcon(hostId: string, cls = "w-4 h-4 shrink-0 inline-block"): JSX.Element {

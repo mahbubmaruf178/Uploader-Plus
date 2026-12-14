@@ -4,16 +4,21 @@
 
 import type { JSX } from "solid-js";
 import { signal, batch } from "@/lib/signal";
+import { showAlert } from "@/lib/dialog";
 import { providersSignal, providersLoadedSignal, fetchProviders } from "@/lib/providers";
 import ws from "@/lib/ws";
 import type { HostAccount, HostServiceConfig } from "@/types/app";
 import {
   getHostMeta,
   EMPTY_FORM,
+  INITIAL_TELEGRAM_AUTH,
   buildDirectOAuthUrl,
   getProviderOAuthHref,
   type HostFormState,
   type OAuthFlowState,
+  type TelegramAuthFlowState,
+  type TelegramChatItem,
+  type TelegramUserInfo,
 } from "./helpers";
 
 export interface HostServiceItem {
@@ -56,6 +61,7 @@ export interface ParsedImportConfig {
   error: string | null;
   hosts: Record<string, ParsedImportHostEntry>;
   totalAccounts: number;
+  unknownHosts?: string[];
   raw?: Record<string, any>;
 }
 
@@ -79,6 +85,8 @@ export const updateFormData = (patch: Partial<HostFormState>): void => {
 };
 
 export const closeModal = (): void => {
+  resetTelegramAuthFlow();
+  resetOAuthFlow();
   modalOpenSignal.value = false;
   editingItemSignal.value = null;
   formDataSignal.value = { ...EMPTY_FORM };
@@ -87,7 +95,13 @@ export const closeModal = (): void => {
 export const deleteModalOpenSignal = signal<boolean>(false);
 export const itemToDeleteSignal = signal<DeleteHostItem | null>(null);
 export const isDeletingSignal = signal<boolean>(false);
-export const testingItemSignal = signal<string | null>(null);
+export const isSavingSignal = signal<boolean>(false);
+export const testingItemsSignal = signal<Record<string, boolean>>({});
+
+const getDefaultOAuthLocalUrl = (provider: string): string =>
+  provider === "onedrive" || provider === "dropbox" || provider === "pcloud"
+    ? "http://localhost:53682/"
+    : "http://127.0.0.1:53682/";
 
 export const oauthFlowSignal = signal<OAuthFlowState>({
   provider: "google_drive",
@@ -105,6 +119,269 @@ export const oauthFlowSignal = signal<OAuthFlowState>({
 
 export const updateOAuthFlow = (patch: Partial<OAuthFlowState>): void => {
   oauthFlowSignal.value = { ...oauthFlowSignal.value, ...patch };
+};
+
+export const resetOAuthFlow = (provider = "google_drive"): void => {
+  if (oauthFlowSignal.value.status === "pending") {
+    void stopProviderOAuth(oauthFlowSignal.value.provider);
+  }
+  oauthFlowSignal.value = {
+    provider,
+    status: "idle",
+    authUrl: "",
+    localUrl: getDefaultOAuthLocalUrl(provider),
+    state: "",
+    userEmail: "",
+    driveId: "",
+    targetTitle: "",
+    error: "",
+    manualCode: "",
+    showManual: false,
+  };
+};
+
+export const telegramAuthSignal = signal<TelegramAuthFlowState>({ ...INITIAL_TELEGRAM_AUTH });
+
+export const updateTelegramAuth = (patch: Partial<TelegramAuthFlowState>): void => {
+  telegramAuthSignal.value = { ...telegramAuthSignal.value, ...patch };
+};
+
+export const resetTelegramAuthFlow = (): void => {
+  const activeAuthId = telegramAuthSignal.value.authId;
+  if (activeAuthId) {
+    void hostGroup.get("telegram-cancel-auth", { auth_id: activeAuthId }).catch(() => {});
+  }
+  telegramAuthSignal.value = { ...INITIAL_TELEGRAM_AUTH };
+};
+
+const buildTelegramAuthPayload = () => {
+  const f = formDataSignal.value;
+  return {
+    title: f.title || "",
+    client_id: f.client_id || "",
+    client_secret: f.client_secret || "",
+    username: f.username || "",
+    root_folder_id: f.root_folder_id || "",
+    cookie: f.cookie || "",
+  };
+};
+
+export const checkTelegramAuthStatus = async (probe = true): Promise<void> => {
+  const f = formDataSignal.value;
+  if (!f.client_id || !f.client_secret) return;
+  updateTelegramAuth({ checkingStatus: true, error: "" });
+  try {
+    const res = await hostGroup.get("telegram-auth-status", {
+      ...buildTelegramAuthPayload(),
+      probe,
+    });
+    if (res && res.status === "ok" && res.authorized) {
+      updateTelegramAuth({
+        stage: "authorized",
+        user: (res.user as TelegramUserInfo) || null,
+        error: "",
+        checkingStatus: false,
+      });
+    } else {
+      updateTelegramAuth({
+        stage: "idle",
+        user: null,
+        checkingStatus: false,
+      });
+    }
+  } catch {
+    updateTelegramAuth({ checkingStatus: false });
+  }
+};
+
+export const handleTelegramLoadChats = async (): Promise<void> => {
+  updateTelegramAuth({ loadingChats: true, error: "" });
+  try {
+    const res = await hostGroup.get("telegram-list-chats", buildTelegramAuthPayload());
+    if (res && res.status === "ok" && Array.isArray(res.chats)) {
+      updateTelegramAuth({
+        chats: res.chats as TelegramChatItem[],
+        loadingChats: false,
+      });
+    } else {
+      updateTelegramAuth({
+        loadingChats: false,
+        error: res?.message || "Failed to load Telegram chats",
+      });
+    }
+  } catch (err: any) {
+    updateTelegramAuth({
+      loadingChats: false,
+      error: err?.message || "Failed to load Telegram chats",
+    });
+  }
+};
+
+export const handleTelegramSendCode = async (): Promise<void> => {
+  const f = formDataSignal.value;
+  if (!f.client_id?.trim() || !f.client_secret?.trim() || !f.username?.trim()) {
+    updateTelegramAuth({
+      stage: "error",
+      error: "Please fill in API ID, API Hash, and Phone Number (with country code, e.g. +1...) first.",
+    });
+    return;
+  }
+  updateTelegramAuth({ stage: "sending", error: "", code: "", password: "", passwordHint: "" });
+  try {
+    const res = await hostGroup.get("telegram-send-code", buildTelegramAuthPayload());
+    if (res && res.status === "ok") {
+      if (res.already_authorized || res.auth_status === "authorized") {
+        const user = (res.user as TelegramUserInfo) || null;
+        batch(() => {
+          updateTelegramAuth({
+            stage: "authorized",
+            authId: "",
+            user,
+            error: "",
+          });
+          if (!formDataSignal.value.title?.trim() && user) {
+            const label = user.username ? `@${user.username}` : user.first_name || "Telegram";
+            updateFormData({ title: `Telegram (${label})` });
+          }
+        });
+        showToast("Telegram account is already signed in!", "success");
+        void handleTelegramLoadChats();
+        return;
+      }
+      updateTelegramAuth({
+        stage: "code_sent",
+        authId: res.auth_id || "",
+        deliveryType: res.delivery_type || "Telegram",
+        error: "",
+      });
+      showToast(
+        `Verification code sent via ${res.delivery_type || "Telegram"}. Enter the code below.`,
+        "success"
+      );
+    } else {
+      updateTelegramAuth({
+        stage: "error",
+        error: res?.message || "Failed to send Telegram verification code",
+      });
+    }
+  } catch (err: any) {
+    updateTelegramAuth({
+      stage: "error",
+      error: err?.message || "Failed to send Telegram verification code",
+    });
+  }
+};
+
+export const handleTelegramVerifyCode = async (): Promise<void> => {
+  const state = telegramAuthSignal.value;
+  if (!state.authId || !state.code.trim()) {
+    updateTelegramAuth({ error: "Enter the verification code sent to your Telegram account." });
+    return;
+  }
+  updateTelegramAuth({ stage: "verifying", error: "" });
+  try {
+    const res = await hostGroup.get("telegram-verify-code", {
+      auth_id: state.authId,
+      code: state.code.trim(),
+    });
+    if (res && res.status === "ok") {
+      if (res.auth_status === "2fa_required") {
+        updateTelegramAuth({
+          stage: "2fa_required",
+          authId: res.auth_id || state.authId,
+          passwordHint: res.password_hint || "",
+          password: "",
+          error: "",
+        });
+        return;
+      }
+      const user = (res.user as TelegramUserInfo) || null;
+      batch(() => {
+        updateTelegramAuth({
+          stage: "authorized",
+          authId: "",
+          code: "",
+          password: "",
+          user,
+          error: "",
+        });
+        if (!formDataSignal.value.title?.trim() && user) {
+          const label = user.username ? `@${user.username}` : user.first_name || "Telegram";
+          updateFormData({ title: `Telegram (${label})` });
+        }
+      });
+      showToast("Signed in to Telegram successfully!", "success");
+      void handleTelegramLoadChats();
+    } else {
+      updateTelegramAuth({
+        stage: "code_sent",
+        error: res?.message || "Verification code failed",
+      });
+    }
+  } catch (err: any) {
+    updateTelegramAuth({
+      stage: "code_sent",
+      error: err?.message || "Verification code failed",
+    });
+  }
+};
+
+export const handleTelegramVerify2FA = async (): Promise<void> => {
+  const state = telegramAuthSignal.value;
+  if (!state.authId || !state.password) {
+    updateTelegramAuth({ error: "Enter your Telegram Two-Step Verification cloud password." });
+    return;
+  }
+  updateTelegramAuth({ stage: "verifying", error: "" });
+  try {
+    const res = await hostGroup.get("telegram-verify-2fa", {
+      auth_id: state.authId,
+      password: state.password,
+    });
+    if (res && res.status === "ok") {
+      const user = (res.user as TelegramUserInfo) || null;
+      batch(() => {
+        updateTelegramAuth({
+          stage: "authorized",
+          authId: "",
+          code: "",
+          password: "",
+          user,
+          error: "",
+        });
+        if (!formDataSignal.value.title?.trim() && user) {
+          const label = user.username ? `@${user.username}` : user.first_name || "Telegram";
+          updateFormData({ title: `Telegram (${label})` });
+        }
+      });
+      showToast("Telegram 2FA verified — signed in successfully!", "success");
+      void handleTelegramLoadChats();
+    } else {
+      updateTelegramAuth({
+        stage: "2fa_required",
+        error: res?.message || "2FA password verification failed",
+      });
+    }
+  } catch (err: any) {
+    updateTelegramAuth({
+      stage: "2fa_required",
+      error: err?.message || "2FA password verification failed",
+    });
+  }
+};
+
+export const handleTelegramLogout = async (): Promise<void> => {
+  try {
+    const res = await hostGroup.get("telegram-logout", buildTelegramAuthPayload());
+    if (res && res.status === "ok") {
+      telegramAuthSignal.value = { ...INITIAL_TELEGRAM_AUTH };
+      showToast("Signed out of Telegram session.", "success");
+    } else {
+      updateTelegramAuth({ error: res?.message || "Failed to sign out" });
+    }
+  } catch (err: any) {
+    updateTelegramAuth({ error: err?.message || "Failed to sign out" });
+  }
 };
 
 export const getServicesList = (): HostServiceItem[] => {
@@ -128,8 +405,17 @@ export const getServicesList = (): HostServiceItem[] => {
 };
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
-export const showToast = (message: string, type = "success"): void => {
+export const showToast = (message: string, type = "success", title?: string): void => {
   if (toastTimer) clearTimeout(toastTimer);
+  if (type === "error") {
+    toastSignal.value = null;
+    void showAlert({
+      title: title || "Host Manager Error",
+      message,
+      variant: "error",
+    });
+    return;
+  }
   toastSignal.value = { message, type };
   toastTimer = setTimeout(() => {
     toastSignal.value = null;
@@ -398,7 +684,7 @@ export const handleManualOAuthExchange = async (
 ): Promise<void> => {
   const code = oauthFlowSignal.value.manualCode.trim();
   if (!code) {
-    showToast("Paste the redirected port 53682 URL, code, or rclone JSON token first", "error");
+    showToast("Paste the redirected port 53682 URL, code, or JSON token first", "error");
     return;
   }
   const exchangeRoute =
@@ -414,6 +700,7 @@ export const handleManualOAuthExchange = async (
       code,
       client_id: formDataSignal.value.client_id || "",
       client_secret: formDataSignal.value.client_secret || "",
+      device_id: formDataSignal.value.device_id || "",
       title: editingItemSignal.value ? editingItemSignal.value.title || "" : "",
     });
     if (res && res.status === "ok" && res.refresh_token) {
@@ -438,14 +725,22 @@ export const setEditingItem = (item: HostAccount | null): void => {
 };
 
 export const handleOpenAddModal = (defaultHostname = "doodstream"): void => {
+  resetTelegramAuthFlow();
+  resetOAuthFlow(defaultHostname);
   batch(() => {
     setEditingItem(null);
-    formDataSignal.value = { ...EMPTY_FORM, hostname: defaultHostname };
+    formDataSignal.value = {
+      ...EMPTY_FORM,
+      hostname: defaultHostname,
+      device_id: defaultHostname === "s3" ? "aws" : "",
+    };
     modalOpenSignal.value = true;
   });
 };
 
 export const handleOpenEditModal = (hostname: string, account: HostAccount): void => {
+  resetTelegramAuthFlow();
+  resetOAuthFlow(hostname);
   batch(() => {
     setEditingItem(account);
     formDataSignal.value = {
@@ -471,10 +766,14 @@ export const handleOpenEditModal = (hostname: string, account: HostAccount): voi
     };
     modalOpenSignal.value = true;
   });
+  if (hostname === "telegram") {
+    void checkTelegramAuthStatus(true);
+  }
 };
 
 export const handleSaveAccount = async (e?: Event): Promise<void> => {
   e?.preventDefault?.();
+  if (isSavingSignal.value) return;
   const form = formDataSignal.value;
 
   if (!form.title || !form.title.trim()) {
@@ -484,23 +783,27 @@ export const handleSaveAccount = async (e?: Event): Promise<void> => {
 
   const endpoint = editingItemSignal.value ? "update" : "add";
   const payload = { ...form };
+  const wasEditing = !!editingItemSignal.value;
 
+  isSavingSignal.value = true;
   try {
     const res = await hostGroup.get(endpoint, payload);
     if (res && res.status === "ok") {
       showToast(
-        editingItemSignal.value
+        wasEditing
           ? `Updated ${form.hostname} account '${form.title}'`
           : `Added new ${form.hostname} account '${form.title}'`,
         "success"
       );
-      modalOpenSignal.value = false;
+      closeModal();
       void fetchHosts();
     } else {
       showToast(res?.message || "Failed to save account", "error");
     }
   } catch (err: any) {
     showToast(`Error: ${err.message}`, "error");
+  } finally {
+    isSavingSignal.value = false;
   }
 };
 
@@ -563,7 +866,8 @@ export const toggleVisibility = (key: string): void => {
 
 export const testConnection = async (hostname: string, account: HostAccount): Promise<void> => {
   const key = `${hostname}-${account.title}`;
-  testingItemSignal.value = key;
+  if (testingItemsSignal.value[key]) return;
+  testingItemsSignal.value = { ...testingItemsSignal.value, [key]: true };
   try {
     const endpoint = `${hostname}-files`;
     const res = await hostGroup.get(endpoint, { title: account.title });
@@ -573,12 +877,22 @@ export const testConnection = async (hostname: string, account: HostAccount): Pr
         "success"
       );
     } else {
-      showToast(`Connection failed: ${res?.message || "Invalid credentials"}`, "error");
+      showToast(
+        `Connection failed: ${res?.message || "Invalid credentials"}`,
+        "error",
+        `Connection Failed — ${account.title} (${hostname})`
+      );
     }
   } catch (err: any) {
-    showToast(`Connection test failed: ${err.message}`, "error");
+    showToast(
+      `Connection test failed: ${err.message}`,
+      "error",
+      `Connection Failed — ${account.title} (${hostname})`
+    );
   } finally {
-    testingItemSignal.value = null;
+    const next = { ...testingItemsSignal.value };
+    delete next[key];
+    testingItemsSignal.value = next;
   }
 };
 
@@ -793,7 +1107,13 @@ export const parseImportJSON = (rawText: string): void => {
     const hostEntries: Record<string, ParsedImportHostEntry> = {};
     const selectedHosts: Record<string, boolean> = {};
     const selectedAccounts: Record<string, Record<string, boolean>> = {};
+    const unknownHosts: string[] = [];
     let totalAccounts = 0;
+
+    const knownProviderIds = new Set<string>([
+      ...providersSignal.value.map((p) => p.id.toLowerCase()),
+      ...Object.keys(hostsSignal.value || {}).map((k) => k.toLowerCase()),
+    ]);
 
     Object.keys(parsed).forEach((k) => {
       const hLower = k.toLowerCase().trim();
@@ -805,6 +1125,10 @@ export const parseImportJSON = (rawText: string): void => {
         uploads = val.upload;
       }
       if (uploads.length > 0) {
+        if (knownProviderIds.size > 0 && !knownProviderIds.has(hLower)) {
+          unknownHosts.push(hLower);
+          return;
+        }
         hostEntries[hLower] = {
           key: hLower,
           upload_url: val?.upload_url || "",
@@ -823,9 +1147,13 @@ export const parseImportJSON = (rawText: string): void => {
 
     if (Object.keys(hostEntries).length === 0) {
       importParsedConfigSignal.value = {
-        error: "No host accounts found in this JSON structure",
+        error:
+          unknownHosts.length > 0
+            ? `No recognized host providers found. Unrecognized provider key(s): ${unknownHosts.join(", ")}`
+            : "No host accounts found in this JSON structure",
         hosts: {},
         totalAccounts: 0,
+        unknownHosts,
       };
       return;
     }
@@ -836,6 +1164,7 @@ export const parseImportJSON = (rawText: string): void => {
       error: null,
       hosts: hostEntries,
       totalAccounts,
+      unknownHosts,
       raw: parsed,
     };
   } catch (err: any) {
@@ -952,9 +1281,16 @@ export const applyImportConfig = async (): Promise<void> => {
 
     const res = await hostGroup.get("import-config", payload);
     if (res && res.status === "ok") {
-      showToast(res.message || `Successfully imported ${totalCount} account(s)!`, "success");
-      importModalOpenSignal.value = false;
-      void fetchHosts();
+      if (Number(res.total_imported) === 0) {
+        showToast(
+          res.message || "No accounts were imported. Check that provider keys and account titles are valid.",
+          "error"
+        );
+      } else {
+        showToast(res.message || `Successfully imported ${totalCount} account(s)!`, "success");
+        importModalOpenSignal.value = false;
+        void fetchHosts();
+      }
     } else {
       showToast(res?.message || "Failed to import host configuration", "error");
     }

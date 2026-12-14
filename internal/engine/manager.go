@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"uploaderplus/internal/bandwidth"
 	"uploaderplus/internal/config"
@@ -64,11 +65,8 @@ func NewDownloadManager(dataDir, dbPath string) (*DownloadManager, error) {
 		return registry.Get(t)
 	})
 
-	// Run crash recovery subsystem
+	// Run crash recovery subsystem asynchronously before draining the queue so startup is non-blocking
 	rec := recovery.NewSubsystem(repo)
-	if err := rec.RecoverOnStartup(); err != nil {
-		logger.Warnf("Recovery subsystem notice: %v", err)
-	}
 
 	dm := &DownloadManager{
 		repo:          repo,
@@ -79,13 +77,18 @@ func NewDownloadManager(dataDir, dbPath string) (*DownloadManager, error) {
 		recovery:      rec,
 		dataDir:       dataDir,
 		activeTasks:   make(map[string]events.Task),
-		terminalTasks: make(map[string]bool),
+		terminalTasks: make(map[string]time.Time),
 	}
 
 	dm.registerActiveTaskTracker()
 
-	// Automatically resume / start recovered and queued downloads on startup
-	go sched.ProcessQueue()
+	// Run startup recovery and automatically resume / start recovered and queued downloads in background
+	go func() {
+		if err := rec.RecoverOnStartup(); err != nil {
+			logger.Warnf("Recovery subsystem notice: %v", err)
+		}
+		sched.ProcessQueue()
+	}()
 
 	return dm, nil
 }
@@ -96,6 +99,8 @@ func (m *DownloadManager) registerActiveTaskTracker() {
 	if m.eventBus == nil {
 		return
 	}
+	const terminalTaskTTL = 60 * time.Second
+
 	clearTerminal := func(evt events.Event) {
 		if evt.Task == nil || evt.Task.ID == "" {
 			return
@@ -109,10 +114,14 @@ func (m *DownloadManager) registerActiveTaskTracker() {
 			return
 		}
 		snap := *evt.Task
+		now := time.Now()
 		m.activeMu.Lock()
-		if m.terminalTasks[snap.ID] {
-			m.activeMu.Unlock()
-			return
+		if ts, isTerm := m.terminalTasks[snap.ID]; isTerm {
+			if now.Sub(ts) <= terminalTaskTTL {
+				m.activeMu.Unlock()
+				return
+			}
+			delete(m.terminalTasks, snap.ID)
 		}
 		switch snap.Status {
 		case events.StatusDownloading, events.StatusStarting, events.StatusResuming:
@@ -126,9 +135,15 @@ func (m *DownloadManager) registerActiveTaskTracker() {
 		if evt.Task == nil || evt.Task.ID == "" {
 			return
 		}
+		now := time.Now()
 		m.activeMu.Lock()
 		delete(m.activeTasks, evt.Task.ID)
-		m.terminalTasks[evt.Task.ID] = true
+		m.terminalTasks[evt.Task.ID] = now
+		for id, ts := range m.terminalTasks {
+			if now.Sub(ts) > terminalTaskTTL {
+				delete(m.terminalTasks, id)
+			}
+		}
 		m.activeMu.Unlock()
 	}
 

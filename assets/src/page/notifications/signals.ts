@@ -11,6 +11,7 @@
  */
 
 import { signal, batch } from "@/lib/signal";
+import { showAlert } from "@/lib/dialog";
 import ws from "@/lib/ws";
 import type { NotificationItem } from "@/types/app";
 
@@ -130,8 +131,8 @@ export const fetchLogs = async (): Promise<void> => {
 };
 
 export const clearLogs = async (): Promise<void> => {
+  const isRaw = viewTabSignal.value === "RAW_LOGS";
   try {
-    const isRaw = viewTabSignal.value === "RAW_LOGS";
     const endpoint = isRaw ? "system/logs-clear" : "notification/clear";
     const res = await ws.request(endpoint, {});
     if (res && res.status === "ok") {
@@ -142,15 +143,26 @@ export const clearLogs = async (): Promise<void> => {
           unreadCountSignal.value = 0;
         }
       });
+    } else {
+      void showAlert({
+        title: isRaw ? "Failed to Clear Developer Logs" : "Failed to Clear Notifications",
+        message: res?.message || "Server rejected the clear request.",
+        variant: "error",
+      });
     }
-  } catch (err) {
+  } catch (err: any) {
     console.error("Failed to clear notifications:", err);
+    void showAlert({
+      title: isRaw ? "Failed to Clear Developer Logs" : "Failed to Clear Notifications",
+      message: err?.message || "An unexpected error occurred while clearing.",
+      variant: "error",
+    });
   }
 };
 
 export const exportLogs = async (): Promise<void> => {
+  const isRaw = viewTabSignal.value === "RAW_LOGS";
   try {
-    const isRaw = viewTabSignal.value === "RAW_LOGS";
     const endpoint = isRaw ? "system/logs-export" : "notification/export";
     const res = await ws.request(endpoint, {});
     if (res && res.status === "ok" && typeof res.content === "string") {
@@ -167,9 +179,20 @@ export const exportLogs = async (): Promise<void> => {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+    } else {
+      void showAlert({
+        title: isRaw ? "Failed to Export Developer Logs" : "Failed to Export Notifications",
+        message: res?.message || "Server did not return exportable content.",
+        variant: "error",
+      });
     }
-  } catch (err) {
+  } catch (err: any) {
     console.error("Failed to export notifications:", err);
+    void showAlert({
+      title: isRaw ? "Failed to Export Developer Logs" : "Failed to Export Notifications",
+      message: err?.message || "An unexpected error occurred while exporting.",
+      variant: "error",
+    });
   }
 };
 

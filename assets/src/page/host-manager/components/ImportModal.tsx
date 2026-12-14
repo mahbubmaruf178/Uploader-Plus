@@ -119,7 +119,9 @@ export function ImportModal(): JSX.Element {
                   ref={fileInputRef}
                   accept=".json,application/json"
                   onChange={(e) => {
-                    if (e.currentTarget.files?.[0]) handleImportFile(e.currentTarget.files[0]);
+                    const file = e.currentTarget.files?.[0];
+                    if (file) handleImportFile(file);
+                    e.currentTarget.value = "";
                   }}
                   class="hidden"
                 />
@@ -137,7 +139,7 @@ export function ImportModal(): JSX.Element {
                     <span class="text-indigo-400">host.json</span> file
                   </div>
                   <div class="text-[11px] text-slate-500">
-                    Accepts standard Uploader Plus or rclone host configuration exports (.json)
+                    Accepts Uploader Plus host configuration exports (.json)
                   </div>
                 </div>
               </div>
@@ -167,6 +169,19 @@ export function ImportModal(): JSX.Element {
                   <span>{errMsg()}</span>
                 </div>
               )}
+            </Show>
+
+            {/* Unrecognized Provider Keys Warning */}
+            <Show when={(importParsedConfigSignal.value?.unknownHosts?.length ?? 0) > 0 && !importParsedConfigSignal.value?.error}>
+              <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex items-start gap-2">
+                <span class="shrink-0 mt-0.5">{Icons.alert("w-4 h-4 text-amber-400")}</span>
+                <span>
+                  Skipped unrecognized provider key(s):{" "}
+                  <span class="font-mono font-bold text-amber-300">
+                    {importParsedConfigSignal.value?.unknownHosts?.join(", ")}
+                  </span>
+                </span>
+              </div>
             </Show>
 
             {/* Interactive Host & Account Checklist */}

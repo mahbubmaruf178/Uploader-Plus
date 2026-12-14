@@ -1,12 +1,12 @@
 import { Show, onCleanup, onMount, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
-import { ActiveTaskRunnerBanner } from "@/components/ActiveTaskRunnerBanner";
 import TopHeader from "./components/TopHeader";
 import UploadFilters from "./components/UploadFilters";
 import UploadTable from "./components/UploadTable";
 import UploadInspector from "./components/UploadInspector";
 import ContextMenu from "./components/ContextMenu";
+import NewUploadModal from "./components/NewUploadModal";
 import {
   initWebSocketListeners,
   contextMenuSignal,
@@ -93,8 +93,6 @@ export default function UploadManagerPage(): JSX.Element {
             </div>
           </Show>
 
-          <ActiveTaskRunnerBanner />
-
           <div class="space-y-6">
             {/* Unified Upload Queue & History Table Card */}
             <ErrorBoundary name="UploadTable" variant="inline">
@@ -112,6 +110,11 @@ export default function UploadManagerPage(): JSX.Element {
       {/* Side Inspector Drawer */}
       <ErrorBoundary name="UploadInspector" variant="inline">
         <UploadInspector />
+      </ErrorBoundary>
+
+      {/* New Upload Modal */}
+      <ErrorBoundary name="NewUploadModal" variant="inline">
+        <NewUploadModal />
       </ErrorBoundary>
     </div>
   );

@@ -210,6 +210,8 @@ func (m *TorrentManager) AddMagnet(magnetURI string) error {
 		case <-t.GotInfo():
 			m.saveTorrentMetainfoFile(hash, t)
 			m.SaveSession()
+		case <-t.Closed():
+			return
 		case <-m.ctx.Done():
 			return
 		}
@@ -248,6 +250,8 @@ func (m *TorrentManager) startDownloadWhenReady(hash string, t *torrent.Torrent)
 
 		select {
 		case <-t.GotInfo():
+		case <-t.Closed():
+			return
 		case <-m.ctx.Done():
 			return
 		}
@@ -292,7 +296,11 @@ func (m *TorrentManager) monitorTorrentProgress(hash string, t *torrent.Torrent)
 	m.monitoring[hash] = true
 	m.torrentsMu.Unlock()
 
+	cleanedUp := false
 	defer func() {
+		if cleanedUp {
+			return
+		}
 		m.torrentsMu.Lock()
 		delete(m.monitoring, hash)
 		m.torrentsMu.Unlock()
@@ -307,13 +315,25 @@ func (m *TorrentManager) monitorTorrentProgress(hash string, t *torrent.Torrent)
 		select {
 		case <-m.ctx.Done():
 			return
+		case <-t.Closed():
+			return
 		case <-ticker.C:
 			m.torrentsMu.RLock()
 			_, exists := m.torrents[hash]
+			isPaused := m.paused[hash]
 			m.torrentsMu.RUnlock()
 
-			if !exists {
-				return
+			if !exists || isPaused {
+				m.torrentsMu.Lock()
+				_, existsNow := m.torrents[hash]
+				isPausedNow := m.paused[hash]
+				if !existsNow || isPausedNow {
+					delete(m.monitoring, hash)
+					cleanedUp = true
+					m.torrentsMu.Unlock()
+					return
+				}
+				m.torrentsMu.Unlock()
 			}
 
 			if t.BytesCompleted() > 0 && time.Since(lastSessionSave) >= 15*time.Second {

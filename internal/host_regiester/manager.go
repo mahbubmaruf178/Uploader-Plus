@@ -34,6 +34,7 @@ var serviceConfigGetters = map[string]serviceConfigGetter{
 	"lulustream":    func(h *HostsConfig) *ServiceConfig { return &h.Lulustream },
 	"voe":           func(h *HostsConfig) *ServiceConfig { return &h.VOE },
 	"ftp":           func(h *HostsConfig) *ServiceConfig { return &h.FTP },
+	"telegram":      func(h *HostsConfig) *ServiceConfig { return &h.Telegram },
 }
 
 // GetServiceConfig returns a pointer to the ServiceConfig for a given hostname or alias.

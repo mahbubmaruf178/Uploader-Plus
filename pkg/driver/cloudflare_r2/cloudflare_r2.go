@@ -36,16 +36,18 @@ const (
 	r2UnsignedPayloadHash = "UNSIGNED-PAYLOAD"
 )
 
-// CloudflareR2Manager implements domain.HostFileManager for Cloudflare R2 (S3-compatible API).
+// CloudflareR2Manager implements domain.HostFileManager for Cloudflare R2 and S3-compatible APIs.
 type CloudflareR2Manager struct {
-	AccessKeyID     string
-	SecretAccessKey string
-	Endpoint        string
-	Region          string
-	DefaultBucket   string
-	DefaultPrefix   string
-	PublicBaseURL   string
-	Client          *http.Client
+	AccessKeyID        string
+	SecretAccessKey    string
+	Endpoint           string
+	Region             string
+	LocationConstraint string
+	ProviderID         string
+	DefaultBucket      string
+	DefaultPrefix      string
+	PublicBaseURL      string
+	Client             *http.Client
 }
 
 // NewCloudflareR2Manager constructs a CloudflareR2Manager from an UploadConfig.
@@ -64,19 +66,36 @@ func NewCloudflareR2Manager(cfg *config.UploadConfig) *CloudflareR2Manager {
 		}
 	}
 
+	rawEndpoint := strings.TrimSpace(cfg.Host)
 	accessKey := strings.TrimSpace(cfg.Username)
 	if accessKey == "" {
 		accessKey = strings.TrimSpace(cfg.ClientID)
+	}
+	if accessKey == "" && rawEndpoint != "" {
+		// Host Manager forms store Endpoint in cfg.Host and Access Key ID in cfg.APIKey
+		accessKey = strings.TrimSpace(cfg.APIKey)
 	}
 	secretKey := strings.TrimSpace(cfg.Pass)
 	if secretKey == "" {
 		secretKey = strings.TrimSpace(cfg.ClientSecret)
 	}
-	rawEndpoint := strings.TrimSpace(cfg.APIKey)
 	if rawEndpoint == "" {
-		rawEndpoint = strings.TrimSpace(cfg.DeviceID)
+		// Legacy fallback where cfg.APIKey or cfg.DeviceID held the R2 endpoint/account ID
+		if accessKey != "" {
+			rawEndpoint = strings.TrimSpace(cfg.APIKey)
+		}
+		if rawEndpoint == "" {
+			rawEndpoint = strings.TrimSpace(cfg.DeviceID)
+		}
+		if accessKey == "" {
+			accessKey = strings.TrimSpace(cfg.APIKey)
+		}
 	}
 	region := strings.TrimSpace(cfg.TwoFA)
+	locationConstraint := strings.TrimSpace(cfg.SharePwd)
+	if locationConstraint == "" {
+		locationConstraint = region
+	}
 	rootBucketPath := strings.TrimSpace(cfg.RootFolderID)
 	publicURL := strings.TrimSpace(cfg.ShareID)
 
@@ -130,14 +149,15 @@ func NewCloudflareR2Manager(cfg *config.UploadConfig) *CloudflareR2Manager {
 	}
 
 	return &CloudflareR2Manager{
-		AccessKeyID:     accessKey,
-		SecretAccessKey: secretKey,
-		Endpoint:        endpoint,
-		Region:          region,
-		DefaultBucket:   defaultBucket,
-		DefaultPrefix:   defaultPrefix,
-		PublicBaseURL:   strings.TrimRight(publicURL, "/"),
-		Client:          &http.Client{Timeout: 0},
+		AccessKeyID:        accessKey,
+		SecretAccessKey:    secretKey,
+		Endpoint:           endpoint,
+		Region:             region,
+		LocationConstraint: locationConstraint,
+		DefaultBucket:      defaultBucket,
+		DefaultPrefix:      defaultPrefix,
+		PublicBaseURL:      strings.TrimRight(publicURL, "/"),
+		Client:             &http.Client{Timeout: 0},
 	}
 }
 
@@ -681,25 +701,44 @@ func (r *CloudflareR2Manager) CreateFolder(parentID string, name string) error {
 	bucket, prefix := r.resolveLocation(parentID)
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 
-	// If at root without a bucket, create a new R2 bucket
+	// If at root without a bucket, create a new bucket
 	if bucket == "" {
 		putBucketURL := fmt.Sprintf("%s/%s", r.Endpoint, url.PathEscape(trimmedName))
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, putBucketURL, nil)
+		var bodyBytes []byte
+		lc := strings.TrimSpace(r.LocationConstraint)
+		if lc != "" && !strings.EqualFold(lc, "us-east-1") && !strings.EqualFold(lc, "auto") {
+			type createBucketConfig struct {
+				XMLName            xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CreateBucketConfiguration"`
+				LocationConstraint string   `xml:"LocationConstraint"`
+			}
+			if encoded, mErr := xml.Marshal(createBucketConfig{LocationConstraint: lc}); mErr == nil {
+				bodyBytes = encoded
+			}
+		}
+		var bodyReader io.Reader
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, putBucketURL, bodyReader)
 		if err != nil {
 			logger.Errorf("[CloudflareR2] CloudflareR2Manager.CreateFolder: http.NewRequestWithContext failed: %v", err)
 			return err
 		}
-		r.signR2Request(req, sha256Hex(nil))
+		if len(bodyBytes) > 0 {
+			req.ContentLength = int64(len(bodyBytes))
+			req.Header.Set("Content-Type", "application/xml")
+		}
+		r.signR2Request(req, sha256Hex(bodyBytes))
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			logger.Errorf("[CloudflareR2] CloudflareR2Manager.CreateFolder: httpClient.Do failed: %v", err)
-			return fmt.Errorf("cloudflare_r2 CreateBucket failed: %w", err)
+			return fmt.Errorf("s3 CreateBucket failed: %w", err)
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			b, _ := io.ReadAll(resp.Body)
-			return fmt.Errorf("cloudflare_r2 CreateBucket error (%d): %s", resp.StatusCode, string(b))
+			return fmt.Errorf("s3 CreateBucket error (%d): %s", resp.StatusCode, string(b))
 		}
 		return nil
 	}

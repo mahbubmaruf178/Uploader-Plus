@@ -5,12 +5,11 @@ import TargetRuleCard from "./TargetRuleCard";
 import AddTargetPanel from "./AddTargetPanel";
 import {
   configSignal,
-  savingSignal,
+  loadingSignal,
   allTargetsEnabledComputed,
   configuredHostsComputed,
   toggleAllTargets,
   openAddTargetForm,
-  handleSave,
 } from "../signals";
 
 export default function TargetsCard(): JSX.Element {
@@ -48,7 +47,7 @@ export default function TargetsCard(): JSX.Element {
         </label>
       </div>
 
-      <form onSubmit={handleSave} class="space-y-5">
+      <div class="space-y-5">
         {/* Target Host Rules List (Add / Edit / Delete) */}
         <div class="space-y-3">
           <div class="flex items-center justify-between">
@@ -72,54 +71,61 @@ export default function TargetsCard(): JSX.Element {
           {/* Per-Target Configuration Cards or Empty State */}
           <div class="space-y-2.5 pt-1">
             <Show
-              when={configuredHosts().length > 0 && targets().length > 0}
+              when={!loadingSignal.value || targets().length > 0}
               fallback={
-                <div class="p-6 rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-center space-y-2">
-                  <div class="text-sm font-bold text-slate-300">None</div>
-                  <Show
-                    when={configuredHosts().length === 0}
-                    fallback={
-                      <p class="text-xs text-slate-400">
-                        No AutoMotion target rules configured yet. Click{" "}
-                        <span class="font-semibold text-indigo-300">+ Add Target Host</span> to create one.
-                      </p>
-                    }
-                  >
-                    <p class="text-xs text-slate-400">
-                      No host accounts are configured in Host Manager.{" "}
-                      <A href="/host" class="text-indigo-400 hover:text-indigo-300 font-semibold underline">
-                        Configure a host in Host Manager
-                      </A>{" "}
-                      to enable AutoMotion targets.
-                    </p>
-                  </Show>
+                <div class="p-8 rounded-xl border border-slate-800/80 bg-slate-950/40 text-center space-y-2">
+                  <div class="flex justify-center">
+                    <svg class="animate-spin h-5 w-5 text-indigo-400" fill="none" viewBox="0 0 24 24">
+                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+                      <path
+                        class="opacity-75"
+                        fill="currentColor"
+                        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                      />
+                    </svg>
+                  </div>
+                  <p class="text-xs text-slate-400">Loading AutoMotion target rules...</p>
                 </div>
               }
             >
-              <For each={targets()}>
-                {(target, idx) => <TargetRuleCard target={target} idx={idx()} />}
-              </For>
+              <Show
+                when={targets().length > 0}
+                fallback={
+                  <div class="p-6 rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-center space-y-2">
+                    <div class="text-sm font-bold text-slate-300">None</div>
+                    <Show
+                      when={configuredHosts().length === 0}
+                      fallback={
+                        <p class="text-xs text-slate-400">
+                          No AutoMotion target rules configured yet. Click{" "}
+                          <span class="font-semibold text-indigo-300">+ Add Target Host</span> to create one.
+                        </p>
+                      }
+                    >
+                      <p class="text-xs text-slate-400">
+                        No host accounts are configured in Host Manager.{" "}
+                        <A href="/host" class="text-indigo-400 hover:text-indigo-300 font-semibold underline">
+                          Configure a host in Host Manager
+                        </A>{" "}
+                        to enable AutoMotion targets.
+                      </p>
+                    </Show>
+                  </div>
+                }
+              >
+                <For each={targets()}>
+                  {(target, idx) => <TargetRuleCard target={target} idx={idx()} />}
+                </For>
+              </Show>
             </Show>
           </div>
 
           <span class="text-[11px] text-slate-500 block">
             Downloaded files matching a target&apos;s extensions will automatically upload to{" "}
-            <strong>all {enabledCount()} enabled target host(s)</strong> concurrently.
+            <strong>all {enabledCount()} enabled target host(s)</strong> concurrently. Changes are saved automatically.
           </span>
         </div>
-
-        {/* Save Action Button */}
-        <div class="pt-2 flex items-center justify-end">
-          <button
-            type="submit"
-            disabled={savingSignal.value}
-            class="px-6 py-2.5 rounded-xl font-bold text-xs bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/30 transition-all flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-          >
-            {Icons.save("w-4 h-4")}
-            <span>{savingSignal.value ? "Saving..." : "Save Pipeline Settings"}</span>
-          </button>
-        </div>
-      </form>
+      </div>
     </div>
   );
 }
