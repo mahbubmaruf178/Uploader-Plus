@@ -1,4 +1,4 @@
-import{f as v,s as Re,t as s,v as kt,c as y,b as pe,e as r,q as lt,k as wt,S as C,i as t,F as Ie,m as Ne,g as Ve,r as gn,h as rt,o as on}from"./vendor-solid-CXvCTU3Q.js";import{I as Y,h as D,k as yn,b as yt,l as wn,m as nn,E as an}from"./index-CUDwzzVy.js";import{a as Mt,b as _t,f as dn,l as kn,c as Wt,d as Sn,e as Cn,s as Tn}from"./signals-DGX4MHCm.js";const Fn=`
+import{f as v,s as Re,t as s,v as kt,c as y,b as pe,e as r,q as lt,k as wt,S as C,i as t,F as Ie,m as Ne,g as Ve,r as gn,h as rt,o as on}from"./vendor-solid-CXvCTU3Q.js";import{I as Y,h as D,k as yn,e as yt,l as wn,m as nn,E as an}from"./index-DcawYPDZ.js";import{a as Mt,b as _t,f as dn,l as kn,c as Wt,d as Sn,e as Cn,s as Tn}from"./signals-B21pACIB.js";const Fn=`
   /* ── Accounts Grid View ── */
   .fm-accounts-view {
     padding: 24px;

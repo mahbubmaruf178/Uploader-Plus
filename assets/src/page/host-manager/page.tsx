@@ -2,11 +2,12 @@ import { For, Show, createMemo, onCleanup, onMount, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { CardsGridSkeleton } from "@/components/Skeleton";
-import { s3ProvidersSignal, getS3ProviderSpec } from "@/lib/providers";
+import { getS3ProviderSpec } from "@/lib/providers";
 import {
   hostsSignal,
   loadingSignal,
   searchQuerySignal,
+  categoryFilterSignal,
   fetchHosts,
   getServicesList,
   initWebSocketListeners,
@@ -24,17 +25,20 @@ export function HostManager(): JSX.Element {
   const services = createMemo(() => getServicesList());
   const visibleServices = createMemo(() => {
     const query = searchQuerySignal.value.trim().toLowerCase();
-    const list = services();
+    const cat = categoryFilterSignal.value;
+    let list = services();
+    if (cat === "configured") {
+      list = list.filter((s) => (s.upload?.length || 0) > 0);
+    } else if (cat !== "all") {
+      list = list.filter((s) => s.category === cat);
+    }
     if (!query) return list;
     return list.filter((s) => {
-      if (s.name.toLowerCase().includes(query) || s.key.toLowerCase().includes(query)) {
-        return true;
-      }
       if (
-        s.key === "s3" &&
-        s3ProvidersSignal.value.some(
-          (sp) => sp.name.toLowerCase().includes(query) || sp.id.toLowerCase().includes(query)
-        )
+        s.name.toLowerCase().includes(query) ||
+        s.key.toLowerCase().includes(query) ||
+        (s.s3ProviderId || "").toLowerCase().includes(query) ||
+        (s.upload_url || "").toLowerCase().includes(query)
       ) {
         return true;
       }
@@ -96,19 +100,25 @@ export function HostManager(): JSX.Element {
           fallback={
             <div class="bg-[#0D1424] border border-dashed border-slate-800 rounded-2xl p-10 text-center space-y-2">
               <div class="flex justify-center text-slate-500">{Icons.search("w-8 h-8")}</div>
-              <h3 class="text-sm font-bold text-white">No accounts match your search</h3>
+              <h3 class="text-sm font-bold text-white">No hosts match your filter</h3>
               <p class="text-xs text-slate-400">
-                No configured host accounts matched{" "}
-                <span class="font-mono text-indigo-300">&quot;{searchQuerySignal.value.trim()}&quot;</span>.
+                <Show
+                  when={searchQuerySignal.value.trim()}
+                  fallback={<span>No providers found in this category yet.</span>}
+                >
+                  No host providers or accounts matched{" "}
+                  <span class="font-mono text-indigo-300">&quot;{searchQuerySignal.value.trim()}&quot;</span>.
+                </Show>
               </p>
               <button
                 type="button"
                 onClick={() => {
                   searchQuerySignal.value = "";
+                  categoryFilterSignal.value = "all";
                 }}
                 class="mt-1 px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
               >
-                Clear Search
+                Show All Hosts
               </button>
             </div>
           }
@@ -117,8 +127,8 @@ export function HostManager(): JSX.Element {
             <For each={visibleServices()}>
               {(service) => (
                 <ErrorBoundary
-                  name={`HostCard:${service.key}`}
-                  resetKey={service.key}
+                  name={`HostCard:${service.cardKey}`}
+                  resetKey={service.cardKey}
                   variant="inline"
                 >
                   <HostCard service={service} />

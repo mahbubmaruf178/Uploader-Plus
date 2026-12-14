@@ -33,8 +33,15 @@ export interface HostCardProps {
 export function HostCard(props: HostCardProps): JSX.Element {
   const filteredUploads = createMemo(() => {
     const query = searchQuerySignal.value.trim().toLowerCase();
-    if (!query) return props.service.upload || [];
-    return (props.service.upload || []).filter((u) => {
+    const list = props.service.upload || [];
+    if (!query) return list;
+    const providerMatched =
+      props.service.name.toLowerCase().includes(query) ||
+      props.service.key.toLowerCase().includes(query) ||
+      (props.service.s3ProviderId || "").toLowerCase().includes(query) ||
+      (props.service.upload_url || "").toLowerCase().includes(query);
+    if (providerMatched) return list;
+    return list.filter((u) => {
       if ((u.title || "").toLowerCase().includes(query)) return true;
       if (props.service.key === "s3") {
         const sp = getS3ProviderSpec(u.device_id);
@@ -66,18 +73,18 @@ export function HostCard(props: HostCardProps): JSX.Element {
               <span
                 class={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md border ${serviceBadgeColor()}`}
               >
-                {props.service.key}
+                {props.service.badgeLabel || props.service.key}
               </span>
             </div>
-            <p class="text-xs font-mono text-slate-500 mt-0.5 truncate">
+            <p class="text-xs font-mono text-slate-500 mt-0.5 truncate max-w-[300px]" title={props.service.upload_url}>
               {props.service.upload_url}
             </p>
           </div>
         </div>
 
         <button
-          onClick={() => openAddModal(props.service.key)}
-          class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition-all flex items-center gap-1.5 self-start sm:self-auto shrink-0"
+          onClick={() => openAddModal(props.service.key, props.service.s3ProviderId)}
+          class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs border border-slate-700 transition-all flex items-center gap-1.5 self-start sm:self-auto shrink-0 cursor-pointer"
         >
           <span>+ Add {props.service.name} Key</span>
         </button>
@@ -91,8 +98,8 @@ export function HostCard(props: HostCardProps): JSX.Element {
             <div class="py-8 text-center border border-dashed border-slate-800 rounded-xl bg-slate-950/20">
               <p class="text-xs text-slate-500">No accounts configured for {props.service.name}</p>
               <button
-                onClick={() => openAddModal(props.service.key)}
-                class="mt-2 text-xs font-bold text-indigo-400 hover:text-indigo-300 transition-colors"
+                onClick={() => openAddModal(props.service.key, props.service.s3ProviderId)}
+                class="mt-2 text-xs font-bold text-indigo-400 hover:text-indigo-300 transition-colors cursor-pointer"
               >
                 + Add your first {props.service.name} account
               </button>

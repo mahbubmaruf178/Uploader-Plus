@@ -5,7 +5,13 @@
 import type { JSX } from "solid-js";
 import { signal, batch } from "@/lib/signal";
 import { showAlert } from "@/lib/dialog";
-import { providersSignal, providersLoadedSignal, fetchProviders } from "@/lib/providers";
+import {
+  providersSignal,
+  s3ProvidersSignal,
+  providersLoadedSignal,
+  fetchProviders,
+  getS3ProviderSpec,
+} from "@/lib/providers";
 import ws from "@/lib/ws";
 import type { HostAccount, HostServiceConfig } from "@/types/app";
 import {
@@ -21,9 +27,15 @@ import {
   type TelegramUserInfo,
 } from "./helpers";
 
+export type HostCategoryFilter = "all" | "configured" | "cloud" | "s3" | "video" | "network";
+
 export interface HostServiceItem {
+  cardKey: string;
   key: string;
+  s3ProviderId?: string;
   name: string;
+  category: Exclude<HostCategoryFilter, "all" | "configured">;
+  badgeLabel?: string;
   icon: (cls?: string) => JSX.Element;
   badge: string;
   upload_url?: string;
@@ -73,6 +85,7 @@ export const quotasSignal = signal<Record<string, HostAccountQuota>>({});
 export const quotasLoadingSignal = signal<boolean>(false);
 export const loadingSignal = signal<boolean>(true);
 export const searchQuerySignal = signal<string>("");
+export const categoryFilterSignal = signal<HostCategoryFilter>("all");
 export const toastSignal = signal<HostToast | null>(null);
 
 export const visibleKeysSignal = signal<Record<string, boolean>>({});
@@ -384,24 +397,81 @@ export const handleTelegramLogout = async (): Promise<void> => {
   }
 };
 
+const mapDriverCategory = (
+  key: string,
+  driverCategory?: string
+): Exclude<HostCategoryFilter, "all" | "configured"> => {
+  if (key === "s3" || key === "cloudflare_r2" || key === "storj") return "s3";
+  if (key === "ftp" || key === "netstorage" || key === "cloudinary") return "network";
+  if (driverCategory === "video") return "video";
+  if (driverCategory === "protocol") return "network";
+  return "cloud";
+};
+
 export const getServicesList = (): HostServiceItem[] => {
   const hosts = hostsSignal.value;
   if (!hosts) return [];
-  const registeredOrder = providersSignal.value.map((p) => p.id);
+  const registeredProviders = providersSignal.value;
+  const registeredMap = new Map(registeredProviders.map((p) => [p.id, p]));
+  const registeredOrder = registeredProviders.map((p) => p.id);
   const keys = Array.from(new Set([...registeredOrder, ...Object.keys(hosts)]));
-  return keys
-    .filter((key) => hosts[key])
-    .map((key) => {
-      const meta = getHostMeta(key);
-      return {
-        key,
-        name: meta.label,
-        icon: meta.icon,
-        badge: meta.badge,
-        upload_url: hosts[key].upload_url,
-        upload: hosts[key].upload || [],
-      };
+
+  const items: HostServiceItem[] = [];
+  for (const key of keys) {
+    if (!hosts[key]) continue;
+
+    if (key === "s3") {
+      const s3Meta = getHostMeta("s3");
+      const allS3Accounts = hosts["s3"].upload || [];
+      const accountsBySub = new Map<string, HostAccount[]>();
+      for (const acc of allS3Accounts) {
+        const subId = getS3ProviderSpec(acc.device_id).id;
+        const bucket = accountsBySub.get(subId);
+        if (bucket) {
+          bucket.push(acc);
+        } else {
+          accountsBySub.set(subId, [acc]);
+        }
+      }
+
+      for (const sp of s3ProvidersSignal.value) {
+        const subAccounts = accountsBySub.get(sp.id) || [];
+        // Cloudflare R2 and Storj already have dedicated top-level cards;
+        // only show their S3-subcard if the user has existing S3 accounts mapped to them.
+        if ((sp.id === "cloudflare" || sp.id === "storj") && subAccounts.length === 0) {
+          continue;
+        }
+        items.push({
+          cardKey: `s3:${sp.id}`,
+          key: "s3",
+          s3ProviderId: sp.id,
+          name: sp.name,
+          category: "s3",
+          badgeLabel: sp.location_constraint_required ? "S3 · REGION" : "S3",
+          icon: s3Meta.icon,
+          badge: s3Meta.badge,
+          upload_url: sp.default_endpoint || sp.endpoint_placeholder,
+          upload: subAccounts,
+        });
+      }
+      continue;
+    }
+
+    const meta = getHostMeta(key);
+    const providerInfo = registeredMap.get(key);
+    items.push({
+      cardKey: key,
+      key,
+      name: meta.label,
+      category: mapDriverCategory(key, providerInfo?.category),
+      icon: meta.icon,
+      badge: meta.badge,
+      upload_url: hosts[key].upload_url,
+      upload: hosts[key].upload || [],
     });
+  }
+
+  return items;
 };
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -724,15 +794,21 @@ export const setEditingItem = (item: HostAccount | null): void => {
   editingItemSignal.value = item;
 };
 
-export const handleOpenAddModal = (defaultHostname = "doodstream"): void => {
+export const handleOpenAddModal = (
+  defaultHostname = "doodstream",
+  defaultS3ProviderId?: string
+): void => {
   resetTelegramAuthFlow();
   resetOAuthFlow(defaultHostname);
+  const isS3 = defaultHostname === "s3";
+  const s3Spec = isS3 ? getS3ProviderSpec(defaultS3ProviderId || "aws") : null;
   batch(() => {
     setEditingItem(null);
     formDataSignal.value = {
       ...EMPTY_FORM,
       hostname: defaultHostname,
-      device_id: defaultHostname === "s3" ? "aws" : "",
+      device_id: s3Spec ? s3Spec.id : "",
+      host: s3Spec && s3Spec.id !== "aws" ? s3Spec.default_endpoint || "" : "",
     };
     modalOpenSignal.value = true;
   });
