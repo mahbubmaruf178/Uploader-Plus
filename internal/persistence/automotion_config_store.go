@@ -111,6 +111,18 @@ func saveAutoMotionConfigDB(db *sql.DB, data string) error {
 	return tx.Commit()
 }
 
+type autoMotionTargetRow struct {
+	id                   int64
+	host                 string
+	accountTitle         string
+	folderID             string
+	enabled              bool
+	rotateAccounts       bool
+	fallbackHost         string
+	fallbackAccountTitle string
+	fallbackFolderID     string
+}
+
 func getAutoMotionConfigDB(db *sql.DB) (string, error) {
 	ensureAutoMotionFailoverColumns(db)
 	tx, err := db.Begin()
@@ -120,6 +132,26 @@ func getAutoMotionConfigDB(db *sql.DB) (string, error) {
 	}
 	defer tx.Rollback()
 
+	targets, err := queryAutoMotionTargets(tx)
+	if err != nil {
+		return "", err
+	}
+	if len(targets) == 0 {
+		return emptyAutoMotionConfig(tx)
+	}
+	resTargets, err := buildRawAutoTargets(tx, targets)
+	if err != nil {
+		return "", err
+	}
+	out, err := json.Marshal(rawAutoConfig{Targets: resTargets})
+	if err != nil {
+		logger.Errorf("[Persistence] getAutoMotionConfigDB: json.Marshal failed: %v", err)
+		return "", err
+	}
+	return string(out), nil
+}
+
+func queryAutoMotionTargets(tx *sql.Tx) ([]autoMotionTargetRow, error) {
 	rows, err := tx.Query(`
 		SELECT id, host, account_title, folder_id, enabled,
 		       COALESCE(rotate_accounts, 0), COALESCE(fallback_host, ''),
@@ -129,87 +161,70 @@ func getAutoMotionConfigDB(db *sql.DB) (string, error) {
 	`)
 	if err != nil {
 		logger.Errorf("[Persistence] getAutoMotionConfigDB: tx.Query failed: %v", err)
-		return "", err
+		return nil, err
 	}
 	defer rows.Close()
 
-	type targetItem struct {
-		id                   int64
-		host                 string
-		accountTitle         string
-		folderID             string
-		enabled              bool
-		rotateAccounts       bool
-		fallbackHost         string
-		fallbackAccountTitle string
-		fallbackFolderID     string
-	}
-	var targets []targetItem
+	var targets []autoMotionTargetRow
 	for rows.Next() {
-		var (
-			id                   int64
-			host                 string
-			accountTitle         string
-			folderID             string
-			enabledInt           int
-			rotateInt            int
-			fallbackHost         string
-			fallbackAccountTitle string
-			fallbackFolderID     string
-		)
-		if err := rows.Scan(&id, &host, &accountTitle, &folderID, &enabledInt, &rotateInt, &fallbackHost, &fallbackAccountTitle, &fallbackFolderID); err != nil {
-			logger.Errorf("[Persistence] getAutoMotionConfigDB: rows.Scan failed: %v", err)
-			return "", err
+		item, err := scanAutoMotionTarget(rows)
+		if err != nil {
+			return nil, err
 		}
-		targets = append(targets, targetItem{
-			id:                   id,
-			host:                 host,
-			accountTitle:         accountTitle,
-			folderID:             folderID,
-			enabled:              enabledInt == 1,
-			rotateAccounts:       rotateInt == 1,
-			fallbackHost:         fallbackHost,
-			fallbackAccountTitle: fallbackAccountTitle,
-			fallbackFolderID:     fallbackFolderID,
-		})
+		targets = append(targets, item)
 	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	rows.Close()
+	return targets, rows.Err()
+}
 
-	if len(targets) == 0 {
-		var migrated string
-		if err := tx.QueryRow(`SELECT value FROM settings WHERE key = 'automotion_migrated'`).Scan(&migrated); err == nil && migrated == "1" {
-			return `{"targets":[]}`, nil
+func scanAutoMotionTarget(rows *sql.Rows) (autoMotionTargetRow, error) {
+	var item autoMotionTargetRow
+	var enabledInt, rotateInt int
+	err := rows.Scan(
+		&item.id, &item.host, &item.accountTitle, &item.folderID,
+		&enabledInt, &rotateInt, &item.fallbackHost, &item.fallbackAccountTitle, &item.fallbackFolderID,
+	)
+	if err != nil {
+		logger.Errorf("[Persistence] getAutoMotionConfigDB: rows.Scan failed: %v", err)
+		return autoMotionTargetRow{}, err
+	}
+	item.enabled = enabledInt == 1
+	item.rotateAccounts = rotateInt == 1
+	return item, nil
+}
+
+func emptyAutoMotionConfig(tx *sql.Tx) (string, error) {
+	var migrated string
+	if err := tx.QueryRow(`SELECT value FROM settings WHERE key = 'automotion_migrated'`).Scan(&migrated); err == nil && migrated == "1" {
+		return `{"targets":[]}`, nil
+	}
+	return "", sql.ErrNoRows
+}
+
+func queryAutoMotionExtensions(tx *sql.Tx, targetID int64) ([]string, error) {
+	extRows, err := tx.Query(`SELECT extension FROM automation_extensions WHERE target_id = ? ORDER BY id ASC`, targetID)
+	if err != nil {
+		logger.Errorf("[Persistence] getAutoMotionConfigDB: tx.Query failed: %v", err)
+		return nil, err
+	}
+	defer extRows.Close()
+
+	exts := []string{}
+	for extRows.Next() {
+		var ext string
+		if err := extRows.Scan(&ext); err == nil && ext != "" {
+			exts = append(exts, ext)
 		}
-		return "", sql.ErrNoRows
 	}
+	return exts, extRows.Err()
+}
 
+func buildRawAutoTargets(tx *sql.Tx, targets []autoMotionTargetRow) ([]rawAutoTarget, error) {
 	var resTargets []rawAutoTarget
 	for _, t := range targets {
-		extRows, err := tx.Query(`SELECT extension FROM automation_extensions WHERE target_id = ? ORDER BY id ASC`, t.id)
+		exts, err := queryAutoMotionExtensions(tx, t.id)
 		if err != nil {
-			logger.Errorf("[Persistence] getAutoMotionConfigDB: tx.Query failed: %v", err)
-			return "", err
+			return nil, err
 		}
-		var exts []string
-		for extRows.Next() {
-			var ext string
-			if err := extRows.Scan(&ext); err == nil && ext != "" {
-				exts = append(exts, ext)
-			}
-		}
-		if err := extRows.Err(); err != nil {
-			extRows.Close()
-			return "", err
-		}
-		extRows.Close()
-
-		if exts == nil {
-			exts = []string{}
-		}
-
 		resTargets = append(resTargets, rawAutoTarget{
 			Enabled:              t.enabled,
 			Host:                 t.host,
@@ -222,14 +237,7 @@ func getAutoMotionConfigDB(db *sql.DB) (string, error) {
 			FallbackFolderID:     t.fallbackFolderID,
 		})
 	}
-
-	cfg := rawAutoConfig{Targets: resTargets}
-	out, err := json.Marshal(cfg)
-	if err != nil {
-		logger.Errorf("[Persistence] getAutoMotionConfigDB: json.Marshal failed: %v", err)
-		return "", err
-	}
-	return string(out), nil
+	return resTargets, nil
 }
 
 // GetAutoMotionConfig retrieves the automotion configuration JSON from the automation_targets and automation_extensions tables.

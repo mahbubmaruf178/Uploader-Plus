@@ -42,218 +42,258 @@ func getOrInitSyncRunner() *syncrunner.Runner {
 	}
 
 	syncRunner = syncrunner.NewRunner(syncrunner.Callbacks{
-		LoadRaw: func() (string, error) {
-			if persistence.GetSharedDB() == nil {
-				return "", nil
-			}
-			return persistence.GetGlobalSetting(syncRunnerSettingKey)
-		},
-		SaveRaw: func(raw string) error {
-			if persistence.GetSharedDB() == nil {
-				return nil
-			}
-			return persistence.SaveGlobalSetting(syncRunnerSettingKey, raw)
-		},
-		Execute: func(ctx context.Context, req copy2.CopyFolderRequest, cb copy2.FolderSyncProgressFunc) (*copy2.FolderSyncSummary, error) {
-			if req.DryRun {
-				return copy2.CopyOrSyncFolderBetweenHosts(ctx, req, cb)
-			}
-
-			runCtx, runCancel := context.WithCancel(ctx)
-			defer runCancel()
-
-			folderLabel := strings.TrimSpace(req.SrcFolderName)
-			if folderLabel == "" {
-				folderLabel = strings.TrimSpace(req.SrcFolderID)
-			}
-			if folderLabel == "" {
-				folderLabel = "Root"
-			}
-
-			uploadID := fmt.Sprintf("runner_%d_%s", time.Now().UnixNano(), folderLabel)
-			srcLabel := req.SrcHostname
-			if req.SrcTitle != "" && !strings.EqualFold(req.SrcTitle, req.SrcHostname) {
-				srcLabel = fmt.Sprintf("%s (%s)", req.SrcHostname, req.SrcTitle)
-			}
-			dstLabel := req.DstHostname
-			if req.DstTitle != "" && !strings.EqualFold(req.DstTitle, req.DstHostname) {
-				dstLabel = fmt.Sprintf("%s (%s)", req.DstHostname, req.DstTitle)
-			}
-			dstFolderDisplay := strings.TrimSpace(req.DstFolderID)
-			if dstFolderDisplay == "" {
-				dstFolderDisplay = "Root"
-			}
-			virtualPath := fmt.Sprintf("[Task Runner] %s / %s ➔ %s / %s", srcLabel, folderLabel, dstLabel, dstFolderDisplay)
-			var uploadTask *HostUploadTask
-			var lastHostEmit time.Time
-
-			hasTransferProgress := func(p copy2.FolderSyncProgress) bool {
-				return p.Phase == "transferring" ||
-					len(p.ActiveTransfers) > 0 ||
-					p.TotalBytes > 0 ||
-					p.BytesTransferred > 0 ||
-					p.CompletedFiles > 0 ||
-					p.UpdatedFiles > 0
-			}
-
-			ensureUploadTask := func(p copy2.FolderSyncProgress) {
-				if uploadTask != nil {
-					return
-				}
-				now := time.Now()
-				uploadTask = &HostUploadTask{
-					ID:            uploadID,
-					Hostname:      req.DstHostname,
-					AccountTitle:  req.DstTitle,
-					Name:          fmt.Sprintf("%s (Task Runner)", folderLabel),
-					FilePath:      virtualPath,
-					FolderID:      req.DstFolderID,
-					SrcHostname:   req.SrcHostname,
-					SrcTitle:      req.SrcTitle,
-					SrcFolderName: folderLabel,
-					Status:        "UPLOADING",
-					CreatedAt:     now,
-					UpdatedAt:     now,
-					Ctx:           runCtx,
-					Cancel:        runCancel,
-				}
-				uploadTask.UpdateProgress(p.BytesTransferred, p.TotalBytes, p.SpeedBps, p.Percent)
-				activeUploads.Store(uploadID, uploadTask)
-				saveHostUploadTask(uploadTask)
-
-				broadcastHostEvent("host/upload-progress", sockr.Msg{
-					"event":           "host/upload-progress",
-					"upload_id":       uploadID,
-					"hostname":        req.DstHostname,
-					"account_title":   req.DstTitle,
-					"folder_id":       req.DstFolderID,
-					"src_hostname":    req.SrcHostname,
-					"src_title":       req.SrcTitle,
-					"src_folder_name": folderLabel,
-					"filePath":        virtualPath,
-					"file_name":       uploadTask.Name,
-					"uploaded":        p.BytesTransferred,
-					"total":           p.TotalBytes,
-					"speed":           p.SpeedBps,
-					"percent":         p.Percent,
-					"status":          "UPLOADING",
-					"createdAt":       uploadTask.CreatedAt.Format(time.RFC3339),
-				})
-				broadcastUploadTaskProgressThrottled(0)
-				lastHostEmit = now
-			}
-
-			summary, err := copy2.CopyOrSyncFolderBetweenHosts(runCtx, req, func(p copy2.FolderSyncProgress) {
-				if cb != nil {
-					cb(p)
-				}
-
-				if !hasTransferProgress(p) {
-					return
-				}
-				ensureUploadTask(p)
-				uploadTask.UpdateProgress(p.BytesTransferred, p.TotalBytes, p.SpeedBps, p.Percent)
-
-				now := time.Now()
-				if p.Phase == "transferring" && p.Percent < 100 && now.Sub(lastHostEmit) < 500*time.Millisecond {
-					return
-				}
-				lastHostEmit = now
-
-				broadcastHostEvent("host/upload-progress", sockr.Msg{
-					"event":           "host/upload-progress",
-					"upload_id":       uploadID,
-					"hostname":        req.DstHostname,
-					"account_title":   req.DstTitle,
-					"folder_id":       req.DstFolderID,
-					"src_hostname":    req.SrcHostname,
-					"src_title":       req.SrcTitle,
-					"src_folder_name": folderLabel,
-					"filePath":        virtualPath,
-					"file_name":       fmt.Sprintf("%s (%d/%d files · %s)", folderLabel, p.CompletedFiles+p.UpdatedFiles+p.SkippedFiles, p.TotalFiles, p.Phase),
-					"uploaded":        p.BytesTransferred,
-					"total":           p.TotalBytes,
-					"speed":           p.SpeedBps,
-					"percent":         p.Percent,
-					"status":          "UPLOADING",
-				})
-				broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
-			})
-
-			if err != nil {
-				if uploadTask != nil {
-					if runCtx.Err() != nil {
-						_, cancelFn, _, _, _, _ := uploadTask.MarkPaused("Canceled by user")
-						if cancelFn != nil {
-							cancelFn()
-						}
-						saveHostUploadTask(uploadTask)
-						broadcastHostEvent("host/upload-cancelled", sockr.Msg{
-							"event":     "host/upload-cancelled",
-							"upload_id": uploadID,
-							"hostname":  req.DstHostname,
-							"filePath":  virtualPath,
-						})
-					} else {
-						uploadTask.MarkFailed(err.Error())
-						saveHostUploadTask(uploadTask)
-						pruneFinishedHostUploads()
-						broadcastHostEvent("host/upload-error", sockr.Msg{
-							"event":     "host/upload-error",
-							"upload_id": uploadID,
-							"hostname":  req.DstHostname,
-							"filePath":  virtualPath,
-							"message":   err.Error(),
-						})
-					}
-					broadcastUploadTaskProgressThrottled(0)
-				}
-				return summary, err
-			}
-
-			if uploadTask != nil {
-				compactSummary := compactFolderSyncSummary(summary)
-				if compactSummary != nil {
-					uploadTask.UpdateProgress(compactSummary.BytesTransferred, compactSummary.TotalBytes, 0, 100)
-				}
-				uploadTask.MarkCompleted(compactSummary)
-				saveHostUploadTask(uploadTask)
-				pruneFinishedHostUploads()
-				broadcastHostEvent("host/upload-complete", sockr.Msg{
-					"event":     "host/upload-complete",
-					"upload_id": uploadID,
-					"hostname":  req.DstHostname,
-					"filePath":  virtualPath,
-					"result":    compactSummary,
-				})
-				broadcastUploadTaskProgressThrottled(0)
-			}
-			return summary, nil
-		},
+		LoadRaw: loadSyncRunnerTasksRaw,
+		SaveRaw: saveSyncRunnerTasksRaw,
+		Execute: executeSyncRunnerTask,
 		OnTask: func(task syncrunner.SyncTask) {
-			settingsHubMu.RLock()
-			h := settingsHub
-			settingsHubMu.RUnlock()
-			if h != nil {
-				h.BroadcastEvent("tasks/updated", map[string]any{
-					"status": "ok",
-					"task":   task,
-				})
-			}
+			broadcastSettingsHubEvent("tasks/updated", map[string]any{
+				"status": "ok",
+				"task":   task,
+			})
 		},
 		OnProgress: func(taskID string, p copy2.FolderSyncProgress) {
-			settingsHubMu.RLock()
-			h := settingsHub
-			settingsHubMu.RUnlock()
-			if h != nil {
-				h.BroadcastEvent("tasks/progress", map[string]any{
-					"task_id":  taskID,
-					"progress": p,
-				})
-			}
+			broadcastSettingsHubEvent("tasks/progress", map[string]any{
+				"task_id":  taskID,
+				"progress": p,
+			})
 		},
 	})
 	return syncRunner
+}
+
+func loadSyncRunnerTasksRaw() (string, error) {
+	if persistence.GetSharedDB() == nil {
+		return "", nil
+	}
+	return persistence.GetGlobalSetting(syncRunnerSettingKey)
+}
+
+func saveSyncRunnerTasksRaw(raw string) error {
+	if persistence.GetSharedDB() == nil {
+		return nil
+	}
+	return persistence.SaveGlobalSetting(syncRunnerSettingKey, raw)
+}
+
+func executeSyncRunnerTask(ctx context.Context, req copy2.CopyFolderRequest, cb copy2.FolderSyncProgressFunc) (*copy2.FolderSyncSummary, error) {
+	if req.DryRun {
+		return copy2.CopyOrSyncFolderBetweenHosts(ctx, req, cb)
+	}
+
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+
+	tracker := newSyncRunnerUploadTracker(runCtx, runCancel, req)
+	summary, err := copy2.CopyOrSyncFolderBetweenHosts(runCtx, req, func(p copy2.FolderSyncProgress) {
+		if cb != nil {
+			cb(p)
+		}
+		tracker.onProgress(p)
+	})
+	tracker.finalize(summary, err)
+	if err != nil {
+		return summary, err
+	}
+	return summary, nil
+}
+
+type syncRunnerUploadTracker struct {
+	runCtx        context.Context
+	runCancel     context.CancelFunc
+	req           copy2.CopyFolderRequest
+	folderLabel   string
+	uploadID      string
+	virtualPath   string
+	mu            sync.Mutex
+	uploadTask    *HostUploadTask
+	lastHostEmit  time.Time
+	lastHostPhase string
+}
+
+func newSyncRunnerUploadTracker(runCtx context.Context, runCancel context.CancelFunc, req copy2.CopyFolderRequest) *syncRunnerUploadTracker {
+	folderLabel := strings.TrimSpace(req.SrcFolderName)
+	if folderLabel == "" {
+		folderLabel = strings.TrimSpace(req.SrcFolderID)
+	}
+	if folderLabel == "" {
+		folderLabel = "Root"
+	}
+
+	srcLabel := req.SrcHostname
+	if req.SrcTitle != "" && !strings.EqualFold(req.SrcTitle, req.SrcHostname) {
+		srcLabel = fmt.Sprintf("%s (%s)", req.SrcHostname, req.SrcTitle)
+	}
+	dstLabel := req.DstHostname
+	if req.DstTitle != "" && !strings.EqualFold(req.DstTitle, req.DstHostname) {
+		dstLabel = fmt.Sprintf("%s (%s)", req.DstHostname, req.DstTitle)
+	}
+	dstFolderDisplay := strings.TrimSpace(req.DstFolderID)
+	if dstFolderDisplay == "" {
+		dstFolderDisplay = "Root"
+	}
+
+	return &syncRunnerUploadTracker{
+		runCtx:      runCtx,
+		runCancel:   runCancel,
+		req:         req,
+		folderLabel: folderLabel,
+		uploadID:    fmt.Sprintf("runner_%d_%s", time.Now().UnixNano(), folderLabel),
+		virtualPath: fmt.Sprintf("[Task Runner] %s / %s ➔ %s / %s", srcLabel, folderLabel, dstLabel, dstFolderDisplay),
+	}
+}
+
+func hasSyncRunnerTransferProgress(p copy2.FolderSyncProgress) bool {
+	return p.Phase == "transferring" ||
+		len(p.ActiveTransfers) > 0 ||
+		p.TotalBytes > 0 ||
+		p.BytesTransferred > 0 ||
+		p.CompletedFiles > 0 ||
+		p.UpdatedFiles > 0
+}
+
+func (tr *syncRunnerUploadTracker) onProgress(p copy2.FolderSyncProgress) {
+	if !hasSyncRunnerTransferProgress(p) {
+		return
+	}
+	t, created := tr.ensureTask(p)
+	if !created {
+		t.UpdateProgress(p.BytesTransferred, p.TotalBytes, p.SpeedBps, p.Percent)
+	}
+
+	tr.mu.Lock()
+	now := time.Now()
+	if (p.Phase == "transferring" || p.Phase == "scanning") && p.Phase == tr.lastHostPhase && p.Percent < 100 && now.Sub(tr.lastHostEmit) < 400*time.Millisecond {
+		tr.mu.Unlock()
+		return
+	}
+	tr.lastHostEmit = now
+	tr.lastHostPhase = p.Phase
+	tr.mu.Unlock()
+
+	broadcastHostEvent("host/upload-progress", sockr.Msg{
+		"event":           "host/upload-progress",
+		"upload_id":       tr.uploadID,
+		"hostname":        tr.req.DstHostname,
+		"account_title":   tr.req.DstTitle,
+		"folder_id":       tr.req.DstFolderID,
+		"src_hostname":    tr.req.SrcHostname,
+		"src_title":       tr.req.SrcTitle,
+		"src_folder_name": tr.folderLabel,
+		"filePath":        tr.virtualPath,
+		"file_name":       fmt.Sprintf("%s (%d/%d files · %s)", tr.folderLabel, p.CompletedFiles+p.UpdatedFiles+p.SkippedFiles, p.TotalFiles, p.Phase),
+		"uploaded":        p.BytesTransferred,
+		"total":           p.TotalBytes,
+		"speed":           p.SpeedBps,
+		"percent":         p.Percent,
+		"status":          "UPLOADING",
+	})
+	broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
+}
+
+func (tr *syncRunnerUploadTracker) ensureTask(p copy2.FolderSyncProgress) (*HostUploadTask, bool) {
+	tr.mu.Lock()
+	if tr.uploadTask != nil {
+		t := tr.uploadTask
+		tr.mu.Unlock()
+		return t, false
+	}
+	now := time.Now()
+	t := &HostUploadTask{
+		ID:            tr.uploadID,
+		Hostname:      tr.req.DstHostname,
+		AccountTitle:  tr.req.DstTitle,
+		Name:          fmt.Sprintf("%s (Task Runner)", tr.folderLabel),
+		FilePath:      tr.virtualPath,
+		FolderID:      tr.req.DstFolderID,
+		SrcHostname:   tr.req.SrcHostname,
+		SrcTitle:      tr.req.SrcTitle,
+		SrcFolderName: tr.folderLabel,
+		Status:        "UPLOADING",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Ctx:           tr.runCtx,
+		Cancel:        tr.runCancel,
+	}
+	t.UpdateProgress(p.BytesTransferred, p.TotalBytes, p.SpeedBps, p.Percent)
+	tr.uploadTask = t
+	tr.lastHostEmit = now
+	tr.lastHostPhase = p.Phase
+	tr.mu.Unlock()
+
+	activeUploads.Store(tr.uploadID, t)
+	saveHostUploadTask(t)
+
+	broadcastHostEvent("host/upload-progress", sockr.Msg{
+		"event":           "host/upload-progress",
+		"upload_id":       tr.uploadID,
+		"hostname":        tr.req.DstHostname,
+		"account_title":   tr.req.DstTitle,
+		"folder_id":       tr.req.DstFolderID,
+		"src_hostname":    tr.req.SrcHostname,
+		"src_title":       tr.req.SrcTitle,
+		"src_folder_name": tr.folderLabel,
+		"filePath":        tr.virtualPath,
+		"file_name":       t.Name,
+		"uploaded":        p.BytesTransferred,
+		"total":           p.TotalBytes,
+		"speed":           p.SpeedBps,
+		"percent":         p.Percent,
+		"status":          "UPLOADING",
+		"createdAt":       t.CreatedAt.Format(time.RFC3339),
+	})
+	broadcastUploadTaskProgressThrottled(0)
+	return t, true
+}
+
+func (tr *syncRunnerUploadTracker) finalize(summary *copy2.FolderSyncSummary, err error) {
+	if tr.uploadTask == nil {
+		return
+	}
+	if err != nil {
+		if tr.runCtx.Err() != nil {
+			_, cancelFn, _, _, _, _ := tr.uploadTask.MarkCancelled()
+			if cancelFn != nil {
+				cancelFn()
+			}
+			saveHostUploadTask(tr.uploadTask)
+			pruneFinishedHostUploads()
+			broadcastHostEvent("host/upload-cancelled", sockr.Msg{
+				"event":     "host/upload-cancelled",
+				"upload_id": tr.uploadID,
+				"hostname":  tr.req.DstHostname,
+				"filePath":  tr.virtualPath,
+			})
+		} else {
+			tr.uploadTask.MarkFailed(err.Error())
+			saveHostUploadTask(tr.uploadTask)
+			pruneFinishedHostUploads()
+			broadcastHostEvent("host/upload-error", sockr.Msg{
+				"event":     "host/upload-error",
+				"upload_id": tr.uploadID,
+				"hostname":  tr.req.DstHostname,
+				"filePath":  tr.virtualPath,
+				"message":   err.Error(),
+			})
+		}
+		broadcastUploadTaskProgressThrottled(0)
+		return
+	}
+
+	compactSummary := compactFolderSyncSummary(summary)
+	if compactSummary != nil {
+		tr.uploadTask.UpdateProgress(compactSummary.BytesTransferred, compactSummary.TotalBytes, 0, 100)
+	}
+	tr.uploadTask.MarkCompleted(compactSummary)
+	saveHostUploadTask(tr.uploadTask)
+	pruneFinishedHostUploads()
+	broadcastHostEvent("host/upload-complete", sockr.Msg{
+		"event":     "host/upload-complete",
+		"upload_id": tr.uploadID,
+		"hostname":  tr.req.DstHostname,
+		"filePath":  tr.virtualPath,
+		"result":    compactSummary,
+	})
+	broadcastUploadTaskProgressThrottled(0)
 }
 
 // StartSyncRunner starts the background folder-watch sync scheduler loop.

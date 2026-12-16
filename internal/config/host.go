@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"uploaderplus/pkg/logger"
 )
@@ -58,24 +59,41 @@ func SetHostConfigPath(path string) {
 	hostConfig = nil
 }
 
+func cloneServiceConfig(s ServiceConfig) ServiceConfig {
+	return ServiceConfig{
+		UploadURL: s.UploadURL,
+		Upload:    slices.Clone(s.Upload),
+	}
+}
+
 // deepCopyHostsConfig creates an isolated, deep clone of HostsConfig to prevent slice sharing.
 func deepCopyHostsConfig(src *HostsConfig) *HostsConfig {
 	if src == nil {
 		return nil
 	}
-	data, err := json.Marshal(src)
-	if err != nil {
-		logger.Errorf("[Config] deepCopyHostsConfig: json.Marshal failed: %v", err)
-		copy := *src
-		return &copy
+	return &HostsConfig{
+		Doodstream:   cloneServiceConfig(src.Doodstream),
+		Streamtape:   cloneServiceConfig(src.Streamtape),
+		GoogleDrive:  cloneServiceConfig(src.GoogleDrive),
+		OneDrive:     cloneServiceConfig(src.OneDrive),
+		Dropbox:      cloneServiceConfig(src.Dropbox),
+		CloudflareR2: cloneServiceConfig(src.CloudflareR2),
+		NetStorage:   cloneServiceConfig(src.NetStorage),
+		S3:           cloneServiceConfig(src.S3),
+		Cloudinary:   cloneServiceConfig(src.Cloudinary),
+		PCloud:       cloneServiceConfig(src.PCloud),
+		ProtonDrive:  cloneServiceConfig(src.ProtonDrive),
+		Storj:        cloneServiceConfig(src.Storj),
+		PikPak:       cloneServiceConfig(src.PikPak),
+		PikPakShare:  cloneServiceConfig(src.PikPakShare),
+		Mega:         cloneServiceConfig(src.Mega),
+		Terabox:      cloneServiceConfig(src.Terabox),
+		Mixdrop:      cloneServiceConfig(src.Mixdrop),
+		Lulustream:   cloneServiceConfig(src.Lulustream),
+		VOE:          cloneServiceConfig(src.VOE),
+		FTP:          cloneServiceConfig(src.FTP),
+		Telegram:     cloneServiceConfig(src.Telegram),
 	}
-	var clone HostsConfig
-	if err := json.Unmarshal(data, &clone); err != nil {
-		logger.Errorf("[Config] deepCopyHostsConfig: json.Unmarshal failed: %v", err)
-		copy := *src
-		return &copy
-	}
-	return &clone
 }
 
 func ensureServiceDefault(svc *ServiceConfig, defaultURL string) {

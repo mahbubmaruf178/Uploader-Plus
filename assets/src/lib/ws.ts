@@ -1,6 +1,7 @@
 import type { WSGroupRouter, WSResponse } from "@/types/app";
 
 const MAX_QUEUE_SIZE = 100;
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000] as const;
 
 interface PendingRequest {
   reqId: string;
@@ -18,11 +19,12 @@ class WebSocketEventHandler {
   groups: Record<string, WSGroupRouter> = {};
   socket: WebSocket | null = null;
   queue: Array<[string, any, string?]> = [];
-  activeSubscriptions = new Set<string>();
+  activeSubscriptions = new Map<string, number>();
   _manualClose = false;
   _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   _connSeq = 0;
   _failedConnects = 0;
+  _reconnectAttempt = 0;
   _reqCounter = 0;
   _pendingRequests = new Map<string, PendingRequest>();
   _customHost: string | null = null;
@@ -84,6 +86,7 @@ class WebSocketEventHandler {
     this._customPort = port && port > 0 && port <= 65535 ? Math.floor(port) : null;
     if (this._customHost) window.__UP_SERVER_HOST__ = this._customHost;
     if (this._customPort) window.__UP_SERVER_PORT__ = this._customPort;
+    this._reconnectAttempt = 0;
     this.connect();
   }
 
@@ -133,6 +136,7 @@ class WebSocketEventHandler {
     this._manualClose = true;
     this._clearReconnectTimer();
     this._failedConnects = 0;
+    this._reconnectAttempt = 0;
     this.queue = [];
     if (this.socket) {
       const prev = this.socket;
@@ -147,11 +151,17 @@ class WebSocketEventHandler {
     this._clearReconnectTimer();
     if (this._manualClose) return;
     if (window.__UP_AUTH_REQUIRED__ && !window.__UP_SESSION_TOKEN__ && !window.__UP_AUTHENTICATED__) return;
-    this.addMessage("WebSocket connection closed. Reconnecting in 1s...", "warn");
+    const delayMs =
+      RECONNECT_BACKOFF_MS[Math.min(this._reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)];
+    this._reconnectAttempt += 1;
+    this.addMessage(
+      `WebSocket connection closed. Reconnecting in ${delayMs / 1000}s...`,
+      "warn"
+    );
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
       if (!this._manualClose) this.connect();
-    }, 1000);
+    }, delayMs);
   }
 
   async _verifyAuthBeforeReconnect(closedSock: WebSocket) {
@@ -168,6 +178,7 @@ class WebSocketEventHandler {
           this._manualClose = true;
           this._clearReconnectTimer();
           this._failedConnects = 0;
+          this._reconnectAttempt = 0;
           this.queue = [];
           this._failAllPending("Session expired");
           this._emit("ws/auth-expired");
@@ -210,9 +221,10 @@ class WebSocketEventHandler {
       if (this.socket !== sock) return;
       sockOpened = true;
       this._failedConnects = 0;
+      this._reconnectAttempt = 0;
       this.addMessage("WebSocket connection opened.", "info");
 
-      for (const topic of this.activeSubscriptions) {
+      for (const topic of this.activeSubscriptions.keys()) {
         this.send("subscribe", { topic });
       }
 
@@ -436,14 +448,23 @@ class WebSocketEventHandler {
 
   subscribe(topic: string) {
     if (!topic) return;
-    this.activeSubscriptions.add(topic);
-    this.send("subscribe", { topic });
+    const count = this.activeSubscriptions.get(topic) ?? 0;
+    this.activeSubscriptions.set(topic, count + 1);
+    if (count === 0) {
+      this.send("subscribe", { topic });
+    }
   }
 
   unsubscribe(topic: string) {
     if (!topic) return;
-    this.activeSubscriptions.delete(topic);
-    this.send("unsubscribe", { topic });
+    const count = this.activeSubscriptions.get(topic) ?? 0;
+    if (count <= 0) return;
+    if (count === 1) {
+      this.activeSubscriptions.delete(topic);
+      this.send("unsubscribe", { topic });
+    } else {
+      this.activeSubscriptions.set(topic, count - 1);
+    }
   }
 
   send(eventType: string, data?: any) {

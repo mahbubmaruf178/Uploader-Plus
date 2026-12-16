@@ -27,6 +27,8 @@ const (
 	defaultLulustreamBaseURL = "https://api.lulustream.com/api"
 )
 
+var reLulustreamFileCode = regexp.MustCompile(`"(?:file_code|filecode|code)"\s*:\s*"([a-zA-Z0-9_-]+)"`)
+
 type LulustreamFolder struct {
 	Name  string `json:"name"`
 	Code  string `json:"code"`
@@ -402,7 +404,65 @@ func (l *LulustreamManager) UploadFileFromFileWithContext(ctx context.Context, f
 	return result, nil
 }
 
+type lulustreamUploadItem struct {
+	FileCode   string `json:"file_code"`
+	Filecode   string `json:"filecode"`
+	Code       string `json:"code"`
+	FileStatus string `json:"file_status"`
+	URL        string `json:"url"`
+	Link       string `json:"link"`
+}
+
+func (it lulustreamUploadItem) resolveCode() string {
+	if it.FileCode != "" {
+		return it.FileCode
+	}
+	if it.Filecode != "" {
+		return it.Filecode
+	}
+	return it.Code
+}
+
+func (it lulustreamUploadItem) resolveURL() string {
+	if it.URL != "" {
+		return it.URL
+	}
+	return it.Link
+}
+
 func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
+	uploadURL, sessID, err := l.fetchUploadServer(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: os.Open failed: %v", err)
+		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
+	}
+	defer file.Close()
+
+	stat, err := file.Stat()
+	if err != nil {
+		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: file.Stat failed: %v", err)
+		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
+	}
+	fileSize := stat.Size()
+	filename := filepath.Base(filePath)
+
+	progressReader, totalSize, contentType := buildLulustreamMultipartBody(file, fileSize, filename, l.APIKey, sessID, folderID, progressFn)
+
+	logger.Infof("[Lulustream] Starting streaming upload for %s (%.2f MB)...", filename, float64(fileSize)/1024/1024)
+	statusCode, respBody, err := l.executeLulustreamStreamUpload(ctx, uploadURL, contentType, totalSize, progressReader)
+	if err != nil {
+		return nil, err
+	}
+
+	return l.parseLulustreamUploadResponse(ctx, uploadURL, statusCode, respBody, filename, folderID)
+}
+
+func (l *LulustreamManager) fetchUploadServer(ctx context.Context) (string, string, error) {
 	baseURL := fmt.Sprintf("%s/upload/server", defaultLulustreamBaseURL)
 	resp, err := requests.Get(baseURL, requests.Params{
 		Params: map[string]string{
@@ -412,7 +472,7 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 	})
 	if err != nil {
 		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: requests.Get failed: %v", err)
-		return nil, fmt.Errorf("failed to fetch lulustream upload server URL: %w", err)
+		return "", "", fmt.Errorf("failed to fetch lulustream upload server URL: %w", err)
 	}
 
 	var apiResp struct {
@@ -442,35 +502,27 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 				apiResp.SessID = structResp.Result.SessID
 			}
 		} else {
-			return nil, fmt.Errorf("failed to parse lulustream upload server response: %w", err)
+			return "", "", fmt.Errorf("failed to parse lulustream upload server response: %w", err)
 		}
 	}
 
 	if apiResp.Status != 200 {
-		return nil, fmt.Errorf("lulustream API error: %s", apiResp.Msg)
+		return "", "", fmt.Errorf("lulustream API error: %s", apiResp.Msg)
 	}
 
 	uploadURL := strings.TrimSpace(apiResp.Result)
 	if uploadURL == "" {
-		return nil, fmt.Errorf("empty upload URL returned by lulustream")
+		return "", "", fmt.Errorf("empty upload URL returned by lulustream")
 	}
+	return uploadURL, strings.TrimSpace(apiResp.SessID), nil
+}
 
-	file, err := os.Open(filePath)
-	if err != nil {
-		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: os.Open failed: %v", err)
-		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
-	}
-	defer file.Close()
-
-	stat, err := file.Stat()
-	if err != nil {
-		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: file.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
-	}
-	fileSize := stat.Size()
-	filename := filepath.Base(filePath)
-
-	sessID := strings.TrimSpace(apiResp.SessID)
+func buildLulustreamMultipartBody(
+	file *os.File,
+	fileSize int64,
+	filename, apiKey, sessID, folderID string,
+	progressFn config.HostUploadProgressFunc,
+) (*progress.HostProgressReader, int64, string) {
 	cleanFolder := strings.TrimSpace(folderID)
 	if cleanFolder == "/" || cleanFolder == "0" || cleanFolder == "root" {
 		cleanFolder = ""
@@ -478,7 +530,7 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 
 	var tempBuffer bytes.Buffer
 	tempWriter := multipart.NewWriter(&tempBuffer)
-	_ = tempWriter.WriteField("key", l.APIKey)
+	_ = tempWriter.WriteField("key", apiKey)
 	if sessID != "" {
 		_ = tempWriter.WriteField("sess_id", sessID)
 	}
@@ -492,7 +544,6 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 	headerBytes := bufBytes[:headerSize]
 	footerBytes := bufBytes[headerSize:]
 	totalSize := int64(len(headerBytes)) + fileSize + int64(len(footerBytes))
-	contentType := tempWriter.FormDataContentType()
 
 	bodyReader := io.MultiReader(
 		bytes.NewReader(headerBytes),
@@ -500,7 +551,7 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		bytes.NewReader(footerBytes),
 	)
 
-	progress := &progress.HostProgressReader{
+	progressReader := &progress.HostProgressReader{
 		HostName:   "Lulustream",
 		Reader:     bodyReader,
 		Total:      totalSize,
@@ -508,132 +559,108 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		LastReport: time.Now(),
 		ProgressFn: progressFn,
 	}
+	return progressReader, totalSize, tempWriter.FormDataContentType()
+}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, progress)
+func (l *LulustreamManager) executeLulustreamStreamUpload(
+	ctx context.Context,
+	uploadURL, contentType string,
+	totalSize int64,
+	body io.Reader,
+) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, body)
 	if err != nil {
 		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
-		return nil, fmt.Errorf("failed to create lulustream upload request: %w", err)
+		return 0, nil, fmt.Errorf("failed to create lulustream upload request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", contentType)
 	req.ContentLength = totalSize
 
 	client := &http.Client{Timeout: 0}
-	logger.Infof("[Lulustream] Starting streaming upload for %s (%.2f MB)...", filename, float64(fileSize)/1024/1024)
-
 	uploadResp, err := client.Do(req)
 	if err != nil {
 		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: client.Do failed: %v", err)
-		return nil, fmt.Errorf("lulustream upload request error: %w", err)
+		return 0, nil, fmt.Errorf("lulustream upload request error: %w", err)
 	}
 	defer uploadResp.Body.Close()
 
 	respBody, err := io.ReadAll(uploadResp.Body)
 	if err != nil {
 		logger.Errorf("[LuluStream] LulustreamManager.uploadStreamOnce: io.ReadAll failed: %v", err)
-		return nil, fmt.Errorf("failed to read lulustream upload response: %w", err)
+		return 0, nil, fmt.Errorf("failed to read lulustream upload response: %w", err)
 	}
 
 	logger.Infof("[Lulustream] Upload response body: %s", string(respBody))
-
 	if pacer.IsTransientHTTPStatus(uploadResp.StatusCode) {
-		return nil, fmt.Errorf("lulustream transient HTTP %d: %s", uploadResp.StatusCode, string(respBody))
+		return uploadResp.StatusCode, respBody, fmt.Errorf("lulustream transient HTTP %d: %s", uploadResp.StatusCode, string(respBody))
 	}
+	return uploadResp.StatusCode, respBody, nil
+}
 
-	type luluItem struct {
-		FileCode   string `json:"file_code"`
-		Filecode   string `json:"filecode"`
-		Code       string `json:"code"`
-		FileStatus string `json:"file_status"`
-		URL        string `json:"url"`
-		Link       string `json:"link"`
-	}
-
-	getCode := func(it luluItem) string {
-		if it.FileCode != "" {
-			return it.FileCode
-		}
-		if it.Filecode != "" {
-			return it.Filecode
-		}
-		return it.Code
-	}
-
-	var extractedCode string
-	var extractedURL string
-
+func extractLulustreamFileCode(respBody []byte) (string, string) {
 	// 1. Try parsing bare JSON array: [{"file_code": "...", "file_status": "OK"}]
-	var bareArray []luluItem
+	var bareArray []lulustreamUploadItem
 	if err := json.Unmarshal(respBody, &bareArray); err == nil && len(bareArray) > 0 {
 		for _, it := range bareArray {
-			if c := getCode(it); c != "" {
-				extractedCode = c
-				extractedURL = it.URL
-				if extractedURL == "" {
-					extractedURL = it.Link
-				}
-				break
+			if c := it.resolveCode(); c != "" {
+				return c, it.resolveURL()
 			}
 		}
 	}
 
 	// 2. Try parsing wrapped JSON object: {"status": 200, "msg": "OK", "result": [...]}
-	if extractedCode == "" {
-		var luluObj struct {
-			Status any        `json:"status"`
-			Msg    string     `json:"msg"`
-			Result []luluItem `json:"result"`
-			Files  []luluItem `json:"files"`
+	var luluObj struct {
+		Status any                    `json:"status"`
+		Msg    string                 `json:"msg"`
+		Result []lulustreamUploadItem `json:"result"`
+		Files  []lulustreamUploadItem `json:"files"`
+	}
+	if err := json.Unmarshal(respBody, &luluObj); err == nil {
+		items := luluObj.Result
+		if len(items) == 0 {
+			items = luluObj.Files
 		}
-		if err := json.Unmarshal(respBody, &luluObj); err == nil {
-			items := luluObj.Result
-			if len(items) == 0 {
-				items = luluObj.Files
-			}
-			for _, it := range items {
-				if c := getCode(it); c != "" {
-					extractedCode = c
-					extractedURL = it.URL
-					if extractedURL == "" {
-						extractedURL = it.Link
-					}
-					break
-				}
+		for _, it := range items {
+			if c := it.resolveCode(); c != "" {
+				return c, it.resolveURL()
 			}
 		}
 	}
 
 	// 3. Try parsing wrapped single object: {"result": {"file_code": "..."}}
-	if extractedCode == "" {
-		var singleObj struct {
-			Result luluItem `json:"result"`
-		}
-		if err := json.Unmarshal(respBody, &singleObj); err == nil {
-			if c := getCode(singleObj.Result); c != "" {
-				extractedCode = c
-				extractedURL = singleObj.Result.URL
-			}
+	var singleObj struct {
+		Result lulustreamUploadItem `json:"result"`
+	}
+	if err := json.Unmarshal(respBody, &singleObj); err == nil {
+		if c := singleObj.Result.resolveCode(); c != "" {
+			return c, singleObj.Result.URL
 		}
 	}
 
 	// 4. Try parsing top-level flat object: {"file_code": "..."}
-	if extractedCode == "" {
-		var topItem luluItem
-		if err := json.Unmarshal(respBody, &topItem); err == nil {
-			if c := getCode(topItem); c != "" {
-				extractedCode = c
-				extractedURL = topItem.URL
-			}
+	var topItem lulustreamUploadItem
+	if err := json.Unmarshal(respBody, &topItem); err == nil {
+		if c := topItem.resolveCode(); c != "" {
+			return c, topItem.URL
 		}
 	}
 
 	// 5. Fallback regex search for file_code or filecode
-	if extractedCode == "" {
-		re := regexp.MustCompile(`"(?:file_code|filecode|code)"\s*:\s*"([a-zA-Z0-9_-]+)"`)
-		if matches := re.FindSubmatch(respBody); len(matches) > 1 {
-			extractedCode = string(matches[1])
-		}
+	if matches := reLulustreamFileCode.FindSubmatch(respBody); len(matches) > 1 {
+		return string(matches[1]), ""
 	}
+	return "", ""
+}
+
+func (l *LulustreamManager) parseLulustreamUploadResponse(
+	ctx context.Context,
+	uploadURL string,
+	statusCode int,
+	respBody []byte,
+	filename, folderID string,
+) (any, error) {
+	extractedCode, extractedURL := extractLulustreamFileCode(respBody)
 
 	// 6. If no filecode was returned in the upload response, check if the file was already uploaded
 	// (LuluStream duplicate upload detection returns {"msg": "OK", "status": 200, "files": []})
@@ -654,9 +681,7 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		if videoURL == "" {
 			videoURL = "https://luluvid.com/" + extractedCode
 		}
-
 		logger.Infof("[Lulustream] Upload complete! Filecode=%s URL=%s", extractedCode, videoURL)
-
 		return map[string]any{
 			"filecode":  extractedCode,
 			"file_code": extractedCode,
@@ -675,11 +700,11 @@ func (l *LulustreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		errMsg = errObj.Error
 	}
 	if errMsg != "" && errMsg != "OK" {
-		logger.AuditAPIError("lulustream", uploadURL, uploadResp.StatusCode, respBody, fmt.Errorf("%s", errMsg))
+		logger.AuditAPIError("lulustream", uploadURL, statusCode, respBody, fmt.Errorf("%s", errMsg))
 		return nil, fmt.Errorf("lulustream upload failed: %s", errMsg)
 	}
 
-	logger.AuditAPIError("lulustream", uploadURL, uploadResp.StatusCode, respBody, fmt.Errorf("no filecode returned"))
+	logger.AuditAPIError("lulustream", uploadURL, statusCode, respBody, fmt.Errorf("no filecode returned"))
 	return nil, fmt.Errorf("lulustream upload failed to return filecode: %s", string(respBody))
 }
 

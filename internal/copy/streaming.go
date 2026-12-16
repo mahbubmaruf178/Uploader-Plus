@@ -31,166 +31,186 @@ func OpenHostDownloadStream(ctx context.Context, req CopyFileRequest) (io.ReadCl
 	if err := checkSourceDownloadSupported(normHost); err != nil {
 		return nil, -1, err
 	}
-
-	// Only allow raw req.DownloadURL shortcut for unrecognized/custom hosts (never bypass provider APIs or fetch HTML viewer pages).
 	if _, isRegistered := host_regiester.GetDriverInfo(normHost); !isRegistered {
-		if strings.HasPrefix(req.DownloadURL, "http://") || strings.HasPrefix(req.DownloadURL, "https://") {
-			if isWebViewerURL(req.DownloadURL) {
-				return nil, -1, fmt.Errorf("%w: %s URL is a web viewer page, not a direct file", ErrHostDownloadNotSupported, req.SrcHostname)
-			}
-			return openHTTPStream(ctx, http.MethodGet, req.DownloadURL, nil, req.FileName, req.SrcHostname)
-		}
-		return nil, -1, fmt.Errorf("%w: %s", ErrHostDownloadNotSupported, req.SrcHostname)
+		return openUnregisteredDownloadStream(ctx, req)
 	}
-
 	cfg, err := host_regiester.GetAccountConfig(normHost, req.SrcTitle)
 	if err != nil {
 		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: host_regiester.GetAccountConfig failed: %v", err)
 		return nil, -1, err
 	}
+	return openRegisteredDownloadStream(ctx, normHost, cfg, req)
+}
 
+func openUnregisteredDownloadStream(ctx context.Context, req CopyFileRequest) (io.ReadCloser, int64, error) {
+	if strings.HasPrefix(req.DownloadURL, "http://") || strings.HasPrefix(req.DownloadURL, "https://") {
+		if isWebViewerURL(req.DownloadURL) {
+			return nil, -1, fmt.Errorf("%w: %s URL is a web viewer page, not a direct file", ErrHostDownloadNotSupported, req.SrcHostname)
+		}
+		return openHTTPStream(ctx, http.MethodGet, req.DownloadURL, nil, req.FileName, req.SrcHostname)
+	}
+	return nil, -1, fmt.Errorf("%w: %s", ErrHostDownloadNotSupported, req.SrcHostname)
+}
+
+func openRegisteredDownloadStream(ctx context.Context, normHost string, cfg *host_regiester.UploadConfig, req CopyFileRequest) (io.ReadCloser, int64, error) {
 	switch normHost {
 	case "google_drive":
-		mgr := host_regiester.NewGoogleDriveManager(*cfg)
-		tok, err := mgr.GetAccessToken(ctx)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.GetAccessToken failed: %v", err)
-			return nil, -1, err
-		}
-		dlURL := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?alt=media&supportsAllDrives=true", url.PathEscape(req.FileID))
-		return openHTTPStream(ctx, http.MethodGet, dlURL, map[string]string{
-			"Authorization": "Bearer " + tok,
-		}, req.FileName, normHost)
-
+		return openGoogleDriveDownloadStream(ctx, cfg, req, normHost)
 	case "onedrive":
-		mgr := host_regiester.NewOneDriveManager(*cfg)
-		tok, err := mgr.GetAccessToken(ctx)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.GetAccessToken failed: %v", err)
-			return nil, -1, err
-		}
-		dlURL := fmt.Sprintf("%s/items/%s/content", mgr.DriveBaseURL(), url.PathEscape(req.FileID))
-		return openHTTPStream(ctx, http.MethodGet, dlURL, map[string]string{
-			"Authorization": "Bearer " + tok,
-		}, req.FileName, normHost)
-
+		return openOneDriveDownloadStream(ctx, cfg, req, normHost)
 	case "dropbox":
-		mgr := host_regiester.NewDropboxManager(cfg)
-		tok, err := mgr.GetAccessToken(ctx)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.GetAccessToken failed: %v", err)
-			return nil, -1, err
-		}
-		dbxPath := mgr.NormalizeDropboxPath(req.FileID)
-		argBytes, _ := json.Marshal(map[string]string{"path": dbxPath})
-		return openHTTPStream(ctx, http.MethodPost, dropbox.DropboxContentBaseURL+"/files/download", map[string]string{
-			"Authorization":   "Bearer " + tok,
-			"Dropbox-API-Arg": string(argBytes),
-		}, req.FileName, normHost)
-
+		return openDropboxDownloadStream(ctx, cfg, req, normHost)
 	case "cloudflare_r2", "s3", "storj":
-		r2 := newS3FamilyManager(req.SrcHostname, cfg)
-		if err := r2.ValidateConfig(); err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: r2.ValidateConfig failed: %v", err)
-			return nil, -1, err
-		}
-		bucket, key := r2.ResolveLocation(req.FileID)
-		if bucket == "" || key == "" {
-			if (strings.HasPrefix(req.DownloadURL, "http://") || strings.HasPrefix(req.DownloadURL, "https://")) && !isWebViewerURL(req.DownloadURL) {
-				return openHTTPStream(ctx, http.MethodGet, req.DownloadURL, nil, req.FileName, normHost)
-			}
-			return nil, -1, fmt.Errorf("%s file path %q must include bucket and object key", req.SrcHostname, req.FileID)
-		}
-		objURL := fmt.Sprintf("%s/%s/%s", r2.Endpoint, url.PathEscape(bucket), r2.EscapeS3KeyPath(key))
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, objURL, nil)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: http.NewRequestWithContext failed: %v", err)
-			return nil, -1, err
-		}
-		r2.SignR2Request(httpReq, cloudflarer2.R2UnsignedPayloadHash)
-		resp, err := r2.Client.Do(httpReq)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: r2.Client.Do failed: %v", err)
-			return nil, -1, err
-		}
-		validatedBody, vErr := validateDownloadResponse(resp, req.FileName, normHost)
-		if vErr != nil {
-			return nil, -1, vErr
-		}
-		return validatedBody, resp.ContentLength, nil
-
+		return openS3FamilyDownloadStream(ctx, cfg, req, normHost)
 	case "streamtape":
-		directURL, err := resolveStreamtapeDirectDownloadURL(ctx, cfg, req)
-		if err != nil {
-			return nil, -1, err
-		}
-		return openHTTPStream(ctx, http.MethodGet, directURL, nil, req.FileName, normHost)
-
+		return openStreamtapeDownloadStream(ctx, cfg, req, normHost)
 	case "pikpak", "pikpak_share":
-		dlLink, ua, err := resolvePikPakDirectDownloadURL(ctx, cfg, req)
-		if err != nil {
-			return nil, -1, err
-		}
-		return openHTTPStream(ctx, http.MethodGet, dlLink, map[string]string{
-			"User-Agent": ua,
-		}, req.FileName, normHost)
-
+		return openPikPakDownloadStream(ctx, cfg, req, normHost)
 	case "pcloud":
-		mgr := host_regiester.NewPCloudManager(cfg)
-		authQ, err := mgr.ResolveAuthQuery(ctx)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.ResolveAuthQuery failed: %v", err)
-			return nil, -1, err
-		}
-		numFileID, err := pcloud.ParsePCloudNumericFileID(req.FileID)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: pcloud.ParsePCloudNumericFileID failed: %v", err)
-			return nil, -1, err
-		}
-		authQ.Set("fileid", strconv.FormatInt(numFileID, 10))
-		linkAPI := fmt.Sprintf("https://%s/getfilelink?%s", mgr.Hostname, authQ.Encode())
-		resp, err := mgr.Client.Get(linkAPI)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.Client.Get failed: %v", err)
-			return nil, -1, err
-		}
-		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		var flRes struct {
-			Result int      `json:"result"`
-			Hosts  []string `json:"hosts"`
-			Path   string   `json:"path"`
-		}
-		if err := json.Unmarshal(body, &flRes); err != nil || flRes.Result != 0 || len(flRes.Hosts) == 0 {
-			return nil, -1, fmt.Errorf("pcloud link failed")
-		}
-		directURL := fmt.Sprintf("https://%s%s", flRes.Hosts[0], flRes.Path)
-		return openHTTPStream(ctx, http.MethodGet, directURL, nil, req.FileName, normHost)
-
+		return openPCloudDownloadStream(ctx, cfg, req, normHost)
 	case "cloudinary":
-		if (strings.HasPrefix(req.DownloadURL, "http://") || strings.HasPrefix(req.DownloadURL, "https://")) && !isWebViewerURL(req.DownloadURL) {
-			return openHTTPStream(ctx, http.MethodGet, req.DownloadURL, nil, req.FileName, normHost)
-		}
-		mgr := host_regiester.NewCloudinaryManager(cfg)
-		if err := mgr.ValidateConfig(); err != nil {
-			logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.ValidateConfig failed: %v", err)
-			return nil, -1, err
-		}
-		resType, pubID := cloudinary.SplitCloudinaryResourceID(req.FileID)
-		directURL := fmt.Sprintf("https://res.cloudinary.com/%s/%s/upload/%s", url.PathEscape(mgr.CloudName), resType, pubID)
-		return openHTTPStream(ctx, http.MethodGet, directURL, nil, req.FileName, normHost)
-
+		return openCloudinaryDownloadStream(ctx, cfg, req, normHost)
 	case "telegram":
-		mgr := host_regiester.NewTelegramManager(*cfg)
-		return mgr.OpenDownloadStream(ctx, req.FileID)
-
+		return host_regiester.NewTelegramManager(*cfg).OpenDownloadStream(ctx, req.FileID)
 	case "protondrive":
-		mgr := host_regiester.NewProtonDriveManager(cfg)
-		return mgr.OpenDownloadStream(ctx, req.FileID)
-
+		return host_regiester.NewProtonDriveManager(cfg).OpenDownloadStream(ctx, req.FileID)
 	default:
 		return nil, -1, fmt.Errorf("streaming download not supported directly for source host %q", req.SrcHostname)
 	}
+}
+
+func openGoogleDriveDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	tok, err := host_regiester.NewGoogleDriveManager(*cfg).GetAccessToken(ctx)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.GetAccessToken failed: %v", err)
+		return nil, -1, err
+	}
+	dlURL := fmt.Sprintf("https://www.googleapis.com/drive/v3/files/%s?alt=media&supportsAllDrives=true", url.PathEscape(req.FileID))
+	return openHTTPStream(ctx, http.MethodGet, dlURL, map[string]string{"Authorization": "Bearer " + tok}, req.FileName, normHost)
+}
+
+func openOneDriveDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	mgr := host_regiester.NewOneDriveManager(*cfg)
+	tok, err := mgr.GetAccessToken(ctx)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.GetAccessToken failed: %v", err)
+		return nil, -1, err
+	}
+	dlURL := fmt.Sprintf("%s/items/%s/content", mgr.DriveBaseURL(), url.PathEscape(req.FileID))
+	return openHTTPStream(ctx, http.MethodGet, dlURL, map[string]string{"Authorization": "Bearer " + tok}, req.FileName, normHost)
+}
+
+func openDropboxDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	mgr := host_regiester.NewDropboxManager(cfg)
+	tok, err := mgr.GetAccessToken(ctx)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.GetAccessToken failed: %v", err)
+		return nil, -1, err
+	}
+	argBytes, _ := json.Marshal(map[string]string{"path": mgr.NormalizeDropboxPath(req.FileID)})
+	return openHTTPStream(ctx, http.MethodPost, dropbox.DropboxContentBaseURL+"/files/download", map[string]string{
+		"Authorization":   "Bearer " + tok,
+		"Dropbox-API-Arg": string(argBytes),
+	}, req.FileName, normHost)
+}
+
+func openS3FamilyDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	r2 := newS3FamilyManager(req.SrcHostname, cfg)
+	if err := r2.ValidateConfig(); err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: r2.ValidateConfig failed: %v", err)
+		return nil, -1, err
+	}
+	bucket, key := r2.ResolveLocation(req.FileID)
+	if bucket == "" || key == "" {
+		if isDirectHTTPURL(req.DownloadURL) {
+			return openHTTPStream(ctx, http.MethodGet, req.DownloadURL, nil, req.FileName, normHost)
+		}
+		return nil, -1, fmt.Errorf("%s file path %q must include bucket and object key", req.SrcHostname, req.FileID)
+	}
+	return executeS3GetStream(ctx, r2, bucket, key, req.FileName, normHost)
+}
+
+func executeS3GetStream(ctx context.Context, r2 *cloudflarer2.CloudflareR2Manager, bucket, key, fileName, normHost string) (io.ReadCloser, int64, error) {
+	objURL := fmt.Sprintf("%s/%s/%s", r2.Endpoint, url.PathEscape(bucket), r2.EscapeS3KeyPath(key))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, objURL, nil)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: http.NewRequestWithContext failed: %v", err)
+		return nil, -1, err
+	}
+	r2.SignR2Request(httpReq, cloudflarer2.R2UnsignedPayloadHash)
+	resp, err := r2.Client.Do(httpReq)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: r2.Client.Do failed: %v", err)
+		return nil, -1, err
+	}
+	validatedBody, vErr := validateDownloadResponse(resp, fileName, normHost)
+	if vErr != nil {
+		return nil, -1, vErr
+	}
+	return validatedBody, resp.ContentLength, nil
+}
+
+func openStreamtapeDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	directURL, err := resolveStreamtapeDirectDownloadURL(ctx, cfg, req)
+	if err != nil {
+		return nil, -1, err
+	}
+	return openHTTPStream(ctx, http.MethodGet, directURL, nil, req.FileName, normHost)
+}
+
+func openPikPakDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	dlLink, ua, err := resolvePikPakDirectDownloadURL(ctx, cfg, req)
+	if err != nil {
+		return nil, -1, err
+	}
+	return openHTTPStream(ctx, http.MethodGet, dlLink, map[string]string{"User-Agent": ua}, req.FileName, normHost)
+}
+
+func openPCloudDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	mgr := host_regiester.NewPCloudManager(cfg)
+	authQ, err := mgr.ResolveAuthQuery(ctx)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.ResolveAuthQuery failed: %v", err)
+		return nil, -1, err
+	}
+	numFileID, err := pcloud.ParsePCloudNumericFileID(req.FileID)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: pcloud.ParsePCloudNumericFileID failed: %v", err)
+		return nil, -1, err
+	}
+	authQ.Set("fileid", strconv.FormatInt(numFileID, 10))
+	linkAPI := fmt.Sprintf("https://%s/getfilelink?%s", mgr.Hostname, authQ.Encode())
+	body, err := httpGetMetadataWithLimit(ctx, linkAPI, "OpenHostDownloadStream")
+	if err != nil {
+		return nil, -1, err
+	}
+	var flRes struct {
+		Result int      `json:"result"`
+		Hosts  []string `json:"hosts"`
+		Path   string   `json:"path"`
+	}
+	if err := json.Unmarshal(body, &flRes); err != nil || flRes.Result != 0 || len(flRes.Hosts) == 0 {
+		return nil, -1, fmt.Errorf("pcloud link failed")
+	}
+	return openHTTPStream(ctx, http.MethodGet, fmt.Sprintf("https://%s%s", flRes.Hosts[0], flRes.Path), nil, req.FileName, normHost)
+}
+
+func openCloudinaryDownloadStream(ctx context.Context, cfg *host_regiester.UploadConfig, req CopyFileRequest, normHost string) (io.ReadCloser, int64, error) {
+	if isDirectHTTPURL(req.DownloadURL) {
+		return openHTTPStream(ctx, http.MethodGet, req.DownloadURL, nil, req.FileName, normHost)
+	}
+	mgr := host_regiester.NewCloudinaryManager(cfg)
+	if err := mgr.ValidateConfig(); err != nil {
+		logger.Errorf("[CrossHostCopy] OpenHostDownloadStream: mgr.ValidateConfig failed: %v", err)
+		return nil, -1, err
+	}
+	resType, pubID := cloudinary.SplitCloudinaryResourceID(req.FileID)
+	directURL := fmt.Sprintf("https://res.cloudinary.com/%s/%s/upload/%s", url.PathEscape(mgr.CloudName), resType, pubID)
+	return openHTTPStream(ctx, http.MethodGet, directURL, nil, req.FileName, normHost)
+}
+
+func isDirectHTTPURL(raw string) bool {
+	return (strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://")) && !isWebViewerURL(raw)
 }
 
 func openHTTPStream(ctx context.Context, method, targetURL string, headers map[string]string, fileName, hostLabel string) (io.ReadCloser, int64, error) {
@@ -250,17 +270,31 @@ func UploadStreamToDestination(ctx context.Context, dstHostname, dstTitle string
 	}
 }
 
+func httpGetMetadataWithLimit(ctx context.Context, targetURL, caller string) ([]byte, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] %s: http.NewRequestWithContext failed: %v", caller, err)
+		return nil, err
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] %s: client.Do failed: %v", caller, err)
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+}
+
 func uploadMultipartStreamtape(ctx context.Context, cfg *host_regiester.UploadConfig, stream io.Reader, fileName string, fileSize int64, folderID string, progressCb host_regiester.HostUploadProgressFunc) (any, error) {
 	apiURL := fmt.Sprintf("https://api.streamtape.com/file/ul?login=%s&key=%s", cfg.Username, cfg.APIKey)
 	if folderID != "" {
 		apiURL += "&folder=" + folderID
 	}
-	resp, err := http.Get(apiURL)
+	body, err := httpGetMetadataWithLimit(ctx, apiURL, "uploadMultipartStreamtape")
 	if err != nil {
-		logger.Errorf("[CrossHostCopy] uploadMultipartStreamtape: http.Get failed: %v", err)
 		return nil, err
 	}
-	defer resp.Body.Close()
 
 	var data struct {
 		Status int `json:"status"`
@@ -268,7 +302,7 @@ func uploadMultipartStreamtape(ctx context.Context, cfg *host_regiester.UploadCo
 			URL string `json:"url"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || data.Status != 200 || data.Result.URL == "" {
+	if err := json.Unmarshal(body, &data); err != nil || data.Status != 200 || data.Result.URL == "" {
 		return nil, fmt.Errorf("failed to get streamtape upload URL")
 	}
 
@@ -280,12 +314,10 @@ func uploadMultipartVOE(ctx context.Context, cfg *host_regiester.UploadConfig, s
 	if folderID != "" {
 		apiURL += "&folder_id=" + folderID
 	}
-	resp, err := http.Get(apiURL)
+	body, err := httpGetMetadataWithLimit(ctx, apiURL, "uploadMultipartVOE")
 	if err != nil {
-		logger.Errorf("[CrossHostCopy] uploadMultipartVOE: http.Get failed: %v", err)
 		return nil, err
 	}
-	defer resp.Body.Close()
 
 	var data struct {
 		Success bool `json:"success"`
@@ -293,7 +325,7 @@ func uploadMultipartVOE(ctx context.Context, cfg *host_regiester.UploadConfig, s
 			URL string `json:"url"`
 		} `json:"result"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || !data.Success || data.Result.URL == "" {
+	if err := json.Unmarshal(body, &data); err != nil || !data.Success || data.Result.URL == "" {
 		return nil, fmt.Errorf("failed to get VOE upload URL")
 	}
 
@@ -349,7 +381,7 @@ func uploadHTTPMultipartStream(ctx context.Context, uploadURL, fieldName, fileNa
 	}
 	defer res.Body.Close()
 
-	resBody, _ := io.ReadAll(res.Body)
+	resBody, _ := io.ReadAll(io.LimitReader(res.Body, 16*1024*1024))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("upload HTTP %d: %s", res.StatusCode, string(resBody))
 	}
@@ -469,7 +501,7 @@ func uploadStreamGoogleDrive(ctx context.Context, cfg *host_regiester.UploadConf
 	}
 	defer res.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(res.Body)
+	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, 16*1024*1024))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("Google Drive upload HTTP %d: %s", res.StatusCode, string(bodyBytes))
 	}
@@ -522,7 +554,7 @@ func uploadStreamDropbox(ctx context.Context, cfg *host_regiester.UploadConfig, 
 	}
 	defer res.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(res.Body)
+	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, 16*1024*1024))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("Dropbox upload HTTP %d: %s", res.StatusCode, string(bodyBytes))
 	}
@@ -574,7 +606,7 @@ func uploadStreamOneDrive(ctx context.Context, cfg *host_regiester.UploadConfig,
 	}
 	defer res.Body.Close()
 
-	bodyBytes, _ := io.ReadAll(res.Body)
+	bodyBytes, _ := io.ReadAll(io.LimitReader(res.Body, 16*1024*1024))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("OneDrive upload HTTP %d: %s", res.StatusCode, string(bodyBytes))
 	}

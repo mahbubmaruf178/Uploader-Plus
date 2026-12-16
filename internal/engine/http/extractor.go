@@ -91,6 +91,11 @@ var (
 	reHTMLTitle         = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 	reOGTitle           = regexp.MustCompile(`(?is)<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']`)
 	reOGImage           = regexp.MustCompile(`(?is)<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']`)
+
+	// Quality / filename helpers
+	reQualityNumber        = regexp.MustCompile(`(\d{3,4})`)
+	reURLResolution        = regexp.MustCompile(`(?i)(?:_|/|-|\b)(2160|1440|1080|720|480|360|240)P?(?:_|/|\.|\b)`)
+	reInvalidFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]+`)
 )
 
 // IsSupportedVideoSiteURL checks if a URL belongs to Pornhub or another adult/video streaming site
@@ -134,6 +139,82 @@ func IsSupportedVideoSiteURL(rawURL string) bool {
 	return isPopularVideoSiteHost(host)
 }
 
+type videoExtractorFunc func(ctx context.Context, pageURL string, customHeaders map[string]string) (*VideoExtractResult, error)
+
+type siteExtractorRule struct {
+	contains []string
+	exact    []string
+	suffixes []string
+	extract  videoExtractorFunc
+}
+
+var siteExtractorRules = []siteExtractorRule{
+	{contains: []string{"youtube.com", "youtu.be", "youtube-nocookie.com"}, extract: extractYouTube},
+	{contains: []string{"tiktok.com"}, extract: extractTikTok},
+	{exact: []string{"twitter.com", "x.com"}, suffixes: []string{".twitter.com", ".x.com"}, extract: extractTwitter},
+	{contains: []string{"instagram.com", "instagr.am"}, extract: extractInstagram},
+	{contains: []string{"facebook.com", "fb.watch"}, exact: []string{"fb.com"}, extract: extractFacebook},
+	{contains: []string{"reddit.com", "redd.it"}, extract: extractReddit},
+	{contains: []string{"vimeo.com"}, extract: extractVimeo},
+	{contains: []string{"dailymotion.com", "dai.ly"}, extract: extractDailymotion},
+	{contains: []string{"twitch.tv"}, extract: extractTwitch},
+	{contains: []string{"rumble.com"}, extract: extractRumble},
+	{contains: []string{"streamable.com"}, extract: extractStreamable},
+	{contains: []string{"redgifs.com", "gfycat.com"}, extract: extractRedGifs},
+	{contains: []string{"bilibili.com", "b23.tv"}, extract: extractBilibili},
+	{contains: []string{"xvideos", "xv-ru", "xnxx"}, extract: extractXVideosOrXNXX},
+	{contains: []string{"spankbang"}, extract: extractSpankBang},
+	{contains: []string{"xhamster", "xhwebsite"}, extract: extractXHamster},
+	{contains: []string{"redtube", "youporn", "tube8"}, extract: extractMindGeekSite},
+	{contains: []string{"eporner"}, extract: extractEporner},
+}
+
+func matchesSiteRule(host string, rule siteExtractorRule) bool {
+	for _, s := range rule.contains {
+		if strings.Contains(host, s) {
+			return true
+		}
+	}
+	for _, s := range rule.exact {
+		if host == s {
+			return true
+		}
+	}
+	for _, s := range rule.suffixes {
+		if strings.HasSuffix(host, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractWithSiteRules(ctx context.Context, host, pageURL string, customHeaders map[string]string) *VideoExtractResult {
+	for _, rule := range siteExtractorRules {
+		if matchesSiteRule(host, rule) {
+			if res, err := rule.extract(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
+				return res
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
+func extractPornhubOrFallback(ctx context.Context, pageURL string, customHeaders map[string]string) (*VideoExtractResult, bool, error) {
+	res, err := extractPornhub(ctx, pageURL, customHeaders)
+	if err == nil && res != nil && len(res.Formats) > 0 {
+		return res, true, nil
+	}
+	if fallback, fbErr := tryYtDlpBinaryFallback(ctx, pageURL, customHeaders); fbErr == nil && fallback != nil {
+		return fallback, true, nil
+	}
+	if err != nil {
+		logger.Errorf("[Downloader] ExtractVideoInfo error: %v", err)
+		return nil, true, err
+	}
+	return nil, false, nil
+}
+
 // ExtractVideoInfo extracts direct video stream formats and metadata from popular video platforms
 // (YouTube, TikTok, Twitter/X, Instagram, Facebook, Reddit, Vimeo, Dailymotion, Twitch, Bilibili, Rumble, Streamable, RedGifs)
 // and adult video sites (Pornhub, XVideos, XNXX, xHamster, SpankBang, RedTube, YouPorn, Tube8, Eporner).
@@ -144,109 +225,20 @@ func ExtractVideoInfo(ctx context.Context, pageURL string, customHeaders map[str
 		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
 	host := strings.ToLower(u.Hostname())
-
-	switch {
-	case strings.Contains(host, "youtube.com") || strings.Contains(host, "youtu.be") || strings.Contains(host, "youtube-nocookie.com"):
-		if res, err := extractYouTube(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "tiktok.com"):
-		if res, err := extractTikTok(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case host == "twitter.com" || strings.HasSuffix(host, ".twitter.com") || host == "x.com" || strings.HasSuffix(host, ".x.com"):
-		if res, err := extractTwitter(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "instagram.com") || strings.Contains(host, "instagr.am"):
-		if res, err := extractInstagram(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "facebook.com") || strings.Contains(host, "fb.watch") || host == "fb.com":
-		if res, err := extractFacebook(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "reddit.com") || strings.Contains(host, "redd.it"):
-		if res, err := extractReddit(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "vimeo.com"):
-		if res, err := extractVimeo(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "dailymotion.com") || strings.Contains(host, "dai.ly"):
-		if res, err := extractDailymotion(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "twitch.tv"):
-		if res, err := extractTwitch(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "rumble.com"):
-		if res, err := extractRumble(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "streamable.com"):
-		if res, err := extractStreamable(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "redgifs.com") || strings.Contains(host, "gfycat.com"):
-		if res, err := extractRedGifs(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "bilibili.com") || strings.Contains(host, "b23.tv"):
-		if res, err := extractBilibili(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "pornhub") || strings.Contains(host, "thumbzilla"):
-		res, err := extractPornhub(ctx, pageURL, customHeaders)
-		if err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-		if fallback, fbErr := tryYtDlpBinaryFallback(ctx, pageURL, customHeaders); fbErr == nil && fallback != nil {
-			return fallback, nil
-		}
-		if err != nil {
-			logger.Errorf("[Downloader] ExtractVideoInfo error: %v", err)
-			return nil, err
-		}
-	case strings.Contains(host, "xvideos") || strings.Contains(host, "xv-ru") || strings.Contains(host, "xnxx"):
-		res, err := extractXVideosOrXNXX(ctx, pageURL, customHeaders)
-		if err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "spankbang"):
-		res, err := extractSpankBang(ctx, pageURL, customHeaders)
-		if err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "xhamster") || strings.Contains(host, "xhwebsite"):
-		res, err := extractXHamster(ctx, pageURL, customHeaders)
-		if err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "redtube") || strings.Contains(host, "youporn") || strings.Contains(host, "tube8"):
-		res, err := extractMindGeekSite(ctx, pageURL, customHeaders)
-		if err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
-		}
-	case strings.Contains(host, "eporner"):
-		res, err := extractEporner(ctx, pageURL, customHeaders)
-		if err == nil && res != nil && len(res.Formats) > 0 {
-			return res, nil
+	if strings.Contains(host, "pornhub") || strings.Contains(host, "thumbzilla") {
+		if res, done, fbErr := extractPornhubOrFallback(ctx, pageURL, customHeaders); done {
+			return res, fbErr
 		}
 	}
-
-	// Generic HTML5 / JSON-LD / MediaDefinitions extractor for other adult video sites
+	if res := extractWithSiteRules(ctx, host, pageURL, customHeaders); res != nil {
+		return res, nil
+	}
 	if res, err := extractGenericAdultVideo(ctx, pageURL, customHeaders); err == nil && res != nil && len(res.Formats) > 0 {
 		return res, nil
 	}
-
-	// Optional yt-dlp CLI fallback if installed on host machine
 	if fallback, fbErr := tryYtDlpBinaryFallback(ctx, pageURL, customHeaders); fbErr == nil && fallback != nil {
 		return fallback, nil
 	}
-
 	return nil, fmt.Errorf("unable to extract video stream from %s", pageURL)
 }
 
@@ -408,93 +400,145 @@ func extractPornhubVideoID(rawURL string) string {
 func extractPornhub(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
 	videoID := extractPornhubVideoID(rawURL)
 	client, _ := newPornhubHTTPClient("pc")
-
-	// If URL is a channel/model/pornstar/playlist page without a viewkey, extract playlist video URLs
 	if videoID == "" {
-		pageHTML, err := fetchPornhubWebpage(ctx, client, rawURL, "pc", customHeaders)
+		return extractPornhubPlaylist(ctx, client, rawURL, customHeaders)
+	}
+
+	dlBase := resolvePornhubBaseURL(rawURL)
+	st := &pornhubExtractState{
+		client:   client,
+		rawURL:   rawURL,
+		watchURL: fmt.Sprintf("%s/view_video.php?viewkey=%s", dlBase, videoID),
+		dlBase:   dlBase,
+		videoID:  videoID,
+		seenURLs: make(map[string]bool),
+	}
+	st.collectShorties(ctx, customHeaders)
+	lastErr := st.collectWatchPages(ctx, customHeaders)
+	if len(st.formats) == 0 {
+		lastErr = st.collectEmbedPage(ctx, customHeaders, lastErr)
+	}
+	return st.buildResult(lastErr)
+}
+
+type pornhubExtractState struct {
+	client   *http.Client
+	rawURL   string
+	watchURL string
+	dlBase   string
+	videoID  string
+	formats  []ExtractedFormat
+	seenURLs map[string]bool
+	title    string
+	thumb    string
+	duration int
+}
+
+func extractPornhubPlaylist(ctx context.Context, client *http.Client, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
+	pageHTML, err := fetchPornhubWebpage(ctx, client, rawURL, "pc", customHeaders)
+	if err != nil {
+		logger.Errorf("[Downloader] extractPornhub: fetchPornhubWebpage failed: %v", err)
+		return nil, err
+	}
+	playlist := collectPornhubPlaylistURLs(rawURL, pageHTML)
+	if len(playlist) > 0 {
+		firstRes, err := extractPornhub(ctx, playlist[0], customHeaders)
+		if err == nil && firstRes != nil {
+			firstRes.PlaylistURLs = playlist
+			return firstRes, nil
+		}
+	}
+	return nil, fmt.Errorf("pornhub URL does not contain a valid viewkey or video playlist")
+}
+
+func collectPornhubPlaylistURLs(rawURL, pageHTML string) []string {
+	matches := rePornhubPlaylistLinks.FindAllStringSubmatch(pageHTML, -1)
+	seen := make(map[string]bool)
+	var playlist []string
+	baseURL, _ := url.Parse(rawURL)
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		rel, err := url.Parse(html.UnescapeString(m[1]))
 		if err != nil {
-			logger.Errorf("[Downloader] extractPornhub: fetchPornhubWebpage failed: %v", err)
-			return nil, err
+			logger.Errorf("[Downloader] extractPornhub: url.Parse failed: %v", err)
+			continue
 		}
-		matches := rePornhubPlaylistLinks.FindAllStringSubmatch(pageHTML, -1)
-		seen := make(map[string]bool)
-		var playlist []string
-		baseURL, _ := url.Parse(rawURL)
-		for _, m := range matches {
-			if len(m) < 2 {
-				continue
-			}
-			rel, err := url.Parse(html.UnescapeString(m[1]))
-			if err != nil {
-				logger.Errorf("[Downloader] extractPornhub: url.Parse failed: %v", err)
-				continue
-			}
-			full := baseURL.ResolveReference(rel).String()
-			vid := extractPornhubVideoID(full)
-			if vid != "" && !seen[vid] {
-				seen[vid] = true
-				playlist = append(playlist, fmt.Sprintf("https://www.pornhub.com/view_video.php?viewkey=%s", vid))
-			}
+		vid := extractPornhubVideoID(baseURL.ResolveReference(rel).String())
+		if vid != "" && !seen[vid] {
+			seen[vid] = true
+			playlist = append(playlist, fmt.Sprintf("https://www.pornhub.com/view_video.php?viewkey=%s", vid))
 		}
-		if len(playlist) > 0 {
-			// Extract the first video and attach the full playlist URLs
-			firstRes, err := extractPornhub(ctx, playlist[0], customHeaders)
-			if err == nil && firstRes != nil {
-				firstRes.PlaylistURLs = playlist
-				return firstRes, nil
-			}
-		}
-		return nil, fmt.Errorf("pornhub URL does not contain a valid viewkey or video playlist")
 	}
+	return playlist
+}
 
+func resolvePornhubBaseURL(rawURL string) string {
 	u, _ := url.Parse(rawURL)
-	dlBase := "https://www.pornhub.com"
-	if u != nil && u.Host != "" {
-		lh := strings.ToLower(u.Hostname())
-		if strings.Contains(lh, "pornhubpremium") {
-			dlBase = "https://www.pornhubpremium.com"
-		} else if !strings.Contains(lh, "pornhub") && !strings.Contains(lh, "thumbzilla") {
-			dlBase = u.Scheme + "://" + u.Host
+	if u == nil || u.Host == "" {
+		return "https://www.pornhub.com"
+	}
+	lh := strings.ToLower(u.Hostname())
+	if strings.Contains(lh, "pornhubpremium") {
+		return "https://www.pornhubpremium.com"
+	}
+	if !strings.Contains(lh, "pornhub") && !strings.Contains(lh, "thumbzilla") {
+		return u.Scheme + "://" + u.Host
+	}
+	return "https://www.pornhub.com"
+}
+
+func (s *pornhubExtractState) collectShorties(ctx context.Context, customHeaders map[string]string) {
+	if !strings.Contains(strings.ToLower(s.rawURL), "/shorties/") {
+		return
+	}
+	shortiesHTML, err := fetchPornhubWebpage(ctx, s.client, s.rawURL, "pc", customHeaders)
+	if err != nil {
+		return
+	}
+	m := rePornhubShortiesJSON.FindStringSubmatch(shortiesHTML)
+	if len(m) != 2 {
+		return
+	}
+	var shorties []struct {
+		Vkey             string            `json:"vkey"`
+		VideoTitle       string            `json:"videoTitle"`
+		ImageURL         string            `json:"imageUrl"`
+		MediaDefinitions []pornhubMediaDef `json:"mediaDefinitions"`
+	}
+	if json.Unmarshal([]byte(m[1]), &shorties) != nil || len(shorties) == 0 {
+		return
+	}
+	target := selectPornhubShortie(shorties, s.videoID)
+	s.title = target.VideoTitle
+	s.thumb = target.ImageURL
+	collectPornhubMediaDefinitions(ctx, s.client, s.watchURL, target.MediaDefinitions, customHeaders, &s.formats, s.seenURLs)
+}
+
+func selectPornhubShortie(shorties []struct {
+	Vkey             string            `json:"vkey"`
+	VideoTitle       string            `json:"videoTitle"`
+	ImageURL         string            `json:"imageUrl"`
+	MediaDefinitions []pornhubMediaDef `json:"mediaDefinitions"`
+}, videoID string) struct {
+	Vkey             string            `json:"vkey"`
+	VideoTitle       string            `json:"videoTitle"`
+	ImageURL         string            `json:"imageUrl"`
+	MediaDefinitions []pornhubMediaDef `json:"mediaDefinitions"`
+} {
+	for _, sh := range shorties {
+		if sh.Vkey == videoID {
+			return sh
 		}
 	}
+	return shorties[0]
+}
 
-	watchURL := fmt.Sprintf("%s/view_video.php?viewkey=%s", dlBase, videoID)
-	var formats []ExtractedFormat
-	seenURLs := make(map[string]bool)
-	var title, thumb string
-	var duration int
-
-	// Handle Shorties URLs (/shorties/<id>)
-	if strings.Contains(strings.ToLower(rawURL), "/shorties/") {
-		shortiesHTML, err := fetchPornhubWebpage(ctx, client, rawURL, "pc", customHeaders)
-		if err == nil {
-			if m := rePornhubShortiesJSON.FindStringSubmatch(shortiesHTML); len(m) == 2 {
-				var shorties []struct {
-					Vkey             string            `json:"vkey"`
-					VideoTitle       string            `json:"videoTitle"`
-					ImageURL         string            `json:"imageUrl"`
-					MediaDefinitions []pornhubMediaDef `json:"mediaDefinitions"`
-				}
-				if json.Unmarshal([]byte(m[1]), &shorties) == nil && len(shorties) > 0 {
-					target := shorties[0]
-					for _, sh := range shorties {
-						if sh.Vkey == videoID {
-							target = sh
-							break
-						}
-					}
-					title = target.VideoTitle
-					thumb = target.ImageURL
-					collectPornhubMediaDefinitions(ctx, client, watchURL, target.MediaDefinitions, customHeaders, &formats, seenURLs)
-				}
-			}
-		}
-	}
-
-	// Fetch standard PC webpage and TV webpage (just like yt-dlp's PornHubIE)
+func (s *pornhubExtractState) collectWatchPages(ctx context.Context, customHeaders map[string]string) error {
 	var lastErr error
 	for _, platform := range []string{"pc", "tv"} {
-		pageHTML, err := fetchPornhubWebpage(ctx, client, watchURL, platform, customHeaders)
+		pageHTML, err := fetchPornhubWebpage(ctx, s.client, s.watchURL, platform, customHeaders)
 		if err != nil {
 			logger.Errorf("[Downloader] extractPornhub: fetchPornhubWebpage failed: %v", err)
 			lastErr = err
@@ -503,116 +547,113 @@ func extractPornhub(ctx context.Context, rawURL string, customHeaders map[string
 		if pageHTML == "" {
 			continue
 		}
-
-		if title == "" {
-			title = extractPageTitle(pageHTML)
-		}
-		if thumb == "" {
-			if m := reOGImage.FindStringSubmatch(pageHTML); len(m) == 2 {
-				thumb = html.UnescapeString(strings.TrimSpace(m[1]))
-			}
-		}
-
-		// 1. Parse flashvars_<id> JSON
-		fvJSON := extractBalancedFlashvarsJSON(pageHTML)
-		if fvJSON == "" {
-			if m := rePornhubFlashvars.FindStringSubmatch(pageHTML); len(m) == 2 {
-				fvJSON = m[1]
-			} else if m := rePornhubFlashvarsFallback.FindStringSubmatch(pageHTML); len(m) == 2 {
-				fvJSON = m[1]
-			}
-		}
-
-		if fvJSON != "" {
-			var fv pornhubFlashvars
-			if err := json.Unmarshal([]byte(fvJSON), &fv); err == nil {
-				if fv.VideoTitle != "" {
-					title = fv.VideoTitle
-				}
-				if fv.ImageURL != "" && thumb == "" {
-					thumb = fv.ImageURL
-				}
-				if dur := parseAnyInt(fv.VideoDuration); dur > 0 {
-					duration = dur
-				}
-				collectPornhubMediaDefinitions(ctx, client, watchURL, fv.MediaDefinitions, customHeaders, &formats, seenURLs)
-			}
-		}
-
-		// 2. Parse obfuscated JS variable assignments (var quality_720p, var media_0, etc.)
-		parsePornhubObfuscatedJSVars(ctx, client, pageHTML, watchURL, customHeaders, &formats, seenURLs)
-
-		// If we already found direct MP4 formats, no need to query TV page
-		hasMP4 := false
-		for _, f := range formats {
-			if f.Ext == "mp4" && f.Protocol == "https" {
-				hasMP4 = true
-				break
-			}
-		}
-		if hasMP4 && len(formats) >= 2 {
+		s.parsePage(ctx, pageHTML, s.watchURL, customHeaders, false)
+		if hasDirectMP4Formats(s.formats) {
 			break
 		}
 	}
+	return lastErr
+}
 
-	// 3. Fallback to /embed/<videoID> if still empty
-	if len(formats) == 0 {
-		embedURL := fmt.Sprintf("%s/embed/%s", dlBase, videoID)
-		if embedHTML, err := fetchPornhubWebpage(ctx, client, embedURL, "pc", customHeaders); err == nil && embedHTML != "" {
-			if title == "" {
-				title = extractPageTitle(embedHTML)
-			}
-			fvJSON := extractBalancedFlashvarsJSON(embedHTML)
-			if fvJSON == "" {
-				if m := rePornhubFlashvars.FindStringSubmatch(embedHTML); len(m) == 2 {
-					fvJSON = m[1]
-				}
-			}
-			if fvJSON != "" {
-				var fv pornhubFlashvars
-				if json.Unmarshal([]byte(fvJSON), &fv) == nil {
-					if fv.VideoTitle != "" && title == "" {
-						title = fv.VideoTitle
-					}
-					collectPornhubMediaDefinitions(ctx, client, embedURL, fv.MediaDefinitions, customHeaders, &formats, seenURLs)
-				}
-			}
-			parsePornhubObfuscatedJSVars(ctx, client, embedHTML, embedURL, customHeaders, &formats, seenURLs)
-		} else if err != nil && lastErr == nil {
-			logger.Errorf("[Downloader] extractPornhub error: %v", err)
-			lastErr = err
+func hasDirectMP4Formats(formats []ExtractedFormat) bool {
+	if len(formats) < 2 {
+		return false
+	}
+	for _, f := range formats {
+		if f.Ext == "mp4" && f.Protocol == "https" {
+			return true
 		}
 	}
+	return false
+}
 
-	if len(formats) == 0 {
+func (s *pornhubExtractState) collectEmbedPage(ctx context.Context, customHeaders map[string]string, lastErr error) error {
+	embedURL := fmt.Sprintf("%s/embed/%s", s.dlBase, s.videoID)
+	embedHTML, err := fetchPornhubWebpage(ctx, s.client, embedURL, "pc", customHeaders)
+	if err == nil && embedHTML != "" {
+		s.parsePage(ctx, embedHTML, embedURL, customHeaders, true)
+		return lastErr
+	}
+	if err != nil && lastErr == nil {
+		logger.Errorf("[Downloader] extractPornhub error: %v", err)
+		return err
+	}
+	return lastErr
+}
+
+func (s *pornhubExtractState) parsePage(ctx context.Context, pageHTML, pageURL string, customHeaders map[string]string, isEmbed bool) {
+	if s.title == "" {
+		s.title = extractPageTitle(pageHTML)
+	}
+	if !isEmbed && s.thumb == "" {
+		if m := reOGImage.FindStringSubmatch(pageHTML); len(m) == 2 {
+			s.thumb = html.UnescapeString(strings.TrimSpace(m[1]))
+		}
+	}
+	if fvJSON := findPornhubFlashvarsJSON(pageHTML); fvJSON != "" {
+		var fv pornhubFlashvars
+		if json.Unmarshal([]byte(fvJSON), &fv) == nil {
+			s.applyFlashvars(ctx, &fv, pageURL, customHeaders, isEmbed)
+		}
+	}
+	parsePornhubObfuscatedJSVars(ctx, s.client, pageHTML, pageURL, customHeaders, &s.formats, s.seenURLs)
+}
+
+func findPornhubFlashvarsJSON(pageHTML string) string {
+	if fvJSON := extractBalancedFlashvarsJSON(pageHTML); fvJSON != "" {
+		return fvJSON
+	}
+	if m := rePornhubFlashvars.FindStringSubmatch(pageHTML); len(m) == 2 {
+		return m[1]
+	}
+	if m := rePornhubFlashvarsFallback.FindStringSubmatch(pageHTML); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func (s *pornhubExtractState) applyFlashvars(ctx context.Context, fv *pornhubFlashvars, pageURL string, customHeaders map[string]string, isEmbed bool) {
+	if fv.VideoTitle != "" && (!isEmbed || s.title == "") {
+		s.title = fv.VideoTitle
+	}
+	if !isEmbed && fv.ImageURL != "" && s.thumb == "" {
+		s.thumb = fv.ImageURL
+	}
+	if !isEmbed {
+		if dur := parseAnyInt(fv.VideoDuration); dur > 0 {
+			s.duration = dur
+		}
+	}
+	collectPornhubMediaDefinitions(ctx, s.client, pageURL, fv.MediaDefinitions, customHeaders, &s.formats, s.seenURLs)
+}
+
+func (s *pornhubExtractState) buildResult(lastErr error) (*VideoExtractResult, error) {
+	if len(s.formats) == 0 {
 		if lastErr != nil {
 			logger.Errorf("[Downloader] extractPornhub error: %v", lastErr)
 			return nil, lastErr
 		}
-		return nil, fmt.Errorf("pornhub extractor could not find any playable media streams for %s", videoID)
+		return nil, fmt.Errorf("pornhub extractor could not find any playable media streams for %s", s.videoID)
 	}
-
+	title := s.title
 	if title == "" {
-		title = "pornhub_" + videoID
+		title = "pornhub_" + s.videoID
 	}
 	title = cleanVideoTitle(title)
-	sortExtractedFormats(formats)
-	best := formats[0]
+	sortExtractedFormats(s.formats)
+	best := s.formats[0]
 	best.IsDefault = true
-	formats[0].IsDefault = true
-
-	filename := sanitizeVideoFilename(title, best.Quality, "mp4")
-
+	s.formats[0].IsDefault = true
 	return &VideoExtractResult{
 		Extractor:  "PornHub",
-		VideoID:    videoID,
+		VideoID:    s.videoID,
 		Title:      title,
-		Filename:   filename,
-		Thumbnail:  thumb,
-		Duration:   duration,
-		WebpageURL: watchURL,
+		Filename:   sanitizeVideoFilename(title, best.Quality, "mp4"),
+		Thumbnail:  s.thumb,
+		Duration:   s.duration,
+		WebpageURL: s.watchURL,
 		BestFormat: best,
-		Formats:    formats,
+		Formats:    s.formats,
 	}, nil
 }
 
@@ -1341,132 +1382,150 @@ func extractGenericAdultVideo(ctx context.Context, rawURL string, customHeaders 
 	}, nil
 }
 
+type ytDlpFormatDump struct {
+	FormatID    string            `json:"format_id"`
+	URL         string            `json:"url"`
+	Ext         string            `json:"ext"`
+	Protocol    string            `json:"protocol"`
+	Height      int               `json:"height"`
+	Width       int               `json:"width"`
+	Filesize    int64             `json:"filesize"`
+	VCodec      string            `json:"vcodec"`
+	ACodec      string            `json:"acodec"`
+	HTTPHeaders map[string]string `json:"http_headers"`
+}
+
+type ytDlpDump struct {
+	ID         string            `json:"id"`
+	Title      string            `json:"title"`
+	Thumbnail  string            `json:"thumbnail"`
+	Duration   float64           `json:"duration"`
+	Extractor  string            `json:"extractor_key"`
+	WebpageURL string            `json:"webpage_url"`
+	URL        string            `json:"url"`
+	Ext        string            `json:"ext"`
+	Height     int               `json:"height"`
+	Protocol   string            `json:"protocol"`
+	Formats    []ytDlpFormatDump `json:"formats"`
+}
+
 // tryYtDlpBinaryFallback checks if the `yt-dlp` CLI binary is installed on the host and runs `yt-dlp --dump-json` if available.
 func tryYtDlpBinaryFallback(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
-	// Security: strictly validate URL scheme and prevent argument injection
+	trimmedURL, err := validateYtDlpURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	dump, err := runYtDlpDumpJSON(ctx, trimmedURL, customHeaders)
+	if err != nil {
+		return nil, err
+	}
+	formats, err := selectYtDlpFormats(dump)
+	if err != nil {
+		return nil, err
+	}
+	return buildYtDlpExtractResult(rawURL, dump, formats), nil
+}
+
+func validateYtDlpURL(rawURL string) (string, error) {
 	trimmedURL := strings.TrimSpace(rawURL)
 	if strings.HasPrefix(trimmedURL, "-") {
-		return nil, fmt.Errorf("invalid URL parameter: must not start with dash")
+		return "", fmt.Errorf("invalid URL parameter: must not start with dash")
 	}
 	parsedURL, err := url.Parse(trimmedURL)
 	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
-		return nil, fmt.Errorf("invalid URL scheme for yt-dlp fallback (only http and https permitted)")
+		return "", fmt.Errorf("invalid URL scheme for yt-dlp fallback (only http and https permitted)")
 	}
+	return trimmedURL, nil
+}
 
+func buildYtDlpArgs(trimmedURL string, customHeaders map[string]string) []string {
+	args := []string{"--dump-json", "--no-playlist", "--no-warnings"}
+	for k, v := range customHeaders {
+		kClean := strings.TrimSpace(k)
+		vClean := strings.TrimSpace(v)
+		if kClean != "" && vClean != "" && !strings.ContainsAny(kClean, "\r\n:") && !strings.ContainsAny(vClean, "\r\n") {
+			args = append(args, "--add-header", fmt.Sprintf("%s:%s", kClean, vClean))
+		}
+	}
+	return append(args, "--", trimmedURL)
+}
+
+func runYtDlpDumpJSON(ctx context.Context, trimmedURL string, customHeaders map[string]string) (*ytDlpDump, error) {
 	ytDlpPath, err := exec.LookPath("yt-dlp")
 	if err != nil {
 		logger.Errorf("[Downloader] tryYtDlpBinaryFallback: exec.LookPath failed: %v", err)
 		return nil, err
 	}
-
 	cmdCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-
-	args := []string{"--dump-json", "--no-playlist", "--no-warnings"}
-	for k, v := range customHeaders {
-		kClean := strings.TrimSpace(k)
-		vClean := strings.TrimSpace(v)
-		// Reject headers with carriage returns, newlines, or colons in header name
-		if kClean != "" && vClean != "" && !strings.ContainsAny(kClean, "\r\n:") && !strings.ContainsAny(vClean, "\r\n") {
-			args = append(args, "--add-header", fmt.Sprintf("%s:%s", kClean, vClean))
-		}
-	}
-	// Use '--' end-of-options delimiter before user-controlled URL
-	args = append(args, "--", trimmedURL)
-
-	cmd := exec.CommandContext(cmdCtx, ytDlpPath, args...)
+	cmd := exec.CommandContext(cmdCtx, ytDlpPath, buildYtDlpArgs(trimmedURL, customHeaders)...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
 		logger.Errorf("[Downloader] tryYtDlpBinaryFallback: cmd.Run failed: %v", err)
 		return nil, err
 	}
-
-	var dump struct {
-		ID         string  `json:"id"`
-		Title      string  `json:"title"`
-		Thumbnail  string  `json:"thumbnail"`
-		Duration   float64 `json:"duration"`
-		Extractor  string  `json:"extractor_key"`
-		WebpageURL string  `json:"webpage_url"`
-		URL        string  `json:"url"`
-		Ext        string  `json:"ext"`
-		Height     int     `json:"height"`
-		Protocol   string  `json:"protocol"`
-		Formats    []struct {
-			FormatID    string            `json:"format_id"`
-			URL         string            `json:"url"`
-			Ext         string            `json:"ext"`
-			Protocol    string            `json:"protocol"`
-			Height      int               `json:"height"`
-			Width       int               `json:"width"`
-			Filesize    int64             `json:"filesize"`
-			VCodec      string            `json:"vcodec"`
-			ACodec      string            `json:"acodec"`
-			HTTPHeaders map[string]string `json:"http_headers"`
-		} `json:"formats"`
-	}
+	var dump ytDlpDump
 	if err := json.Unmarshal(out.Bytes(), &dump); err != nil {
 		logger.Errorf("[Downloader] tryYtDlpBinaryFallback: json.Unmarshal failed: %v", err)
 		return nil, err
 	}
+	return &dump, nil
+}
 
-	var muxedFormats []ExtractedFormat
-	var fallbackFormats []ExtractedFormat
+func convertYtDlpFormat(f ytDlpFormatDump) (ExtractedFormat, bool, bool) {
+	if f.URL == "" || (f.Ext != "mp4" && !strings.Contains(f.Protocol, "m3u8")) {
+		return ExtractedFormat{}, false, false
+	}
+	qLabel := "HD"
+	if f.Height > 0 {
+		qLabel = fmt.Sprintf("%dp", f.Height)
+	}
+	proto := "https"
+	if strings.Contains(f.Protocol, "m3u8") || strings.Contains(f.URL, ".m3u8") {
+		proto = "m3u8_native"
+	}
+	item := ExtractedFormat{
+		FormatID: f.FormatID, URL: f.URL, Ext: "mp4", Protocol: proto,
+		Quality: qLabel, Height: f.Height, Width: f.Width, Filesize: f.Filesize, Headers: f.HTTPHeaders,
+	}
+	return item, f.VCodec != "none" && f.ACodec != "none", f.VCodec != "none"
+}
+
+func selectYtDlpFormats(dump *ytDlpDump) ([]ExtractedFormat, error) {
+	var muxed, videoOnly []ExtractedFormat
 	for _, f := range dump.Formats {
-		if f.URL == "" || (f.Ext != "mp4" && !strings.Contains(f.Protocol, "m3u8")) {
+		item, isMuxed, hasVideo := convertYtDlpFormat(f)
+		if !hasVideo {
 			continue
 		}
-		qLabel := "HD"
-		if f.Height > 0 {
-			qLabel = fmt.Sprintf("%dp", f.Height)
-		}
-		proto := "https"
-		if strings.Contains(f.Protocol, "m3u8") || strings.Contains(f.URL, ".m3u8") {
-			proto = "m3u8_native"
-		}
-		item := ExtractedFormat{
-			FormatID: f.FormatID,
-			URL:      f.URL,
-			Ext:      "mp4",
-			Protocol: proto,
-			Quality:  qLabel,
-			Height:   f.Height,
-			Width:    f.Width,
-			Filesize: f.Filesize,
-			Headers:  f.HTTPHeaders,
-		}
-		hasVideo := f.VCodec != "none"
-		hasAudio := f.ACodec != "none"
-		if hasVideo && hasAudio {
-			muxedFormats = append(muxedFormats, item)
-		} else if hasVideo {
-			fallbackFormats = append(fallbackFormats, item)
+		if isMuxed {
+			muxed = append(muxed, item)
+		} else {
+			videoOnly = append(videoOnly, item)
 		}
 	}
-	formats := muxedFormats
+	formats := muxed
 	if len(formats) == 0 {
-		formats = fallbackFormats
+		formats = videoOnly
 	}
 	if len(formats) == 0 && dump.URL != "" {
 		formats = append(formats, ExtractedFormat{
-			FormatID: "best",
-			URL:      dump.URL,
-			Ext:      "mp4",
-			Protocol: dump.Protocol,
-			Quality:  fmt.Sprintf("%dp", dump.Height),
-			Height:   dump.Height,
+			FormatID: "best", URL: dump.URL, Ext: "mp4", Protocol: dump.Protocol,
+			Quality: fmt.Sprintf("%dp", dump.Height), Height: dump.Height,
 		})
 	}
 	if len(formats) == 0 {
 		return nil, fmt.Errorf("yt-dlp returned no playable formats")
 	}
+	return formats, nil
+}
 
+func buildYtDlpExtractResult(rawURL string, dump *ytDlpDump, formats []ExtractedFormat) *VideoExtractResult {
 	sortExtractedFormats(formats)
 	best := formats[0]
 	title := cleanVideoTitle(dump.Title)
 	logger.Infof("[Extractor] Resolved %s via yt-dlp fallback (%d formats)", rawURL, len(formats))
-
 	return &VideoExtractResult{
 		Extractor:  dump.Extractor,
 		VideoID:    dump.ID,
@@ -1477,7 +1536,7 @@ func tryYtDlpBinaryFallback(ctx context.Context, rawURL string, customHeaders ma
 		WebpageURL: dump.WebpageURL,
 		BestFormat: best,
 		Formats:    formats,
-	}, nil
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1531,8 +1590,7 @@ func parseQualityHeight(q any) int {
 	case float64:
 		return int(v)
 	case string:
-		reNum := regexp.MustCompile(`(\d{3,4})`)
-		if m := reNum.FindStringSubmatch(v); len(m) == 2 {
+		if m := reQualityNumber.FindStringSubmatch(v); len(m) == 2 {
 			n, _ := strconv.Atoi(m[1])
 			return n
 		}
@@ -1562,8 +1620,7 @@ func parseAnyInt(v any) int {
 }
 
 func inferHeightFromURL(u string) int {
-	reRes := regexp.MustCompile(`(?i)(?:_|/|-|\b)(2160|1440|1080|720|480|360|240)P?(?:_|/|\.|\b)`)
-	if m := reRes.FindStringSubmatch(u); len(m) == 2 {
+	if m := reURLResolution.FindStringSubmatch(u); len(m) == 2 {
 		n, _ := strconv.Atoi(m[1])
 		return n
 	}
@@ -1600,8 +1657,7 @@ func sanitizeVideoFilename(title, quality, ext string) string {
 	if clean == "" {
 		clean = fmt.Sprintf("video_%d", time.Now().Unix())
 	}
-	invalidChars := regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]+`)
-	clean = invalidChars.ReplaceAllString(clean, "_")
+	clean = reInvalidFilenameChars.ReplaceAllString(clean, "_")
 	clean = strings.Trim(clean, ". _")
 	if len(clean) > 140 {
 		clean = clean[:140]

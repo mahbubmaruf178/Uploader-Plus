@@ -18,14 +18,27 @@ func newDaemonCmd(resolveBind func(*cobra.Command, string, int, bool) (string, i
 		Aliases: []string{"bg", "service"},
 		Short:   "Manage Uploader Plus as a background daemon (start, stop, restart, status, logs)",
 	}
-
-	var (
-		host    string
-		port    int
-		bindAll bool
+	daemonCmd.AddCommand(
+		newDaemonStartCmd(resolveBind),
+		newDaemonStopCmd(),
+		newDaemonRestartCmd(resolveBind),
+		newDaemonStatusCmd(),
+		newDaemonLogsCmd(),
 	)
+	return daemonCmd
+}
 
-	startCmd := &cobra.Command{
+func bindDaemonBindFlags(cmd *cobra.Command, host *string, port *int, bindAll *bool, hostDesc, portDesc, allDesc string) {
+	cmd.Flags().StringVar(host, "host", "", hostDesc)
+	cmd.Flags().IntVarP(port, "port", "p", 0, portDesc)
+	cmd.Flags().BoolVar(bindAll, "all", false, allDesc)
+}
+
+func newDaemonStartCmd(resolveBind func(*cobra.Command, string, int, bool) (string, int)) *cobra.Command {
+	var host string
+	var port int
+	var bindAll bool
+	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start Uploader Plus in the background",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -41,11 +54,15 @@ func newDaemonCmd(resolveBind func(*cobra.Command, string, int, bool) (string, i
 			return nil
 		},
 	}
-	startCmd.Flags().StringVar(&host, "host", "", "Host/IP to bind (defaults to config.toml ServerHost)")
-	startCmd.Flags().IntVarP(&port, "port", "p", 0, "Server port (defaults to config.toml ServerPort)")
-	startCmd.Flags().BoolVar(&bindAll, "all", false, "Bind to 0.0.0.0 for LAN/VPS access")
+	bindDaemonBindFlags(cmd, &host, &port, &bindAll,
+		"Host/IP to bind (defaults to config.toml ServerHost)",
+		"Server port (defaults to config.toml ServerPort)",
+		"Bind to 0.0.0.0 for LAN/VPS access")
+	return cmd
+}
 
-	stopCmd := &cobra.Command{
+func newDaemonStopCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the running background daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -56,26 +73,17 @@ func newDaemonCmd(resolveBind func(*cobra.Command, string, int, bool) (string, i
 			return nil
 		},
 	}
+}
 
-	var (
-		rHost    string
-		rPort    int
-		rBindAll bool
-	)
-	restartCmd := &cobra.Command{
+func newDaemonRestartCmd(resolveBind func(*cobra.Command, string, int, bool) (string, int)) *cobra.Command {
+	var rHost string
+	var rPort int
+	var rBindAll bool
+	cmd := &cobra.Command{
 		Use:   "restart",
 		Short: "Restart the background daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			h, p := resolveBind(cmd, rHost, rPort, rBindAll)
-			prev, _ := daemon.ReadState()
-			if prev != nil {
-				if !cmd.Flags().Changed("host") && !rBindAll && prev.Host != "" {
-					h = prev.Host
-				}
-				if !cmd.Flags().Changed("port") && prev.Port > 0 {
-					p = prev.Port
-				}
-			}
+			h, p := resolveDaemonRestartBind(cmd, resolveBind, rHost, rPort, rBindAll)
 			_ = daemon.Stop()
 			st, err := daemon.Start(h, p)
 			if err != nil {
@@ -85,11 +93,29 @@ func newDaemonCmd(resolveBind func(*cobra.Command, string, int, bool) (string, i
 			return nil
 		},
 	}
-	restartCmd.Flags().StringVar(&rHost, "host", "", "Host/IP to bind (defaults to previous or config.toml)")
-	restartCmd.Flags().IntVarP(&rPort, "port", "p", 0, "Server port (defaults to previous or config.toml)")
-	restartCmd.Flags().BoolVar(&rBindAll, "all", false, "Bind to 0.0.0.0")
+	bindDaemonBindFlags(cmd, &rHost, &rPort, &rBindAll,
+		"Host/IP to bind (defaults to previous or config.toml)",
+		"Server port (defaults to previous or config.toml)",
+		"Bind to 0.0.0.0")
+	return cmd
+}
 
-	statusCmd := &cobra.Command{
+func resolveDaemonRestartBind(cmd *cobra.Command, resolveBind func(*cobra.Command, string, int, bool) (string, int), rHost string, rPort int, rBindAll bool) (string, int) {
+	h, p := resolveBind(cmd, rHost, rPort, rBindAll)
+	prev, _ := daemon.ReadState()
+	if prev != nil {
+		if !cmd.Flags().Changed("host") && !rBindAll && prev.Host != "" {
+			h = prev.Host
+		}
+		if !cmd.Flags().Changed("port") && prev.Port > 0 {
+			p = prev.Port
+		}
+	}
+	return h, p
+}
+
+func newDaemonStatusCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "status",
 		Short: "Show background daemon status and health",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -98,9 +124,11 @@ func newDaemonCmd(resolveBind func(*cobra.Command, string, int, bool) (string, i
 			return nil
 		},
 	}
+}
 
+func newDaemonLogsCmd() *cobra.Command {
 	var tailLines int
-	logsCmd := &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "logs",
 		Short: "Print recent lines from the background daemon log",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -116,10 +144,8 @@ func newDaemonCmd(resolveBind func(*cobra.Command, string, int, bool) (string, i
 			return nil
 		},
 	}
-	logsCmd.Flags().IntVarP(&tailLines, "lines", "n", 50, "Number of recent log lines to print")
-
-	daemonCmd.AddCommand(startCmd, stopCmd, restartCmd, statusCmd, logsCmd)
-	return daemonCmd
+	cmd.Flags().IntVarP(&tailLines, "lines", "n", 50, "Number of recent log lines to print")
+	return cmd
 }
 
 func newStatusCmd() *cobra.Command {

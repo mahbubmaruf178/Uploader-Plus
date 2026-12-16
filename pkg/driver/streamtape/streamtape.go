@@ -415,74 +415,69 @@ func (s *StreamtapeManager) UploadFileFromFileWithContext(ctx context.Context, f
 	return result, nil
 }
 
-func (s *StreamtapeManager) uploadStreamOnce(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
+func (s *StreamtapeManager) buildUploadURLRequestURL(folderID string) string {
 	q := url.Values{}
 	q.Set("login", s.Login)
 	q.Set("key", s.APIKey)
 	if folderID != "" {
 		q.Set("folder", folderID)
 	}
-	apiURL := "https://api.streamtape.com/file/ul?" + q.Encode()
+	return "https://api.streamtape.com/file/ul?" + q.Encode()
+}
 
+func parseStreamtapeURLResponse(statusCode int, body []byte, data *StreamtapeUploadURLResponse) error {
+	if pacer.IsTransientHTTPStatus(statusCode) {
+		return fmt.Errorf("streamtape transient HTTP %d: %s", statusCode, string(body))
+	}
+	if err := json.Unmarshal(body, data); err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
+		return fmt.Errorf("failed to parse upload URL response: %w", err)
+	}
+	if data.Status != 200 {
+		return fmt.Errorf("streamtape API error: %s", data.Msg)
+	}
+	if data.Result.URL == "" {
+		return fmt.Errorf("empty upload URL received from Streamtape")
+	}
+	return nil
+}
+
+func fetchStreamtapeUploadURLAttempt(ctx context.Context, metaClient *http.Client, apiURL string, data *StreamtapeUploadURLResponse) error {
+	reqURL, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+	if err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
+		return err
+	}
+	resp, err := metaClient.Do(reqURL)
+	if err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: http.DefaultClient.Do failed: %v", err)
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: io.ReadAll failed: %v", err)
+		return err
+	}
+	return parseStreamtapeURLResponse(resp.StatusCode, body, data)
+}
+
+func (s *StreamtapeManager) fetchStreamtapeUploadURL(ctx context.Context, filePath, folderID string) (string, error) {
+	apiURL := s.buildUploadURLRequestURL(folderID)
 	logger.Infof("[Streamtape] Requesting upload URL for file: %s (folder: %s)", filePath, folderID)
-
 	metaClient := &http.Client{Timeout: 30 * time.Second}
 	var data StreamtapeUploadURLResponse
 	err := pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, "Streamtape get upload URL", func(attempt int) error {
-		reqURL, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
-		if err != nil {
-			logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
-			return err
-		}
-		resp, err := metaClient.Do(reqURL)
-		if err != nil {
-			logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: http.DefaultClient.Do failed: %v", err)
-			return err
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: io.ReadAll failed: %v", err)
-			return err
-		}
-		if pacer.IsTransientHTTPStatus(resp.StatusCode) {
-			return fmt.Errorf("streamtape transient HTTP %d: %s", resp.StatusCode, string(body))
-		}
-		if err := json.Unmarshal(body, &data); err != nil {
-			logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
-			return fmt.Errorf("failed to parse upload URL response: %w", err)
-		}
-		if data.Status != 200 {
-			return fmt.Errorf("streamtape API error: %s", data.Msg)
-		}
-		if data.Result.URL == "" {
-			return fmt.Errorf("empty upload URL received from Streamtape")
-		}
-		return nil
+		return fetchStreamtapeUploadURLAttempt(ctx, metaClient, apiURL, &data)
 	})
 	if err != nil {
 		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
-		return nil, err
+		return "", err
 	}
+	return data.Result.URL, nil
+}
 
-	uploadURL := data.Result.URL
-
-	file, err := os.Open(filePath)
-	if err != nil {
-		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: os.Open failed: %v", err)
-		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
-	}
-	defer file.Close()
-
-	stat, err := file.Stat()
-	if err != nil {
-		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: file.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
-	}
-	fileSize := stat.Size()
-	filename := filepath.Base(filePath)
-
-	// Build exact multipart header/footer bytes once and stream file directly via io.MultiReader
+func buildStreamtapeMultipartBody(file *os.File, filename string, fileSize int64) (io.Reader, int64, string) {
 	var tempBuffer bytes.Buffer
 	tempWriter := multipart.NewWriter(&tempBuffer)
 	_, _ = tempWriter.CreateFormFile("file1", filename)
@@ -492,65 +487,73 @@ func (s *StreamtapeManager) uploadStreamOnce(ctx context.Context, filePath strin
 	headerBytes := bufBytes[:headerSize]
 	footerBytes := bufBytes[headerSize:]
 	totalSize := int64(len(headerBytes)) + fileSize + int64(len(footerBytes))
-	contentType := tempWriter.FormDataContentType()
+	bodyReader := io.MultiReader(bytes.NewReader(headerBytes), file, bytes.NewReader(footerBytes))
+	return bodyReader, totalSize, tempWriter.FormDataContentType()
+}
 
-	bodyReader := io.MultiReader(
-		bytes.NewReader(headerBytes),
-		file,
-		bytes.NewReader(footerBytes),
-	)
-
-	progress := &progress.HostProgressReader{
-		HostName:   "Streamtape",
-		Reader:     bodyReader,
-		Total:      totalSize,
-		StartTime:  time.Now(),
-		LastReport: time.Now(),
-		ProgressFn: progressFn,
+func parseStreamtapeUploadResponse(respBody []byte) (map[string]any, error) {
+	var result StreamtapeUploadResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
+		return nil, fmt.Errorf("failed to parse streamtape upload response: %s", string(respBody))
 	}
+	if result.Status != 200 {
+		return nil, fmt.Errorf("streamtape upload failed: %s", result.Msg)
+	}
+	videoURL := "https://streamtape.com/v/" + result.Result.Filecode
+	logger.Infof("[Streamtape] Upload complete! Filecode=%s URL=%s", result.Result.Filecode, videoURL)
+	return map[string]any{
+		"filecode": result.Result.Filecode,
+		"filename": result.Result.Filename,
+		"url":      videoURL,
+	}, nil
+}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, progress)
+func executeStreamtapeUploadRequest(ctx context.Context, uploadURL, filename, contentType string, totalSize, fileSize int64, pr io.Reader) (map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, pr)
 	if err != nil {
 		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
 		return nil, fmt.Errorf("failed to create upload request: %w", err)
 	}
-
 	req.Header.Set("Content-Type", contentType)
 	req.ContentLength = totalSize
-
 	client := pacer.NewStreamingHTTPClient()
-
 	logger.Infof("[Streamtape] Starting streaming upload for %s (%.2f MB)...", filename, float64(fileSize)/1024/1024)
-
 	uploadResp, err := client.Do(req)
 	if err != nil {
 		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: client.Do failed: %v", err)
 		return nil, fmt.Errorf("streamtape upload request error: %w", err)
 	}
 	defer uploadResp.Body.Close()
-
 	respBody, err := io.ReadAll(uploadResp.Body)
 	if err != nil {
 		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: io.ReadAll failed: %v", err)
 		return nil, fmt.Errorf("failed to read streamtape upload response: %w", err)
 	}
+	return parseStreamtapeUploadResponse(respBody)
+}
 
-	var result StreamtapeUploadResponse
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
-		return nil, fmt.Errorf("failed to parse streamtape upload response: %s", string(respBody))
+func (s *StreamtapeManager) uploadStreamOnce(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
+	uploadURL, err := s.fetchStreamtapeUploadURL(ctx, filePath, folderID)
+	if err != nil {
+		return nil, err
 	}
-
-	if result.Status != 200 {
-		return nil, fmt.Errorf("streamtape upload failed: %s", result.Msg)
+	file, err := os.Open(filePath)
+	if err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: os.Open failed: %v", err)
+		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
 	}
-
-	videoURL := "https://streamtape.com/v/" + result.Result.Filecode
-	logger.Infof("[Streamtape] Upload complete! Filecode=%s URL=%s", result.Result.Filecode, videoURL)
-
-	return map[string]any{
-		"filecode": result.Result.Filecode,
-		"filename": result.Result.Filename,
-		"url":      videoURL,
-	}, nil
+	defer file.Close()
+	stat, err := file.Stat()
+	if err != nil {
+		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: file.Stat failed: %v", err)
+		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
+	}
+	filename := filepath.Base(filePath)
+	bodyReader, totalSize, contentType := buildStreamtapeMultipartBody(file, filename, stat.Size())
+	pr := &progress.HostProgressReader{
+		HostName: "Streamtape", Reader: bodyReader, Total: totalSize,
+		StartTime: time.Now(), LastReport: time.Now(), ProgressFn: progressFn,
+	}
+	return executeStreamtapeUploadRequest(ctx, uploadURL, filename, contentType, totalSize, stat.Size(), pr)
 }

@@ -133,8 +133,6 @@ func handleDLAdd(c *sockr.Ctx) {
 		return
 	}
 
-	urlStr := sockr.PayloadAs[string](c.Payload, "url")
-	magnet := sockr.PayloadAs[string](c.Payload, "magnet")
 	name := sockr.PayloadAs[string](c.Payload, "name")
 	dest := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "destination"))
 	if dest != "" && dest != "./downloads" && dest != "downloads" && dest != `.\downloads` {
@@ -146,7 +144,6 @@ func handleDLAdd(c *sockr.Ctx) {
 		dest = safeDest
 	}
 	engineStr := sockr.PayloadAs[string](c.Payload, "engine")
-	fileDataB64 := sockr.PayloadAs[string](c.Payload, "fileData")
 	connections := int(sockr.PayloadInt64(c.Payload, "connections"))
 	headers := extractHeadersFromPayload(c.Payload)
 	deleteAfterUpload := sockr.PayloadAs[bool](c.Payload, "deleteAfterUpload") || sockr.PayloadAs[bool](c.Payload, "delete_after_upload")
@@ -157,150 +154,218 @@ func handleDLAdd(c *sockr.Ctx) {
 		defaultEng = events.EngineTypeTorrent
 	}
 
-	var items []batchAddItem
-
-	// 1. Check explicit batch arrays: "items", "urls", "magnets", "files"
-	// If explicit resolved "items" are provided, they take full precedence over raw "urls"
-	if rawItems := sockr.PayloadAs[[]any](c.Payload, "items"); len(rawItems) > 0 {
-		for _, raw := range rawItems {
-			if im, ok := raw.(map[string]any); ok {
-				iURL, _ := im["url"].(string)
-				iName, _ := im["name"].(string)
-				if iURL != "" {
-					u, m, eng := classifyLinkOrMagnet(iURL, defaultEng)
-					var itemHeaders map[string]string
-					if hm, ok := im["headers"].(map[string]any); ok && len(hm) > 0 {
-						itemHeaders = make(map[string]string)
-						for hk, hv := range hm {
-							if hs, ok := hv.(string); ok && hs != "" {
-								itemHeaders[hk] = hs
-							}
-						}
-					}
-					items = append(items, batchAddItem{
-						Name:        iName,
-						URL:         u,
-						Magnet:      m,
-						Destination: dest,
-						Engine:      eng,
-						Headers:     itemHeaders,
-					})
-				}
-			}
-		}
-	} else if rawURLs := sockr.PayloadAs[[]any](c.Payload, "urls"); len(rawURLs) > 0 {
-		for _, raw := range rawURLs {
-			if s, ok := raw.(string); ok {
-				for _, line := range splitNonEmptyLines(s) {
-					u, m, eng := classifyLinkOrMagnet(line, defaultEng)
-					items = append(items, batchAddItem{URL: u, Magnet: m, Destination: dest, Engine: eng})
-				}
-			}
-		}
-	}
-	if rawMagnets := sockr.PayloadAs[[]any](c.Payload, "magnets"); len(rawMagnets) > 0 {
-		for _, raw := range rawMagnets {
-			if s, ok := raw.(string); ok {
-				for _, line := range splitNonEmptyLines(s) {
-					u, m, eng := classifyLinkOrMagnet(line, events.EngineTypeTorrent)
-					if m == "" && u != "" {
-						m = u
-						u = ""
-					}
-					items = append(items, batchAddItem{URL: u, Magnet: m, Destination: dest, Engine: eng})
-				}
-			}
-		}
-	}
-	if rawFiles := sockr.PayloadAs[[]any](c.Payload, "files"); len(rawFiles) > 0 {
-		for _, raw := range rawFiles {
-			if fm, ok := raw.(map[string]any); ok {
-				fName, _ := fm["name"].(string)
-				fData, _ := fm["fileData"].(string)
-				if fName != "" && fData != "" {
-					items = append(items, batchAddItem{
-						Name:        fName,
-						Destination: dest,
-						Engine:      events.EngineTypeTorrent,
-						FileDataB64: fData,
-					})
-				}
-			}
-		}
-	}
-
-	// 2. Fallback / combine with single or multi-line "url", "magnet", or "fileData"
-	if len(items) == 0 {
-		if fileDataB64 != "" && name != "" {
-			items = append(items, batchAddItem{
-				Name:        name,
-				Destination: dest,
-				Engine:      events.EngineTypeTorrent,
-				FileDataB64: fileDataB64,
-			})
-		} else {
-			urlLines := splitNonEmptyLines(urlStr)
-			magnetLines := splitNonEmptyLines(magnet)
-
-			for _, line := range urlLines {
-				u, m, eng := classifyLinkOrMagnet(line, defaultEng)
-				items = append(items, batchAddItem{
-					URL:         u,
-					Magnet:      m,
-					Destination: dest,
-					Engine:      eng,
-				})
-			}
-			for _, line := range magnetLines {
-				u, m, eng := classifyLinkOrMagnet(line, events.EngineTypeTorrent)
-				if m == "" && u != "" {
-					m = u
-					u = ""
-				}
-				items = append(items, batchAddItem{
-					URL:         u,
-					Magnet:      m,
-					Destination: dest,
-					Engine:      eng,
-				})
-			}
-		}
-	}
-
-	// Deduplicate items in the same batch
-	if len(items) > 1 {
-		var uniqueItems []batchAddItem
-		seenItemKeys := make(map[string]bool)
-		for _, it := range items {
-			key := strings.TrimSpace(it.URL)
-			if key == "" {
-				key = strings.TrimSpace(it.Magnet)
-			}
-			if key == "" && it.FileDataB64 != "" {
-				key = "file:" + strings.TrimSpace(it.Name)
-			}
-			if key != "" {
-				lowerKey := strings.ToLower(key)
-				if seenItemKeys[lowerKey] {
-					continue
-				}
-				seenItemKeys[lowerKey] = true
-			}
-			uniqueItems = append(uniqueItems, it)
-		}
-		items = uniqueItems
-	}
-
-	// Only apply custom name when adding a single item without its own filename
-	if len(items) == 1 && items[0].Name == "" && name != "" {
-		items[0].Name = name
-	}
-
+	items := collectBatchAddItems(c, dest, name, defaultEng)
 	if len(items) == 0 {
 		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "no valid download URLs, magnet links, or .torrent files provided", "message": "no valid download URLs, magnet links, or .torrent files provided"})
 		return
 	}
 
+	createdTasks, existingFiles, itemErrors := enqueueBatchAddItems(items, headers, connections, deleteAfterUpload, forceRedownload)
+
+	if len(existingFiles) > 0 {
+		if len(createdTasks) > 0 {
+			broadcastDLStreamUpdate()
+		}
+		msg := fmt.Sprintf("%q already exists on disk. Do you want to re-download it?", existingFiles[0].Name)
+		if len(existingFiles) > 1 {
+			msg = fmt.Sprintf("%d files already exist on disk. Do you want to re-download them?", len(existingFiles))
+		}
+		c.JSON(http.StatusConflict, map[string]any{
+			"status":       "exists",
+			"existing":     existingFiles,
+			"tasks":        createdTasks,
+			"createdCount": len(createdTasks),
+			"errors":       itemErrors,
+			"message":      msg,
+		})
+		return
+	}
+
+	if len(createdTasks) == 0 {
+		errMsg := "failed to create download tasks"
+		if len(itemErrors) > 0 {
+			errMsg = strings.Join(itemErrors, "; ")
+		}
+		logger.Errorf("[Download] All tasks in batch failed creation: %s", errMsg)
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": errMsg, "message": errMsg, "errors": itemErrors})
+		return
+	}
+
+	msg := "Download task created successfully"
+	if len(createdTasks) > 1 {
+		msg = fmt.Sprintf("Added %d download tasks to queue!", len(createdTasks))
+	}
+
+	c.JSON(http.StatusOK, map[string]any{
+		"status":  "ok",
+		"task":    createdTasks[0],
+		"tasks":   createdTasks,
+		"count":   len(createdTasks),
+		"errors":  itemErrors,
+		"message": msg,
+	})
+	broadcastDLStreamUpdate()
+}
+
+func collectBatchAddItems(c *sockr.Ctx, dest, name string, defaultEng events.EngineType) []batchAddItem {
+	items := collectExplicitBatchItems(c, dest, defaultEng)
+	if len(items) == 0 {
+		items = collectFallbackBatchItems(c, dest, name, defaultEng)
+	}
+	items = deduplicateBatchAddItems(items)
+	if len(items) == 1 && items[0].Name == "" && name != "" {
+		items[0].Name = name
+	}
+	return items
+}
+
+func collectExplicitBatchItems(c *sockr.Ctx, dest string, defaultEng events.EngineType) []batchAddItem {
+	var items []batchAddItem
+	if rawItems := sockr.PayloadAs[[]any](c.Payload, "items"); len(rawItems) > 0 {
+		items = append(items, collectItemsFromRawItems(rawItems, dest, defaultEng)...)
+	} else if rawURLs := sockr.PayloadAs[[]any](c.Payload, "urls"); len(rawURLs) > 0 {
+		items = append(items, collectItemsFromRawLines(rawURLs, dest, defaultEng, false)...)
+	}
+	if rawMagnets := sockr.PayloadAs[[]any](c.Payload, "magnets"); len(rawMagnets) > 0 {
+		items = append(items, collectItemsFromRawLines(rawMagnets, dest, events.EngineTypeTorrent, true)...)
+	}
+	if rawFiles := sockr.PayloadAs[[]any](c.Payload, "files"); len(rawFiles) > 0 {
+		items = append(items, collectItemsFromRawFiles(rawFiles, dest)...)
+	}
+	return items
+}
+
+func collectItemsFromRawItems(rawItems []any, dest string, defaultEng events.EngineType) []batchAddItem {
+	var items []batchAddItem
+	for _, raw := range rawItems {
+		im, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		iURL, _ := im["url"].(string)
+		iName, _ := im["name"].(string)
+		if iURL == "" {
+			continue
+		}
+		u, m, eng := classifyLinkOrMagnet(iURL, defaultEng)
+		items = append(items, batchAddItem{
+			Name:        iName,
+			URL:         u,
+			Magnet:      m,
+			Destination: dest,
+			Engine:      eng,
+			Headers:     extractBatchItemHeaders(im),
+		})
+	}
+	return items
+}
+
+func extractBatchItemHeaders(im map[string]any) map[string]string {
+	hm, ok := im["headers"].(map[string]any)
+	if !ok || len(hm) == 0 {
+		return nil
+	}
+	itemHeaders := make(map[string]string)
+	for hk, hv := range hm {
+		if hs, ok := hv.(string); ok && hs != "" {
+			itemHeaders[hk] = hs
+		}
+	}
+	return itemHeaders
+}
+
+func collectItemsFromRawLines(rawList []any, dest string, defaultEng events.EngineType, forceMagnet bool) []batchAddItem {
+	var items []batchAddItem
+	for _, raw := range rawList {
+		s, ok := raw.(string)
+		if !ok {
+			continue
+		}
+		for _, line := range splitNonEmptyLines(s) {
+			u, m, eng := classifyLinkOrMagnet(line, defaultEng)
+			if forceMagnet && m == "" && u != "" {
+				m, u = u, ""
+			}
+			items = append(items, batchAddItem{URL: u, Magnet: m, Destination: dest, Engine: eng})
+		}
+	}
+	return items
+}
+
+func collectItemsFromRawFiles(rawFiles []any, dest string) []batchAddItem {
+	var items []batchAddItem
+	for _, raw := range rawFiles {
+		fm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		fName, _ := fm["name"].(string)
+		fData, _ := fm["fileData"].(string)
+		if fName != "" && fData != "" {
+			items = append(items, batchAddItem{
+				Name: fName, Destination: dest, Engine: events.EngineTypeTorrent, FileDataB64: fData,
+			})
+		}
+	}
+	return items
+}
+
+func collectFallbackBatchItems(c *sockr.Ctx, dest, name string, defaultEng events.EngineType) []batchAddItem {
+	fileDataB64 := sockr.PayloadAs[string](c.Payload, "fileData")
+	if fileDataB64 != "" && name != "" {
+		return []batchAddItem{{
+			Name: name, Destination: dest, Engine: events.EngineTypeTorrent, FileDataB64: fileDataB64,
+		}}
+	}
+	var items []batchAddItem
+	if urlStr := sockr.PayloadAs[string](c.Payload, "url"); urlStr != "" {
+		items = append(items, collectItemsFromRawLines([]any{urlStr}, dest, defaultEng, false)...)
+	}
+	if magnet := sockr.PayloadAs[string](c.Payload, "magnet"); magnet != "" {
+		items = append(items, collectItemsFromRawLines([]any{magnet}, dest, events.EngineTypeTorrent, true)...)
+	}
+	return items
+}
+
+func deduplicateBatchAddItems(items []batchAddItem) []batchAddItem {
+	if len(items) <= 1 {
+		return items
+	}
+	var uniqueItems []batchAddItem
+	seen := make(map[string]bool)
+	for _, it := range items {
+		key := batchAddItemDedupKey(it)
+		if key != "" {
+			lowerKey := strings.ToLower(key)
+			if seen[lowerKey] {
+				continue
+			}
+			seen[lowerKey] = true
+		}
+		uniqueItems = append(uniqueItems, it)
+	}
+	return uniqueItems
+}
+
+func batchAddItemDedupKey(it batchAddItem) string {
+	if key := strings.TrimSpace(it.URL); key != "" {
+		return key
+	}
+	if key := strings.TrimSpace(it.Magnet); key != "" {
+		return key
+	}
+	if it.FileDataB64 != "" {
+		return "file:" + strings.TrimSpace(it.Name)
+	}
+	return ""
+}
+
+func enqueueBatchAddItems(
+	items []batchAddItem,
+	headers map[string]string,
+	connections int,
+	deleteAfterUpload, forceRedownload bool,
+) ([]*events.Task, []*engine.ErrFileAlreadyExists, []string) {
 	var createdTasks []*events.Task
 	var existingFiles []*engine.ErrFileAlreadyExists
 	var itemErrors []string
@@ -359,49 +424,7 @@ func handleDLAdd(c *sockr.Ctx) {
 		createdTasks = append(createdTasks, task)
 	}
 
-	if len(existingFiles) > 0 {
-		if len(createdTasks) > 0 {
-			broadcastDLStreamUpdate()
-		}
-		msg := fmt.Sprintf("%q already exists on disk. Do you want to re-download it?", existingFiles[0].Name)
-		if len(existingFiles) > 1 {
-			msg = fmt.Sprintf("%d files already exist on disk. Do you want to re-download them?", len(existingFiles))
-		}
-		c.JSON(http.StatusConflict, map[string]any{
-			"status":       "exists",
-			"existing":     existingFiles,
-			"tasks":        createdTasks,
-			"createdCount": len(createdTasks),
-			"errors":       itemErrors,
-			"message":      msg,
-		})
-		return
-	}
-
-	if len(createdTasks) == 0 {
-		errMsg := "failed to create download tasks"
-		if len(itemErrors) > 0 {
-			errMsg = strings.Join(itemErrors, "; ")
-		}
-		logger.Errorf("[Download] All tasks in batch failed creation: %s", errMsg)
-		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": errMsg, "message": errMsg, "errors": itemErrors})
-		return
-	}
-
-	msg := "Download task created successfully"
-	if len(createdTasks) > 1 {
-		msg = fmt.Sprintf("Added %d download tasks to queue!", len(createdTasks))
-	}
-
-	c.JSON(http.StatusOK, map[string]any{
-		"status":  "ok",
-		"task":    createdTasks[0],
-		"tasks":   createdTasks,
-		"count":   len(createdTasks),
-		"errors":  itemErrors,
-		"message": msg,
-	})
-	broadcastDLStreamUpdate()
+	return createdTasks, existingFiles, itemErrors
 }
 
 func extractHeadersFromPayload(payload *sockr.Message) map[string]string {
@@ -436,26 +459,36 @@ const (
 	maxDLResolveConcurrency = 8
 )
 
-// handleDLResolve probes one or multiple HTTP URLs using Gopeed-style resource resolution
-// (RFC 6266 Content-Disposition filename, Content-Length, Accept-Ranges, MIME type).
-func handleDLResolve(c *sockr.Ctx) {
-	if engine.Instance == nil {
-		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
-		return
-	}
+type dlResolveEntry struct {
+	URL           string                       `json:"url"`
+	Name          string                       `json:"name"`
+	Size          int64                        `json:"size"`
+	SupportsRange bool                         `json:"supportsRange"`
+	ContentType   string                       `json:"contentType"`
+	FinalURL      string                       `json:"finalUrl"`
+	Extractor     string                       `json:"extractor,omitempty"`
+	Title         string                       `json:"title,omitempty"`
+	Thumbnail     string                       `json:"thumbnail,omitempty"`
+	Duration      int                          `json:"duration,omitempty"`
+	Formats       []httpEngine.ExtractedFormat `json:"formats,omitempty"`
+	PlaylistURLs  []string                     `json:"playlistUrls,omitempty"`
+	Headers       map[string]string            `json:"headers,omitempty"`
+	IsHLS         bool                         `json:"isHls,omitempty"`
+	Error         string                       `json:"error,omitempty"`
+}
 
+func parseDLResolveURLs(payload *sockr.Message) []string {
 	var urls []string
-	if rawList := sockr.PayloadAs[[]any](c.Payload, "urls"); len(rawList) > 0 {
+	if rawList := sockr.PayloadAs[[]any](payload, "urls"); len(rawList) > 0 {
 		for _, item := range rawList {
 			if s, ok := item.(string); ok {
 				urls = append(urls, splitNonEmptyLines(s)...)
 			}
 		}
 	}
-	if urlStr := sockr.PayloadAs[string](c.Payload, "url"); urlStr != "" && len(urls) == 0 {
+	if urlStr := sockr.PayloadAs[string](payload, "url"); urlStr != "" && len(urls) == 0 {
 		urls = append(urls, splitNonEmptyLines(urlStr)...)
 	}
-
 	var httpURLs []string
 	for _, u := range urls {
 		lower := strings.ToLower(u)
@@ -463,44 +496,38 @@ func handleDLResolve(c *sockr.Ctx) {
 			httpURLs = append(httpURLs, u)
 		}
 	}
+	return httpURLs
+}
 
-	if len(httpURLs) == 0 {
-		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing valid HTTP/HTTPS url parameter", "message": "missing valid HTTP/HTTPS url parameter"})
-		return
+func resolveSingleHTTPEntry(ctx context.Context, u string, headers map[string]string) dlResolveEntry {
+	if err := ctx.Err(); err != nil {
+		return dlResolveEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
 	}
-	if len(httpURLs) > maxDLResolveBatchSize {
-		msg := fmt.Sprintf("too many URLs in resolve batch (got %d, max %d)", len(httpURLs), maxDLResolveBatchSize)
-		c.JSON(http.StatusBadRequest, map[string]any{
-			"status":  "error",
-			"error":   msg,
-			"message": msg,
-		})
-		return
+	res, err := engine.Instance.ResolveHTTP(ctx, u, headers)
+	if err != nil {
+		logger.Errorf("[Download] handleDLResolve: engine.Instance.ResolveHTTP failed: %v", err)
+		return dlResolveEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
 	}
-	headers := extractHeadersFromPayload(c.Payload)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-	defer cancel()
-
-	type resolvedEntry struct {
-		URL           string                       `json:"url"`
-		Name          string                       `json:"name"`
-		Size          int64                        `json:"size"`
-		SupportsRange bool                         `json:"supportsRange"`
-		ContentType   string                       `json:"contentType"`
-		FinalURL      string                       `json:"finalUrl"`
-		Extractor     string                       `json:"extractor,omitempty"`
-		Title         string                       `json:"title,omitempty"`
-		Thumbnail     string                       `json:"thumbnail,omitempty"`
-		Duration      int                          `json:"duration,omitempty"`
-		Formats       []httpEngine.ExtractedFormat `json:"formats,omitempty"`
-		PlaylistURLs  []string                     `json:"playlistUrls,omitempty"`
-		Headers       map[string]string            `json:"headers,omitempty"`
-		IsHLS         bool                         `json:"isHls,omitempty"`
-		Error         string                       `json:"error,omitempty"`
+	return dlResolveEntry{
+		URL:           u,
+		Name:          res.Name,
+		Size:          res.Size,
+		SupportsRange: res.SupportsRange,
+		ContentType:   res.ContentType,
+		FinalURL:      res.FinalURL,
+		Extractor:     res.Extractor,
+		Title:         res.Title,
+		Thumbnail:     res.Thumbnail,
+		Duration:      res.Duration,
+		Formats:       res.Formats,
+		PlaylistURLs:  res.PlaylistURLs,
+		Headers:       res.Headers,
+		IsHLS:         res.IsHLS,
 	}
+}
 
-	results := make([]resolvedEntry, len(httpURLs))
+func resolveHTTPBatch(ctx context.Context, httpURLs []string, headers map[string]string) []dlResolveEntry {
+	results := make([]dlResolveEntry, len(httpURLs))
 	numWorkers := len(httpURLs)
 	if numWorkers > maxDLResolveConcurrency {
 		numWorkers = maxDLResolveConcurrency
@@ -517,48 +544,40 @@ func handleDLResolve(c *sockr.Ctx) {
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				u := httpURLs[idx]
-				if err := ctx.Err(); err != nil {
-					results[idx] = resolvedEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
-					continue
-				}
-				res, err := engine.Instance.ResolveHTTP(ctx, u, headers)
-				if err != nil {
-					logger.Errorf("[Download] handleDLResolve: engine.Instance.ResolveHTTP failed: %v", err)
-					results[idx] = resolvedEntry{URL: u, Name: filepath.Base(u), Error: err.Error()}
-					continue
-				}
-				results[idx] = resolvedEntry{
-					URL:           u,
-					Name:          res.Name,
-					Size:          res.Size,
-					SupportsRange: res.SupportsRange,
-					ContentType:   res.ContentType,
-					FinalURL:      res.FinalURL,
-					Extractor:     res.Extractor,
-					Title:         res.Title,
-					Thumbnail:     res.Thumbnail,
-					Duration:      res.Duration,
-					Formats:       res.Formats,
-					PlaylistURLs:  res.PlaylistURLs,
-					Headers:       res.Headers,
-					IsHLS:         res.IsHLS,
-				}
+				results[idx] = resolveSingleHTTPEntry(ctx, httpURLs[idx], headers)
 			}
 		}()
 	}
 	wg.Wait()
+	return results
+}
 
+// handleDLResolve probes one or multiple HTTP URLs using Gopeed-style resource resolution
+// (RFC 6266 Content-Disposition filename, Content-Length, Accept-Ranges, MIME type).
+func handleDLResolve(c *sockr.Ctx) {
+	if engine.Instance == nil {
+		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": "DownloadManager not initialized", "message": "DownloadManager not initialized"})
+		return
+	}
+	httpURLs := parseDLResolveURLs(c.Payload)
+	if len(httpURLs) == 0 {
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": "missing valid HTTP/HTTPS url parameter", "message": "missing valid HTTP/HTTPS url parameter"})
+		return
+	}
+	if len(httpURLs) > maxDLResolveBatchSize {
+		msg := fmt.Sprintf("too many URLs in resolve batch (got %d, max %d)", len(httpURLs), maxDLResolveBatchSize)
+		c.JSON(http.StatusBadRequest, map[string]any{"status": "error", "error": msg, "message": msg})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+
+	results := resolveHTTPBatch(ctx, httpURLs, extractHeadersFromPayload(c.Payload))
 	if len(results) == 1 && results[0].Error != "" {
 		c.JSON(http.StatusInternalServerError, map[string]any{"status": "error", "error": results[0].Error, "message": results[0].Error})
 		return
 	}
-
-	c.JSON(http.StatusOK, map[string]any{
-		"status":    "ok",
-		"resource":  results[0],
-		"resources": results,
-	})
+	c.JSON(http.StatusOK, map[string]any{"status": "ok", "resource": results[0], "resources": results})
 }
 
 func sockrWriteFile(path string, data []byte) error {

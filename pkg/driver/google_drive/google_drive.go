@@ -92,136 +92,151 @@ func BuildGoogleDriveAuthURL(clientID, state string, redirectURI ...string) stri
 	return "https://accounts.google.com/o/oauth2/auth?" + params.Encode()
 }
 
-// ExchangeGoogleDriveAuthCode exchanges an OAuth2 authorization code (or full redirect URL) for a refresh_token,
-// testing both trailing-slash and non-trailing-slash redirect URIs to guarantee compatibility with Google Cloud Console.
-func ExchangeGoogleDriveAuthCode(ctx context.Context, codeOrURL, clientID, clientSecret string, redirectURI ...string) (*GDriveOAuthSession, error) {
+type gdriveTokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
+func extractGDriveAuthCode(codeOrURL string) (string, error) {
 	raw := strings.TrimSpace(codeOrURL)
 	if raw == "" {
-		return nil, fmt.Errorf("authorization code is empty")
+		return "", fmt.Errorf("authorization code is empty")
 	}
-
-	code := raw
 	if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || strings.Contains(raw, "code=") {
 		if u, err := url.Parse(raw); err == nil {
 			if qCode := u.Query().Get("code"); qCode != "" {
-				code = qCode
+				return qCode, nil
 			}
 		}
 	}
+	return raw, nil
+}
 
-	cid, csec := resolveGDriveOAuthCreds(clientID, clientSecret)
-
-	candidateRedirectURIs := []string{
-		GDriveOAuthRedirectURI,   // "http://127.0.0.1:53682/"
-		"http://127.0.0.1:53682", // without trailing slash
+func buildGDriveRedirectCandidates(redirectURI []string) []string {
+	candidates := []string{
+		GDriveOAuthRedirectURI,
+		"http://127.0.0.1:53682",
 		"http://localhost:53682/",
 		"http://localhost:53682",
 	}
 	if len(redirectURI) > 0 && strings.TrimSpace(redirectURI[0]) != "" {
-		candidateRedirectURIs = append([]string{strings.TrimSpace(redirectURI[0])}, candidateRedirectURIs...)
+		return append([]string{strings.TrimSpace(redirectURI[0])}, candidates...)
 	}
+	return candidates
+}
 
-	var lastBodyBytes []byte
+func requestGDriveTokenWithRedirect(ctx context.Context, httpClient *http.Client, code, cid, csec, rURI string) (int, []byte, error) {
+	form := url.Values{}
+	form.Set("code", code)
+	form.Set("client_id", cid)
+	form.Set("client_secret", csec)
+	form.Set("redirect_uri", rURI)
+	form.Set("grant_type", "authorization_code")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		logger.Errorf("[GoogleDrive] ExchangeGoogleDriveAuthCode: http.NewRequestWithContext failed: %v", err)
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		logger.Errorf("[GoogleDrive] ExchangeGoogleDriveAuthCode: httpClient.Do failed: %v", err)
+		return 0, nil, fmt.Errorf("token exchange failed: %w", err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode, b, nil
+}
+
+func exchangeGDriveTokenAcrossURIs(ctx context.Context, httpClient *http.Client, code, cid, csec string, candidates []string) (*gdriveTokenResponse, error) {
+	var lastBody []byte
 	var lastStatus int
-	var tokResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
-	}
-
-	httpClient := &http.Client{Timeout: 30 * time.Second}
-
-	for _, rURI := range candidateRedirectURIs {
-		form := url.Values{}
-		form.Set("code", code)
-		form.Set("client_id", cid)
-		form.Set("client_secret", csec)
-		form.Set("redirect_uri", rURI)
-		form.Set("grant_type", "authorization_code")
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+	var tokResp gdriveTokenResponse
+	for _, rURI := range candidates {
+		status, b, err := requestGDriveTokenWithRedirect(ctx, httpClient, code, cid, csec, rURI)
 		if err != nil {
-			logger.Errorf("[GoogleDrive] ExchangeGoogleDriveAuthCode: http.NewRequestWithContext failed: %v", err)
 			return nil, err
 		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			logger.Errorf("[GoogleDrive] ExchangeGoogleDriveAuthCode: httpClient.Do failed: %v", err)
-			return nil, fmt.Errorf("token exchange failed: %w", err)
-		}
-
-		b, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		lastBodyBytes = b
-		lastStatus = resp.StatusCode
-
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		lastBody, lastStatus = b, status
+		if status >= 200 && status < 300 {
 			_ = json.Unmarshal(b, &tokResp)
 			if tokResp.RefreshToken != "" || tokResp.AccessToken != "" {
-				break
+				return &tokResp, nil
 			}
 		}
-
-		// If Google returned redirect_uri_mismatch, try next candidate URI
 		if strings.Contains(strings.ToLower(string(b)), "redirect_uri_mismatch") {
 			continue
 		}
 		break
 	}
+	return nil, fmt.Errorf("google oauth2 token error (%d): %s", lastStatus, string(lastBody))
+}
 
-	if tokResp.RefreshToken == "" && tokResp.AccessToken == "" {
-		return nil, fmt.Errorf("google oauth2 token error (%d): %s", lastStatus, string(lastBodyBytes))
+func cacheGDriveAccessToken(cid string, tokResp *gdriveTokenResponse) {
+	if tokResp.RefreshToken == "" || tokResp.AccessToken == "" {
+		return
 	}
+	cacheKey := cid + "|" + tokResp.RefreshToken
+	gdriveTokenCacheMu.Lock()
+	gdriveTokenCache[cacheKey] = gdriveTokenCacheEntry{
+		accessToken: tokResp.AccessToken,
+		expiresAt:   time.Now().Add(45 * time.Minute),
+	}
+	gdriveTokenCacheMu.Unlock()
+}
 
+func fetchGDriveAboutUser(ctx context.Context, httpClient *http.Client, accessToken string, result *GDriveOAuthSession) {
+	if accessToken == "" {
+		return
+	}
+	aboutReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)", nil)
+	if err != nil {
+		return
+	}
+	aboutReq.Header.Set("Authorization", "Bearer "+accessToken)
+	aboutResp, err := httpClient.Do(aboutReq)
+	if err != nil {
+		return
+	}
+	defer aboutResp.Body.Close()
+	if aboutResp.StatusCode != http.StatusOK {
+		return
+	}
+	var aboutData struct {
+		User struct {
+			DisplayName  string `json:"displayName"`
+			EmailAddress string `json:"emailAddress"`
+		} `json:"user"`
+	}
+	if b, err := io.ReadAll(aboutResp.Body); err == nil && json.Unmarshal(b, &aboutData) == nil {
+		result.UserEmail = aboutData.User.EmailAddress
+		result.UserName = aboutData.User.DisplayName
+	}
+}
+
+// ExchangeGoogleDriveAuthCode exchanges an OAuth2 authorization code (or full redirect URL) for a refresh_token,
+// testing both trailing-slash and non-trailing-slash redirect URIs to guarantee compatibility with Google Cloud Console.
+func ExchangeGoogleDriveAuthCode(ctx context.Context, codeOrURL, clientID, clientSecret string, redirectURI ...string) (*GDriveOAuthSession, error) {
+	code, err := extractGDriveAuthCode(codeOrURL)
+	if err != nil {
+		return nil, err
+	}
+	cid, csec := resolveGDriveOAuthCreds(clientID, clientSecret)
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	tokResp, err := exchangeGDriveTokenAcrossURIs(ctx, httpClient, code, cid, csec, buildGDriveRedirectCandidates(redirectURI))
+	if err != nil {
+		return nil, err
+	}
 	expiryTime := time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
 	result := &GDriveOAuthSession{
-		Status:       "completed",
-		ClientID:     cid,
-		ClientSecret: csec,
-		RefreshToken: tokResp.RefreshToken,
-		AccessToken:  tokResp.AccessToken,
-		TokenType:    tokResp.TokenType,
-		Expiry:       expiryTime.Format(time.RFC3339),
-		UpdatedAt:    time.Now(),
+		Status: "completed", ClientID: cid, ClientSecret: csec,
+		RefreshToken: tokResp.RefreshToken, AccessToken: tokResp.AccessToken,
+		TokenType: tokResp.TokenType, Expiry: expiryTime.Format(time.RFC3339), UpdatedAt: time.Now(),
 	}
-
-	// Cache access token immediately
-	if tokResp.RefreshToken != "" && tokResp.AccessToken != "" {
-		cacheKey := cid + "|" + tokResp.RefreshToken
-		gdriveTokenCacheMu.Lock()
-		gdriveTokenCache[cacheKey] = gdriveTokenCacheEntry{
-			accessToken: tokResp.AccessToken,
-			expiresAt:   time.Now().Add(45 * time.Minute),
-		}
-		gdriveTokenCacheMu.Unlock()
-	}
-
-	// Best-effort fetch of Google Drive user profile (email & display name)
-	if tokResp.AccessToken != "" {
-		aboutReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)", nil)
-		if err == nil {
-			aboutReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
-			if aboutResp, err := httpClient.Do(aboutReq); err == nil {
-				defer aboutResp.Body.Close()
-				if aboutResp.StatusCode == http.StatusOK {
-					var aboutData struct {
-						User struct {
-							DisplayName  string `json:"displayName"`
-							EmailAddress string `json:"emailAddress"`
-						} `json:"user"`
-					}
-					if b, err := io.ReadAll(aboutResp.Body); err == nil && json.Unmarshal(b, &aboutData) == nil {
-						result.UserEmail = aboutData.User.EmailAddress
-						result.UserName = aboutData.User.DisplayName
-					}
-				}
-			}
-		}
-	}
-
+	cacheGDriveAccessToken(cid, tokResp)
+	fetchGDriveAboutUser(ctx, httpClient, tokResp.AccessToken, result)
 	return result, nil
 }
 
@@ -253,169 +268,19 @@ func StopGoogleDriveOAuthServer() {
 // and invokes onComplete when the user finishes authorizing in their browser.
 func StartGoogleDriveOAuthFlow(clientID, clientSecret, targetTitle string, onComplete func(GDriveOAuthSession), redirectURI ...string) (*GDriveOAuthSession, error) {
 	// Stop any previous listener first so port 53682 is free.
-	StopPCloudOAuthListener()
-	StopDropboxOAuthServer()
-	StopOneDriveOAuthServer()
-	StopGoogleDriveOAuthServer()
-
+	stopAllGDriveOAuthListeners()
 	cid, csec := resolveGDriveOAuthCreds(clientID, clientSecret)
 	state := fmt.Sprintf("up_%d", time.Now().UnixNano())
 	authURL := BuildGoogleDriveAuthURL(cid, state, redirectURI...)
 	localURL := fmt.Sprintf("http://%s/auth?state=%s", GDriveOAuthListenAddr, url.QueryEscape(state))
-
 	ln, err := net.Listen("tcp", GDriveOAuthListenAddr)
 	if err != nil {
 		logger.Errorf("[GoogleDrive] StartGoogleDriveOAuthFlow: net.Listen failed: %v", err)
 		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by another process): %w", GDriveOAuthListenAddr, err)
 	}
-
-	sess := GDriveOAuthSession{
-		Status:       "pending",
-		State:        state,
-		AuthURL:      authURL,
-		LocalURL:     localURL,
-		ClientID:     cid,
-		ClientSecret: csec,
-		TargetTitle:  strings.TrimSpace(targetTitle),
-		UpdatedAt:    time.Now(),
-	}
-
-	gdriveOAuthMu.Lock()
-	gdriveOAuthSession = sess
-	gdriveOAuthMu.Unlock()
-
-	mux := http.NewServeMux()
-	var srv *http.Server
-
-	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, authURL, http.StatusFound)
-	})
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		code := strings.TrimSpace(q.Get("code"))
-		oauthErr := strings.TrimSpace(q.Get("error"))
-		reqState := strings.TrimSpace(q.Get("state"))
-
-		// If the user opened http://127.0.0.1:53682/ directly in their browser without code/error,
-		// redirect them straight to Google OAuth consent screen just like rclone authorize!
-		if code == "" && oauthErr == "" {
-			http.Redirect(w, r, authURL, http.StatusFound)
-			return
-		}
-
-		if reqState != "" && reqState != state {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, renderOAuthResultHTML(false, "Invalid OAuth state parameter (CSRF check failed).", "", ""))
-			return
-		}
-
-		if oauthErr != "" {
-			errMsg := fmt.Sprintf("Google OAuth returned error: %s", oauthErr)
-			gdriveOAuthMu.Lock()
-			gdriveOAuthSession.Status = "error"
-			gdriveOAuthSession.Error = errMsg
-			gdriveOAuthSession.UpdatedAt = time.Now()
-			snap := gdriveOAuthSession
-			gdriveOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, renderOAuthResultHTML(false, errMsg, "", ""))
-			if onComplete != nil {
-				go onComplete(snap)
-			}
-			go func() {
-				time.Sleep(3 * time.Second)
-				StopGoogleDriveOAuthServer()
-			}()
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		exchanged, err := ExchangeGoogleDriveAuthCode(ctx, code, cid, csec, redirectURI...)
-		if err != nil {
-			logger.Errorf("[GoogleDrive] StartGoogleDriveOAuthFlow: ExchangeGoogleDriveAuthCode failed: %v", err)
-			errMsg := err.Error()
-			gdriveOAuthMu.Lock()
-			gdriveOAuthSession.Status = "error"
-			gdriveOAuthSession.Error = errMsg
-			gdriveOAuthSession.UpdatedAt = time.Now()
-			snap := gdriveOAuthSession
-			gdriveOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = fmt.Fprint(w, renderOAuthResultHTML(false, errMsg, "", ""))
-			if onComplete != nil {
-				go onComplete(snap)
-			}
-			go func() {
-				time.Sleep(3 * time.Second)
-				StopGoogleDriveOAuthServer()
-			}()
-			return
-		}
-
-		gdriveOAuthMu.Lock()
-		gdriveOAuthSession.Status = "completed"
-		gdriveOAuthSession.RefreshToken = exchanged.RefreshToken
-		gdriveOAuthSession.AccessToken = exchanged.AccessToken
-		gdriveOAuthSession.TokenType = exchanged.TokenType
-		gdriveOAuthSession.Expiry = exchanged.Expiry
-		gdriveOAuthSession.UserEmail = exchanged.UserEmail
-		gdriveOAuthSession.UserName = exchanged.UserName
-		gdriveOAuthSession.Error = ""
-		gdriveOAuthSession.UpdatedAt = time.Now()
-		snap := gdriveOAuthSession
-		gdriveOAuthMu.Unlock()
-
-		logger.Infof("[GoogleDrive OAuth] Captured fresh refresh_token via 127.0.0.1:53682 (user=%s)", exchanged.UserEmail)
-
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, renderOAuthResultHTML(true, "Google Drive OAuth2 Refresh Token captured automatically by Uploader Plus.", exchanged.RefreshToken, exchanged.UserEmail))
-
-		if onComplete != nil {
-			go onComplete(snap)
-		}
-		go func() {
-			time.Sleep(4 * time.Second)
-			StopGoogleDriveOAuthServer()
-		}()
-	})
-
-	srv = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	gdriveOAuthMu.Lock()
-	gdriveOAuthSrv = srv
-	gdriveOAuthMu.Unlock()
-	oauthutil.SetActiveServer(srv)
-
-	go func() {
-		logger.Infof("[GoogleDrive OAuth] Listening on http://%s/ for Google OAuth callback", GDriveOAuthListenAddr)
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			logger.Warnf("[GoogleDrive OAuth] Listener stopped with error: %v", err)
-		}
-	}()
-
-	// Auto-timeout after 5 minutes if unused
-	go func(expectedState string) {
-		time.Sleep(5 * time.Minute)
-		gdriveOAuthMu.Lock()
-		stillPending := gdriveOAuthSession.State == expectedState && gdriveOAuthSession.Status == "pending"
-		gdriveOAuthMu.Unlock()
-		if stillPending {
-			StopGoogleDriveOAuthServer()
-		}
-	}(state)
-
+	sess := initGDriveOAuthSession(cid, csec, state, authURL, localURL, targetTitle)
+	mux := newGDriveOAuthMux(cid, csec, state, authURL, onComplete, redirectURI)
+	startGDriveOAuthServer(mux, ln, state)
 	return &sess, nil
 }
 
@@ -517,136 +382,127 @@ func gdriveNoteRateLimit() {
 	gdrivePacerMu.Unlock()
 }
 
+type gdriveClientSecretEntry struct {
+	ClientID     string   `json:"client_id"`
+	ClientSecret string   `json:"client_secret"`
+	RedirectURIs []string `json:"redirect_uris"`
+}
+
+func parseGDriveClientSecretJSON(s string, cfg *config.UploadConfig) bool {
+	var secretObj struct {
+		Web       *gdriveClientSecretEntry `json:"web"`
+		Installed *gdriveClientSecretEntry `json:"installed"`
+	}
+	if json.Unmarshal([]byte(s), &secretObj) != nil || (secretObj.Web == nil && secretObj.Installed == nil) {
+		return false
+	}
+	entry := secretObj.Web
+	if entry == nil {
+		entry = secretObj.Installed
+	}
+	if entry.ClientID != "" {
+		cfg.ClientID = strings.TrimSpace(entry.ClientID)
+	}
+	if entry.ClientSecret != "" {
+		cfg.ClientSecret = strings.TrimSpace(entry.ClientSecret)
+	}
+	return true
+}
+
+func parseGDriveTokenJSON(s string, cfg *config.UploadConfig, accessToken *string, expiry *time.Time, fillClient bool) bool {
+	var tokObj struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+		Expiry       string `json:"expiry"`
+	}
+	if json.Unmarshal([]byte(s), &tokObj) != nil {
+		return false
+	}
+	if tokObj.RefreshToken != "" {
+		cfg.RefreshToken = strings.TrimSpace(tokObj.RefreshToken)
+	}
+	if fillClient && tokObj.ClientID != "" && cfg.ClientID == "" {
+		cfg.ClientID = strings.TrimSpace(tokObj.ClientID)
+	}
+	if fillClient && tokObj.ClientSecret != "" && cfg.ClientSecret == "" {
+		cfg.ClientSecret = strings.TrimSpace(tokObj.ClientSecret)
+	}
+	if tokObj.AccessToken != "" {
+		*accessToken = strings.TrimSpace(tokObj.AccessToken)
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(tokObj.Expiry)); err == nil {
+			*expiry = t
+		}
+	}
+	return true
+}
+
+func applyGDriveINILine(k, v string, cfg *config.UploadConfig, accessToken *string, expiry *time.Time) {
+	switch k {
+	case "client_id":
+		if v != "" {
+			cfg.ClientID = v
+		}
+	case "client_secret":
+		if v != "" {
+			cfg.ClientSecret = v
+		}
+	case "root_folder_id", "team_drive":
+		if v != "" && cfg.RootFolderID == "" {
+			cfg.RootFolderID = v
+		}
+	case "refresh_token":
+		if v != "" {
+			cfg.RefreshToken = v
+		}
+	case "token":
+		parseGDriveTokenJSON(v, cfg, accessToken, expiry, false)
+	}
+}
+
+func parseGDriveINISnippet(s string, cfg *config.UploadConfig, accessToken *string, expiry *time.Time) {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || (strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) {
+			continue
+		}
+		eq := strings.Index(line, "=")
+		if eq <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(line[:eq]))
+		v := strings.TrimSpace(line[eq+1:])
+		applyGDriveINILine(k, v, cfg, accessToken, expiry)
+	}
+}
+
+func parseGDriveConfigBlob(raw string, cfg *config.UploadConfig, accessToken *string, expiry *time.Time) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return
+	}
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		if parseGDriveClientSecretJSON(s, cfg) {
+			return
+		}
+		if parseGDriveTokenJSON(s, cfg, accessToken, expiry, true) {
+			return
+		}
+	}
+	if strings.Contains(s, "\n") || strings.Contains(s, "=") {
+		parseGDriveINISnippet(s, cfg, accessToken, expiry)
+	}
+}
+
 // normalizeGoogleDriveConfig extracts client_id, client_secret, refresh_token, access_token, and root_folder_id
 // when a user pastes an rclone.conf section or JSON token object into RefreshToken, APIKey, or Pass.
 func normalizeGoogleDriveConfig(cfg config.UploadConfig) (config.UploadConfig, string, time.Time) {
 	var directAccessToken string
 	var directExpiry time.Time
-
-	tryParseBlob := func(raw string) {
-		s := strings.TrimSpace(raw)
-		if s == "" {
-			return
-		}
-		// Check if it's a Google Cloud client_secret_*.json file: {"web":{...}} or {"installed":{...}}
-		if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-			var secretObj struct {
-				Web *struct {
-					ClientID     string   `json:"client_id"`
-					ClientSecret string   `json:"client_secret"`
-					RedirectURIs []string `json:"redirect_uris"`
-				} `json:"web"`
-				Installed *struct {
-					ClientID     string   `json:"client_id"`
-					ClientSecret string   `json:"client_secret"`
-					RedirectURIs []string `json:"redirect_uris"`
-				} `json:"installed"`
-			}
-			if json.Unmarshal([]byte(s), &secretObj) == nil && (secretObj.Web != nil || secretObj.Installed != nil) {
-				if secretObj.Web != nil {
-					if secretObj.Web.ClientID != "" {
-						cfg.ClientID = strings.TrimSpace(secretObj.Web.ClientID)
-					}
-					if secretObj.Web.ClientSecret != "" {
-						cfg.ClientSecret = strings.TrimSpace(secretObj.Web.ClientSecret)
-					}
-				} else if secretObj.Installed != nil {
-					if secretObj.Installed.ClientID != "" {
-						cfg.ClientID = strings.TrimSpace(secretObj.Installed.ClientID)
-					}
-					if secretObj.Installed.ClientSecret != "" {
-						cfg.ClientSecret = strings.TrimSpace(secretObj.Installed.ClientSecret)
-					}
-				}
-				return
-			}
-		}
-
-		// Check if it's a JSON token object: {"access_token":"...","refresh_token":"1//..."}
-		if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
-			var tokObj struct {
-				AccessToken  string `json:"access_token"`
-				RefreshToken string `json:"refresh_token"`
-				ClientID     string `json:"client_id"`
-				ClientSecret string `json:"client_secret"`
-				Expiry       string `json:"expiry"`
-			}
-			if json.Unmarshal([]byte(s), &tokObj) == nil {
-				if tokObj.RefreshToken != "" {
-					cfg.RefreshToken = strings.TrimSpace(tokObj.RefreshToken)
-				}
-				if tokObj.ClientID != "" && cfg.ClientID == "" {
-					cfg.ClientID = strings.TrimSpace(tokObj.ClientID)
-				}
-				if tokObj.ClientSecret != "" && cfg.ClientSecret == "" {
-					cfg.ClientSecret = strings.TrimSpace(tokObj.ClientSecret)
-				}
-				if tokObj.AccessToken != "" {
-					directAccessToken = strings.TrimSpace(tokObj.AccessToken)
-					if t, err := time.Parse(time.RFC3339, strings.TrimSpace(tokObj.Expiry)); err == nil {
-						directExpiry = t
-					}
-				}
-				return
-			}
-		}
-		// Check if it's an rclone.conf INI snippet containing key = value lines
-		if strings.Contains(s, "\n") || strings.Contains(s, "=") {
-			lines := strings.Split(s, "\n")
-			for _, line := range lines {
-				line = strings.TrimSpace(line)
-				if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || (strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]")) {
-					continue
-				}
-				eq := strings.Index(line, "=")
-				if eq <= 0 {
-					continue
-				}
-				k := strings.ToLower(strings.TrimSpace(line[:eq]))
-				v := strings.TrimSpace(line[eq+1:])
-				switch k {
-				case "client_id":
-					if v != "" {
-						cfg.ClientID = v
-					}
-				case "client_secret":
-					if v != "" {
-						cfg.ClientSecret = v
-					}
-				case "root_folder_id", "team_drive":
-					if v != "" && cfg.RootFolderID == "" {
-						cfg.RootFolderID = v
-					}
-				case "refresh_token":
-					if v != "" {
-						cfg.RefreshToken = v
-					}
-				case "token":
-					var tokObj struct {
-						AccessToken  string `json:"access_token"`
-						RefreshToken string `json:"refresh_token"`
-						Expiry       string `json:"expiry"`
-					}
-					if json.Unmarshal([]byte(v), &tokObj) == nil {
-						if tokObj.RefreshToken != "" {
-							cfg.RefreshToken = strings.TrimSpace(tokObj.RefreshToken)
-						}
-						if tokObj.AccessToken != "" {
-							directAccessToken = strings.TrimSpace(tokObj.AccessToken)
-							if t, err := time.Parse(time.RFC3339, strings.TrimSpace(tokObj.Expiry)); err == nil {
-								directExpiry = t
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	tryParseBlob(cfg.RefreshToken)
-	tryParseBlob(cfg.APIKey)
-	tryParseBlob(cfg.Pass)
-
+	parseGDriveConfigBlob(cfg.RefreshToken, &cfg, &directAccessToken, &directExpiry)
+	parseGDriveConfigBlob(cfg.APIKey, &cfg, &directAccessToken, &directExpiry)
+	parseGDriveConfigBlob(cfg.Pass, &cfg, &directAccessToken, &directExpiry)
 	return cfg, directAccessToken, directExpiry
 }
 
@@ -682,62 +538,90 @@ func (g *GoogleDriveManager) getAccessToken(ctx context.Context) (string, error)
 	normCfg, directAccess, directExpiry := normalizeGoogleDriveConfig(g.Config)
 	g.Config = normCfg
 
-	refreshToken := strings.TrimSpace(g.Config.RefreshToken)
-	apiKey := strings.TrimSpace(g.Config.APIKey)
+	refreshToken, directToken, err := resolveGDriveRefreshOrDirectToken(g.Config, directAccess)
+	if err != nil {
+		return "", err
+	}
+	if refreshToken == "" {
+		return directToken, nil
+	}
 
-	// If no refresh token is set, allow APIKey or Pass to act as refresh token or direct bearer token.
+	clientID, clientSecret := resolveGDriveClientCredentials(g.Config)
+	cacheKey := clientID + "|" + refreshToken
+	if cached, ok := lookupCachedGDriveToken(cacheKey, directAccess, directExpiry); ok {
+		return cached, nil
+	}
+
+	accessToken, expiresIn, err := exchangeGDriveRefreshToken(ctx, clientID, clientSecret, refreshToken)
+	if err != nil {
+		return "", err
+	}
+	storeCachedGDriveToken(cacheKey, accessToken, expiresIn)
+	return accessToken, nil
+}
+
+func resolveGDriveRefreshOrDirectToken(cfg config.UploadConfig, directAccess string) (string, string, error) {
+	refreshToken := strings.TrimSpace(cfg.RefreshToken)
+	apiKey := strings.TrimSpace(cfg.APIKey)
+	pass := strings.TrimSpace(cfg.Pass)
+
 	if refreshToken == "" && strings.HasPrefix(apiKey, "1//") {
 		refreshToken = apiKey
 	}
-	if refreshToken == "" && strings.HasPrefix(strings.TrimSpace(g.Config.Pass), "1//") {
-		refreshToken = strings.TrimSpace(g.Config.Pass)
+	if refreshToken == "" && strings.HasPrefix(pass, "1//") {
+		refreshToken = pass
 	}
-
-	if refreshToken == "" {
-		if directAccess != "" {
-			return directAccess, nil
-		}
-		if apiKey != "" {
-			return apiKey, nil
-		}
-		if strings.TrimSpace(g.Config.Pass) != "" {
-			return strings.TrimSpace(g.Config.Pass), nil
-		}
-		return "", fmt.Errorf("google_drive requires refresh_token or api_key (OAuth2 access/refresh token)")
+	if refreshToken != "" {
+		return refreshToken, "", nil
 	}
+	if directAccess != "" {
+		return "", directAccess, nil
+	}
+	if apiKey != "" {
+		return "", apiKey, nil
+	}
+	if pass != "" {
+		return "", pass, nil
+	}
+	return "", "", fmt.Errorf("google_drive requires refresh_token or api_key (OAuth2 access/refresh token)")
+}
 
-	clientID := strings.TrimSpace(g.Config.ClientID)
-	if clientID == "" && strings.TrimSpace(g.Config.Username) != "" {
-		clientID = strings.TrimSpace(g.Config.Username)
+func resolveGDriveClientCredentials(cfg config.UploadConfig) (string, string) {
+	clientID := strings.TrimSpace(cfg.ClientID)
+	if clientID == "" && strings.TrimSpace(cfg.Username) != "" {
+		clientID = strings.TrimSpace(cfg.Username)
 	}
 	if clientID == "" {
 		clientID = defaultGDriveClientID
 	}
-
-	clientSecret := strings.TrimSpace(g.Config.ClientSecret)
-	if clientSecret == "" && strings.TrimSpace(g.Config.Pass) != "" && !strings.HasPrefix(strings.TrimSpace(g.Config.Pass), "1//") && !strings.Contains(g.Config.Pass, "=") && !strings.HasPrefix(strings.TrimSpace(g.Config.Pass), "{") {
-		clientSecret = strings.TrimSpace(g.Config.Pass)
+	clientSecret := strings.TrimSpace(cfg.ClientSecret)
+	pass := strings.TrimSpace(cfg.Pass)
+	if clientSecret == "" && pass != "" && !strings.HasPrefix(pass, "1//") && !strings.Contains(cfg.Pass, "=") && !strings.HasPrefix(pass, "{") {
+		clientSecret = pass
 	}
 	if clientSecret == "" {
 		clientSecret = defaultGDriveClientSecret
 	}
+	return clientID, clientSecret
+}
 
-	cacheKey := clientID + "|" + refreshToken
+func lookupCachedGDriveToken(cacheKey, directAccess string, directExpiry time.Time) (string, bool) {
 	gdriveTokenCacheMu.Lock()
+	defer gdriveTokenCacheMu.Unlock()
 	if cached, ok := gdriveTokenCache[cacheKey]; ok && time.Now().Before(cached.expiresAt) {
-		gdriveTokenCacheMu.Unlock()
-		return cached.accessToken, nil
+		return cached.accessToken, true
 	}
 	if directAccess != "" && !directExpiry.IsZero() && time.Now().Add(2*time.Minute).Before(directExpiry) {
 		gdriveTokenCache[cacheKey] = gdriveTokenCacheEntry{
 			accessToken: directAccess,
 			expiresAt:   directExpiry.Add(-1 * time.Minute),
 		}
-		gdriveTokenCacheMu.Unlock()
-		return directAccess, nil
+		return directAccess, true
 	}
-	gdriveTokenCacheMu.Unlock()
+	return "", false
+}
 
+func exchangeGDriveRefreshToken(ctx context.Context, clientID, clientSecret, refreshToken string) (string, int, error) {
 	form := url.Values{}
 	form.Set("client_id", clientID)
 	form.Set("client_secret", clientSecret)
@@ -747,7 +631,7 @@ func (g *GoogleDriveManager) getAccessToken(ctx context.Context) (string, error)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		logger.Errorf("[GoogleDrive] GoogleDriveManager.getAccessToken: http.NewRequestWithContext failed: %v", err)
-		return "", err
+		return "", 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
@@ -755,40 +639,43 @@ func (g *GoogleDriveManager) getAccessToken(ctx context.Context) (string, error)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		logger.Errorf("[GoogleDrive] GoogleDriveManager.getAccessToken: httpClient.Do failed: %v", err)
-		return "", fmt.Errorf("google_drive token refresh request failed: %w", err)
+		return "", 0, fmt.Errorf("google_drive token refresh request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("google_drive token refresh failed (%d): %s", resp.StatusCode, string(bodyBytes))
+		return "", 0, fmt.Errorf("google_drive token refresh failed (%d): %s", resp.StatusCode, string(bodyBytes))
 	}
+	return parseGDriveTokenResponse(bodyBytes)
+}
 
+func parseGDriveTokenResponse(bodyBytes []byte) (string, int, error) {
 	var tokResp struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := json.Unmarshal(bodyBytes, &tokResp); err != nil {
 		logger.Errorf("[GoogleDrive] GoogleDriveManager.getAccessToken: json.Unmarshal failed: %v", err)
-		return "", fmt.Errorf("google_drive token parse failed: %w", err)
+		return "", 0, fmt.Errorf("google_drive token parse failed: %w", err)
 	}
 	if tokResp.AccessToken == "" {
-		return "", fmt.Errorf("google_drive token response missing access_token")
+		return "", 0, fmt.Errorf("google_drive token response missing access_token")
 	}
+	return tokResp.AccessToken, tokResp.ExpiresIn, nil
+}
 
-	exp := time.Duration(tokResp.ExpiresIn-60) * time.Second
+func storeCachedGDriveToken(cacheKey, accessToken string, expiresIn int) {
+	exp := time.Duration(expiresIn-60) * time.Second
 	if exp <= 0 {
 		exp = 45 * time.Minute
 	}
-
 	gdriveTokenCacheMu.Lock()
 	gdriveTokenCache[cacheKey] = gdriveTokenCacheEntry{
-		accessToken: tokResp.AccessToken,
+		accessToken: accessToken,
 		expiresAt:   time.Now().Add(exp),
 	}
 	gdriveTokenCacheMu.Unlock()
-
-	return tokResp.AccessToken, nil
 }
 
 // isGDriveRetryableStatus checks if a Google Drive HTTP response is a transient 429/5xx or a 403 rate-limit
@@ -1231,6 +1118,12 @@ func (g *GoogleDriveManager) UploadFileFromFile(filePath string, folderID string
 //  2. Multi-Strategy Resumable Upload (uploadType=resumable) with automatic pacer/backoff retry,
 //     Two-Step Metadata Shell + PATCH Resumable fallback (/drive/v3/files -> /upload/drive/v3/files/{id}),
 //     and Streamed Multipart fallback when Google Drive returns 403 rateLimitExceeded on shared project quotas (rclone#7384).
+const (
+	gdriveResumableAlign = 256 * 1024       // 256 KiB alignment required by Google Drive API v3
+	gdriveChunkSize      = 32 * 1024 * 1024 // 32 MiB per intermediate checkpoint chunk
+	gdriveMaxAttempts    = 35
+)
+
 func (g *GoogleDriveManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -1254,14 +1147,7 @@ func (g *GoogleDriveManager) UploadFileFromFileWithContext(ctx context.Context, 
 	}
 
 	parentID := g.resolveRootFolder(folderID)
-	mimeType := RcloneMimeType(fileName)
-
-	meta := map[string]any{
-		"name":     fileName,
-		"parents":  []string{parentID},
-		"mimeType": mimeType,
-	}
-	metaBytes, _ := json.Marshal(meta)
+	mimeType, metaBytes := buildGDriveUploadMeta(fileName, parentID)
 
 	// Strategy 1: Fast-path for small files <= 8 MiB using zero-RAM streamed multipart/related (uses 1 Drive API query instead of 2)
 	const multipartFastThreshold = 8 * 1024 * 1024
@@ -1271,11 +1157,9 @@ func (g *GoogleDriveManager) UploadFileFromFileWithContext(ctx context.Context, 
 		}
 	}
 
-	// Strategy 2: Initiate resumable upload session (tries standard POST /upload/drive/v3/files?uploadType=resumable
-	// and falls back to Two-Step POST /drive/v3/files + PATCH /upload/drive/v3/files/{id}?uploadType=resumable on 403 rateLimitExceeded)
+	// Strategy 2: Initiate resumable upload session (with streamed multipart fallback for <= 32 MiB on throttling)
 	sessionURI, shellFileID, initErr := g.initResumableUploadSession(ctx, metaBytes, mimeType, fileSize, token)
 	if initErr != nil || sessionURI == "" {
-		// Only fall back to unchunked multipart for smaller files (<= 32 MiB) where re-streaming on 403 is cheap.
 		if fileSize <= 32*1024*1024 {
 			logger.Warnf("[GoogleDrive] ResumableInit throttled (%v) — falling back to streamed multipart upload for %s", initErr, fileName)
 			if res, mpErr := g.uploadStreamedMultipart(ctx, file, fileSize, fileName, mimeType, metaBytes, token, progressFn); mpErr == nil {
@@ -1291,166 +1175,232 @@ func (g *GoogleDriveManager) UploadFileFromFileWithContext(ctx context.Context, 
 		return nil, initErr
 	}
 
-	// Step 2: Chunked Resumable Upload with 256 KiB tail-checkpointing.
-	// Intermediate chunks (multiples of 256 KiB, up to 32 MiB each) return HTTP 308 Resume Incomplete
-	// and are checkpointed by Google's Scotty storage server without consuming Drive file-finalization quota.
-	// The final chunk is kept <= 256 KiB so if 403 rateLimitExceeded occurs at 100% finalization,
-	// retries only re-send at most 256 KiB (from 99.9% -> 100%) and NEVER restart from 0%.
-	const (
-		gdriveResumableAlign = 256 * 1024       // 256 KiB alignment required by Google Drive API v3
-		gdriveChunkSize      = 32 * 1024 * 1024 // 32 MiB per intermediate checkpoint chunk
-		maxChunkAttempts     = 35
-	)
+	sess := newGDriveResumableSession(g, file, fileSize, fileName, mimeType, metaBytes, token, sessionURI, shellFileID, progressFn)
+	return sess.run(ctx)
+}
 
+func buildGDriveUploadMeta(fileName, parentID string) (string, []byte) {
+	mimeType := RcloneMimeType(fileName)
+	meta := map[string]any{
+		"name":     fileName,
+		"parents":  []string{parentID},
+		"mimeType": mimeType,
+	}
+	metaBytes, _ := json.Marshal(meta)
+	return mimeType, metaBytes
+}
+
+type gdriveResumableSession struct {
+	mgr               *GoogleDriveManager
+	file              *os.File
+	fileSize          int64
+	fileName          string
+	mimeType          string
+	metaBytes         []byte
+	token             string
+	sessionURI        string
+	shellFileID       string
+	tailStart         int64
+	uploadClient      *http.Client
+	hostLabel         string
+	uploadStart       time.Time
+	lastReport        time.Time
+	lastLog           time.Time
+	smoothedSpeed     float64
+	highWaterUploaded int64
+	progressFn        config.HostUploadProgressFunc
+}
+
+func newGDriveResumableSession(
+	mgr *GoogleDriveManager,
+	file *os.File,
+	fileSize int64,
+	fileName, mimeType string,
+	metaBytes []byte,
+	token, sessionURI, shellFileID string,
+	progressFn config.HostUploadProgressFunc,
+) *gdriveResumableSession {
 	var tailStart int64
 	if fileSize > gdriveResumableAlign {
 		tailStart = ((fileSize - 1) / gdriveResumableAlign) * gdriveResumableAlign
-	}
-
-	uploadClient := &http.Client{
-		Timeout: 0,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
 	}
 
 	shortName := fileName
 	if len(shortName) > 28 {
 		shortName = shortName[:25] + "..."
 	}
-	hostLabel := fmt.Sprintf("GoogleDrive|%s", shortName)
 
-	uploadStart := time.Now()
-	lastReport := uploadStart
-	var lastLog time.Time
-	var smoothedSpeed float64
-	var highWaterUploaded int64
+	now := time.Now()
+	return &gdriveResumableSession{
+		mgr:         mgr,
+		file:        file,
+		fileSize:    fileSize,
+		fileName:    fileName,
+		mimeType:    mimeType,
+		metaBytes:   metaBytes,
+		token:       token,
+		sessionURI:  sessionURI,
+		shellFileID: shellFileID,
+		tailStart:   tailStart,
+		uploadClient: &http.Client{
+			Timeout: 0,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		hostLabel:   fmt.Sprintf("GoogleDrive|%s", shortName),
+		uploadStart: now,
+		lastReport:  now,
+		progressFn:  progressFn,
+	}
+}
 
-	monotonicProgressFn := func(uploaded, total int64, speed float64, percent float64) {
-		if uploaded < highWaterUploaded {
-			uploaded = highWaterUploaded
-			if total > 0 {
-				percent = float64(uploaded) * 100 / float64(total)
+func (s *gdriveResumableSession) monotonicProgress(uploaded, total int64, speed, percent float64) {
+	if uploaded < s.highWaterUploaded {
+		uploaded = s.highWaterUploaded
+		if total > 0 {
+			percent = float64(uploaded) * 100 / float64(total)
+		}
+	} else {
+		s.highWaterUploaded = uploaded
+	}
+	if s.progressFn != nil {
+		s.progressFn(uploaded, total, speed, percent)
+	}
+}
+
+func (s *gdriveResumableSession) computeChunkLen(offset int64) (int64, bool) {
+	var chunkLen int64
+	if s.fileSize == 0 {
+		chunkLen = 0
+	} else if offset < s.tailStart {
+		chunkLen = s.tailStart - offset
+		if chunkLen > gdriveChunkSize {
+			chunkLen = gdriveChunkSize
+		}
+		chunkLen = (chunkLen / gdriveResumableAlign) * gdriveResumableAlign
+		if chunkLen <= 0 {
+			chunkLen = s.fileSize - offset
+		}
+	} else {
+		chunkLen = s.fileSize - offset
+	}
+	isFinal := s.fileSize == 0 || (offset+chunkLen >= s.fileSize)
+	return chunkLen, isFinal
+}
+
+func (s *gdriveResumableSession) syncOffsetOnRetry(ctx context.Context, offset int64) (int64, any, bool) {
+	committed, completedBody, sessionExpired := s.mgr.queryResumableOffset(ctx, s.sessionURI, s.fileSize, s.token)
+	if len(completedBody) > 0 {
+		if s.progressFn != nil {
+			s.progressFn(s.fileSize, s.fileSize, s.smoothedSpeed, 100)
+		}
+		return offset, parseGDriveUploadedResult(completedBody, s.fileName), true
+	}
+	if sessionExpired {
+		if newURI, newShell, iErr := s.mgr.initResumableUploadSession(ctx, s.metaBytes, s.mimeType, s.fileSize, s.token); iErr == nil && newURI != "" {
+			if s.shellFileID != "" && s.shellFileID != newShell {
+				_ = s.mgr.DeleteFile(s.shellFileID)
 			}
-		} else {
-			highWaterUploaded = uploaded
+			s.sessionURI = newURI
+			s.shellFileID = newShell
+			return 0, nil, false
 		}
-		if progressFn != nil {
-			progressFn(uploaded, total, speed, percent)
-		}
+		return offset, nil, false
+	}
+	if committed > offset && committed <= s.fileSize {
+		return committed, nil, false
+	}
+	return offset, nil, false
+}
+
+func (s *gdriveResumableSession) sendChunk(ctx context.Context, offset, chunkLen int64, isFinalChunk bool, chunkAttempt int) (*http.Response, []byte, error) {
+	if _, seekErr := s.file.Seek(offset, io.SeekStart); seekErr != nil {
+		logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: file.Seek failed: %v", seekErr)
+		return nil, nil, fmt.Errorf("google_drive seek failed: %w", seekErr)
+	}
+	if err := gdrivePaceRequest(ctx, isFinalChunk); err != nil {
+		logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: gdrivePaceRequest failed: %v", err)
+		return nil, nil, err
 	}
 
+	now := time.Now()
+	if s.lastReport.IsZero() {
+		s.lastReport = now
+	}
+	// Prevent duplicate 100.0% terminal log spam when retrying the tiny <=256 KiB finalization tail
+	if isFinalChunk && chunkAttempt > 0 {
+		s.lastLog = now
+	}
+
+	progressReader := &progress.HostProgressReader{
+		HostName:      s.hostLabel,
+		Reader:        io.LimitReader(s.file, chunkLen),
+		Total:         s.fileSize,
+		Uploaded:      offset,
+		LastBytes:     offset,
+		SmoothedSpeed: s.smoothedSpeed,
+		StartTime:     s.uploadStart,
+		LastReport:    s.lastReport,
+		LastLogTime:   s.lastLog,
+		ProgressFn:    s.monotonicProgress,
+	}
+
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, s.sessionURI, progressReader)
+	if err != nil {
+		logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+		return nil, nil, err
+	}
+	putReq.ContentLength = chunkLen
+	putReq.Header.Set("Content-Type", s.mimeType)
+	putReq.Header.Set("Content-Length", fmt.Sprintf("%d", chunkLen))
+	if s.fileSize > 0 {
+		putReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+chunkLen-1, s.fileSize))
+	}
+
+	putResp, err := s.uploadClient.Do(putReq)
+	if progressReader.SmoothedSpeed > 0 {
+		s.smoothedSpeed = progressReader.SmoothedSpeed
+	}
+	s.lastReport = progressReader.LastReport
+	s.lastLog = progressReader.LastLogTime
+	if err != nil {
+		return nil, nil, err
+	}
+	b, _ := io.ReadAll(putResp.Body)
+	putResp.Body.Close()
+	return putResp, b, nil
+}
+
+func (s *gdriveResumableSession) run(ctx context.Context) (any, error) {
 	var offset int64
 	var respBytes []byte
 	var lastPutStatus int
 	chunkAttempt := 0
 
-	for offset < fileSize || (fileSize == 0 && lastPutStatus == 0) {
-		if chunkAttempt > 0 && fileSize > 0 {
-			// Query Google's resumable session to see if the chunk or full file was already committed
-			committed, completedBody, sessionExpired := g.queryResumableOffset(ctx, sessionURI, fileSize, token)
-			if len(completedBody) > 0 {
-				if progressFn != nil {
-					progressFn(fileSize, fileSize, smoothedSpeed, 100)
-				}
-				return parseGDriveUploadedResult(completedBody, fileName), nil
+	for offset < s.fileSize || (s.fileSize == 0 && lastPutStatus == 0) {
+		if chunkAttempt > 0 && s.fileSize > 0 {
+			nextOffset, completedRes, completed := s.syncOffsetOnRetry(ctx, offset)
+			if completed {
+				return completedRes, nil
 			}
-			if sessionExpired {
-				if newURI, newShell, iErr := g.initResumableUploadSession(ctx, metaBytes, mimeType, fileSize, token); iErr == nil && newURI != "" {
-					if shellFileID != "" && shellFileID != newShell {
-						_ = g.DeleteFile(shellFileID)
-					}
-					sessionURI = newURI
-					shellFileID = newShell
-					offset = 0
-				}
-			} else if committed > offset && committed <= fileSize {
-				offset = committed
-				if offset >= fileSize {
-					break
-				}
+			offset = nextOffset
+			if offset >= s.fileSize {
+				break
 			}
 		}
 
-		// Determine chunk length:
-		// While offset < tailStart, send up to 32 MiB aligned to 256 KiB stopping at tailStart.
-		// Once offset >= tailStart, send the final <= 256 KiB tail to finalize the file.
-		var chunkLen int64
-		if fileSize == 0 {
-			chunkLen = 0
-		} else if offset < tailStart {
-			chunkLen = tailStart - offset
-			if chunkLen > gdriveChunkSize {
-				chunkLen = gdriveChunkSize
-			}
-			chunkLen = (chunkLen / gdriveResumableAlign) * gdriveResumableAlign
-			if chunkLen <= 0 {
-				chunkLen = fileSize - offset
-			}
-		} else {
-			chunkLen = fileSize - offset
-		}
-
-		chunkEnd := offset + chunkLen - 1
-		isFinalChunk := fileSize == 0 || (offset+chunkLen >= fileSize)
-
-		if _, seekErr := file.Seek(offset, io.SeekStart); seekErr != nil {
-			logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: file.Seek failed: %v", seekErr)
-			return nil, fmt.Errorf("google_drive seek failed: %w", seekErr)
-		}
-
-		if err := gdrivePaceRequest(ctx, isFinalChunk); err != nil {
-			logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: gdrivePaceRequest failed: %v", err)
-			return nil, err
-		}
-
-		now := time.Now()
-		if lastReport.IsZero() {
-			lastReport = now
-		}
-		// Prevent duplicate 100.0% terminal log spam when retrying the tiny <=256 KiB finalization tail
-		if isFinalChunk && chunkAttempt > 0 {
-			lastLog = now
-		}
-
-		progressReader := &progress.HostProgressReader{
-			HostName:      hostLabel,
-			Reader:        io.LimitReader(file, chunkLen),
-			Total:         fileSize,
-			Uploaded:      offset,
-			LastBytes:     offset,
-			SmoothedSpeed: smoothedSpeed,
-			StartTime:     uploadStart,
-			LastReport:    lastReport,
-			LastLogTime:   lastLog,
-			ProgressFn:    monotonicProgressFn,
-		}
-
-		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, sessionURI, progressReader)
+		chunkLen, isFinalChunk := s.computeChunkLen(offset)
+		putResp, b, err := s.sendChunk(ctx, offset, chunkLen, isFinalChunk, chunkAttempt)
 		if err != nil {
-			logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-			return nil, err
-		}
-		putReq.ContentLength = chunkLen
-		putReq.Header.Set("Content-Type", mimeType)
-		putReq.Header.Set("Content-Length", fmt.Sprintf("%d", chunkLen))
-		if fileSize > 0 {
-			putReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, chunkEnd, fileSize))
-		}
-
-		putResp, err := uploadClient.Do(putReq)
-		if progressReader.SmoothedSpeed > 0 {
-			smoothedSpeed = progressReader.SmoothedSpeed
-		}
-		lastReport = progressReader.LastReport
-		lastLog = progressReader.LastLogTime
-
-		if err != nil {
+			if putResp == nil && (strings.Contains(err.Error(), "seek failed") || ctx.Err() != nil) {
+				return nil, err
+			}
 			logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext error: %v", err)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if chunkAttempt+1 < maxChunkAttempts {
+			if chunkAttempt+1 < gdriveMaxAttempts {
 				_ = gdriveWaitBackoff(ctx, chunkAttempt, "ResumableUpload", 0, nil)
 				chunkAttempt++
 				continue
@@ -1458,34 +1408,19 @@ func (g *GoogleDriveManager) UploadFileFromFileWithContext(ctx context.Context, 
 			return nil, fmt.Errorf("google_drive resumable upload failed at offset %d: %w", offset, err)
 		}
 
-		b, _ := io.ReadAll(putResp.Body)
-		putResp.Body.Close()
 		lastPutStatus = putResp.StatusCode
 		respBytes = b
 
-		// 200 OK or 201 Created: entire upload finalized and committed
 		if putResp.StatusCode >= 200 && putResp.StatusCode < 300 {
-			offset = fileSize
+			offset = s.fileSize
 			break
 		}
-
-		// 308 Resume Incomplete: intermediate chunk committed by Google's upload server
 		if putResp.StatusCode == 308 {
-			nextOffset := offset + chunkLen
-			if rangeHdr := strings.TrimSpace(putResp.Header.Get("Range")); strings.HasPrefix(rangeHdr, "bytes=0-") {
-				var lastByte int64
-				if _, sErr := fmt.Sscanf(strings.TrimPrefix(rangeHdr, "bytes=0-"), "%d", &lastByte); sErr == nil && lastByte >= 0 {
-					if lastByte+1 > offset {
-						nextOffset = lastByte + 1
-					}
-				}
-			}
-			offset = nextOffset
+			offset = parseGDrive308Offset(putResp.Header.Get("Range"), offset, chunkLen)
 			chunkAttempt = 0
 			continue
 		}
-
-		if isGDriveRetryableStatus(putResp.StatusCode, b) && chunkAttempt+1 < maxChunkAttempts {
+		if isGDriveRetryableStatus(putResp.StatusCode, b) && chunkAttempt+1 < gdriveMaxAttempts {
 			if wErr := gdriveWaitBackoff(ctx, chunkAttempt, "ResumableUpload", putResp.StatusCode, putResp.Header, b); wErr != nil {
 				logger.Errorf("[GoogleDrive] GoogleDriveManager.UploadFileFromFileWithContext: gdriveWaitBackoff failed: %v", wErr)
 				return nil, wErr
@@ -1494,20 +1429,33 @@ func (g *GoogleDriveManager) UploadFileFromFileWithContext(ctx context.Context, 
 			continue
 		}
 
-		if shellFileID != "" {
-			_ = g.DeleteFile(shellFileID)
+		if s.shellFileID != "" {
+			_ = s.mgr.DeleteFile(s.shellFileID)
 		}
 		return nil, fmt.Errorf("google_drive upload error (%d): %s", putResp.StatusCode, string(b))
 	}
 
 	if lastPutStatus < 200 || lastPutStatus >= 300 {
-		if shellFileID != "" {
-			_ = g.DeleteFile(shellFileID)
+		if s.shellFileID != "" {
+			_ = s.mgr.DeleteFile(s.shellFileID)
 		}
 		return nil, fmt.Errorf("google_drive upload error (%d): %s", lastPutStatus, string(respBytes))
 	}
+	return parseGDriveUploadedResult(respBytes, s.fileName), nil
+}
 
-	return parseGDriveUploadedResult(respBytes, fileName), nil
+func parseGDrive308Offset(rangeHdr string, offset, chunkLen int64) int64 {
+	nextOffset := offset + chunkLen
+	trimmed := strings.TrimSpace(rangeHdr)
+	if strings.HasPrefix(trimmed, "bytes=0-") {
+		var lastByte int64
+		if _, sErr := fmt.Sscanf(strings.TrimPrefix(trimmed, "bytes=0-"), "%d", &lastByte); sErr == nil && lastByte >= 0 {
+			if lastByte+1 > offset {
+				nextOffset = lastByte + 1
+			}
+		}
+	}
+	return nextOffset
 }
 
 // initResumableUploadSession initiates a Google Drive resumable upload session with multi-endpoint fallback:

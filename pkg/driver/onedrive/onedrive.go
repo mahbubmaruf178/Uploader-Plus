@@ -315,16 +315,11 @@ func StopOneDriveOAuthServer() {
 // and invokes onComplete when the user completes Microsoft authorization in their browser.
 func StartOneDriveOAuthFlow(clientID, clientSecret, targetTitle string, onComplete func(OneDriveOAuthSession)) (*OneDriveOAuthSession, error) {
 	// Ensure port 53682 is free from any previous Google Drive, OneDrive, Dropbox, or pCloud OAuth listener.
-	StopPCloudOAuthListener()
-	StopDropboxOAuthServer()
-	StopGoogleDriveOAuthServer()
-	StopOneDriveOAuthServer()
-
+	stopAllOneDriveOAuthListeners()
 	cid, csec := resolveOneDriveOAuthCreds(clientID, clientSecret)
 	state := fmt.Sprintf("od_%d", time.Now().UnixNano())
 	authURL := BuildOneDriveAuthURL(cid, state)
 	localURL := fmt.Sprintf("http://localhost:53682/auth?state=%s", url.QueryEscape(state))
-
 	ln, err := net.Listen("tcp", OneDriveOAuthListenAddr)
 	if err != nil {
 		logger.Errorf("[OneDrive] StartOneDriveOAuthFlow: net.Listen failed: %v", err)
@@ -332,155 +327,9 @@ func StartOneDriveOAuthFlow(clientID, clientSecret, targetTitle string, onComple
 	}
 	// Also listen on IPv6 loopback [::1]:53682 if available so http://localhost:53682/ works on both IPv4 and IPv6.
 	ln6, _ := net.Listen("tcp6", "[::1]:53682")
-
-	sess := OneDriveOAuthSession{
-		Status:       "pending",
-		State:        state,
-		AuthURL:      authURL,
-		LocalURL:     localURL,
-		ClientID:     cid,
-		ClientSecret: csec,
-		TargetTitle:  strings.TrimSpace(targetTitle),
-		UpdatedAt:    time.Now(),
-	}
-
-	onedriveOAuthMu.Lock()
-	onedriveOAuthSession = sess
-	onedriveOAuthMu.Unlock()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, authURL, http.StatusFound)
-	})
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		code := strings.TrimSpace(q.Get("code"))
-		oauthErr := strings.TrimSpace(q.Get("error"))
-		oauthErrDesc := strings.TrimSpace(q.Get("error_description"))
-		reqState := strings.TrimSpace(q.Get("state"))
-
-		if code == "" && oauthErr == "" {
-			http.Redirect(w, r, authURL, http.StatusFound)
-			return
-		}
-
-		if reqState != "" && reqState != state {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, renderOneDriveOAuthHTML(false, "Invalid OAuth state parameter (CSRF check failed).", "", "", ""))
-			return
-		}
-
-		if oauthErr != "" {
-			errMsg := fmt.Sprintf("Microsoft OAuth returned error: %s %s", oauthErr, oauthErrDesc)
-			onedriveOAuthMu.Lock()
-			onedriveOAuthSession.Status = "error"
-			onedriveOAuthSession.Error = strings.TrimSpace(errMsg)
-			onedriveOAuthSession.UpdatedAt = time.Now()
-			snap := onedriveOAuthSession
-			onedriveOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, renderOneDriveOAuthHTML(false, errMsg, "", "", ""))
-			if onComplete != nil {
-				go onComplete(snap)
-			}
-			go func() {
-				time.Sleep(3 * time.Second)
-				StopOneDriveOAuthServer()
-			}()
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		exchanged, err := ExchangeOneDriveAuthCode(ctx, code, cid, csec)
-		if err != nil {
-			logger.Errorf("[OneDrive] StartOneDriveOAuthFlow: ExchangeOneDriveAuthCode failed: %v", err)
-			errMsg := err.Error()
-			onedriveOAuthMu.Lock()
-			onedriveOAuthSession.Status = "error"
-			onedriveOAuthSession.Error = errMsg
-			onedriveOAuthSession.UpdatedAt = time.Now()
-			snap := onedriveOAuthSession
-			onedriveOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = fmt.Fprint(w, renderOneDriveOAuthHTML(false, errMsg, "", "", ""))
-			if onComplete != nil {
-				go onComplete(snap)
-			}
-			go func() {
-				time.Sleep(3 * time.Second)
-				StopOneDriveOAuthServer()
-			}()
-			return
-		}
-
-		onedriveOAuthMu.Lock()
-		onedriveOAuthSession.Status = "completed"
-		onedriveOAuthSession.RefreshToken = exchanged.RefreshToken
-		onedriveOAuthSession.AccessToken = exchanged.AccessToken
-		onedriveOAuthSession.DriveID = exchanged.DriveID
-		onedriveOAuthSession.DriveType = exchanged.DriveType
-		onedriveOAuthSession.UserEmail = exchanged.UserEmail
-		onedriveOAuthSession.UserName = exchanged.UserName
-		onedriveOAuthSession.Error = ""
-		onedriveOAuthSession.UpdatedAt = time.Now()
-		snap := onedriveOAuthSession
-		onedriveOAuthMu.Unlock()
-
-		logger.Infof("[OneDrive OAuth] Captured fresh refresh_token via localhost:53682 (drive_id=%s, user=%s)", exchanged.DriveID, exchanged.UserEmail)
-
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, renderOneDriveOAuthHTML(true, "Microsoft OneDrive OAuth2 Refresh Token captured automatically by Uploader Plus.", exchanged.RefreshToken, exchanged.DriveID, exchanged.UserEmail))
-
-		if onComplete != nil {
-			go onComplete(snap)
-		}
-		go func() {
-			time.Sleep(4 * time.Second)
-			StopOneDriveOAuthServer()
-		}()
-	})
-
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	onedriveOAuthMu.Lock()
-	onedriveOAuthSrv = srv
-	onedriveOAuthMu.Unlock()
-	oauthutil.SetActiveServer(srv)
-
-	go func() {
-		logger.Infof("[OneDrive OAuth] Listening on http://localhost:53682/ for Microsoft OAuth callback")
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			logger.Warnf("[OneDrive OAuth] Listener stopped with error: %v", err)
-		}
-	}()
-	if ln6 != nil {
-		go func() {
-			_ = srv.Serve(ln6)
-		}()
-	}
-
-	go func(expectedState string) {
-		time.Sleep(5 * time.Minute)
-		onedriveOAuthMu.Lock()
-		stillPending := onedriveOAuthSession.State == expectedState && onedriveOAuthSession.Status == "pending"
-		onedriveOAuthMu.Unlock()
-		if stillPending {
-			StopOneDriveOAuthServer()
-		}
-	}(state)
-
+	sess := initOneDriveOAuthSession(cid, csec, state, authURL, localURL, targetTitle)
+	mux := newOneDriveOAuthMux(cid, csec, state, authURL, onComplete)
+	startOneDriveOAuthServer(mux, ln, ln6, state)
 	return &sess, nil
 }
 
@@ -701,44 +550,77 @@ func (o *OneDriveManager) ListFolder(ctx context.Context, folderID string) (*One
 	return o.ListFolderPage(ctx, folderID, "")
 }
 
+type oneDriveRawItem struct {
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Size                 int64  `json:"size"`
+	WebURL               string `json:"webUrl"`
+	LastModifiedDateTime string `json:"lastModifiedDateTime"`
+	DownloadURL          string `json:"@microsoft.graph.downloadUrl"`
+	Folder               *struct {
+		ChildCount int `json:"childCount"`
+	} `json:"folder"`
+	File *struct {
+		MimeType string `json:"mimeType"`
+	} `json:"file"`
+}
+
+type oneDriveRawListResponse struct {
+	NextLink string            `json:"@odata.nextLink"`
+	Value    []oneDriveRawItem `json:"value"`
+}
+
 func (o *OneDriveManager) ListFolderPage(ctx context.Context, folderID, pageToken string) (*OneDriveListResponse, error) {
 	token, err := o.getAccessToken(ctx)
 	if err != nil {
 		logger.Errorf("[OneDrive] OneDriveManager.ListFolderPage: o.getAccessToken failed: %v", err)
 		return nil, err
 	}
-
 	parentID := o.resolveRootFolder(folderID)
+	endpoint, err := o.buildListFolderEndpoint(parentID, pageToken)
+	if err != nil {
+		return nil, err
+	}
+	body, err := executeOneDriveListGet(ctx, token, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := parseOneDriveListResponse(body)
+	if err != nil {
+		return nil, err
+	}
+	out := buildOneDriveListResponse(parentID, raw)
+	logger.Infof("[OneDrive] Listed folder=%s: Folders=%d Files=%d HasMore=%v", parentID, len(out.Result.Folders), len(out.Result.Files), out.Pagination.HasMore)
+	return out, nil
+}
+
+func (o *OneDriveManager) buildListFolderEndpoint(parentID, pageToken string) (string, error) {
 	base := o.driveBaseURL()
-	var endpoint string
 	cleanToken := strings.TrimSpace(pageToken)
-	if cleanToken != "" {
-		if strings.HasPrefix(cleanToken, "https://") {
-			parsed, pErr := url.Parse(cleanToken)
-			if pErr != nil || !strings.EqualFold(parsed.Hostname(), "graph.microsoft.com") {
-				return nil, fmt.Errorf("invalid onedrive nextLink host")
-			}
-			endpoint = cleanToken
-		} else {
-			if parentID == "root" {
-				endpoint = base + "/root/children?$top=1000&$skiptoken=" + url.QueryEscape(cleanToken)
-			} else {
-				endpoint = fmt.Sprintf("%s/items/%s/children?$top=1000&$skiptoken=%s", base, url.PathEscape(parentID), url.QueryEscape(cleanToken))
-			}
+	if strings.HasPrefix(cleanToken, "https://") {
+		parsed, err := url.Parse(cleanToken)
+		if err != nil || !strings.EqualFold(parsed.Hostname(), "graph.microsoft.com") {
+			return "", fmt.Errorf("invalid onedrive nextLink host")
 		}
-	} else if parentID == "root" {
-		endpoint = base + "/root/children?$top=1000"
-	} else {
+		return cleanToken, nil
+	}
+	endpoint := base + "/root/children?$top=1000"
+	if parentID != "root" {
 		endpoint = fmt.Sprintf("%s/items/%s/children?$top=1000", base, url.PathEscape(parentID))
 	}
+	if cleanToken != "" {
+		endpoint += "&$skiptoken=" + url.QueryEscape(cleanToken)
+	}
+	return endpoint, nil
+}
 
+func executeOneDriveListGet(ctx context.Context, token, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		logger.Errorf("[OneDrive] OneDriveManager.ListFolderPage: http.NewRequestWithContext failed: %v", err)
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -746,34 +628,23 @@ func (o *OneDriveManager) ListFolderPage(ctx context.Context, folderID, pageToke
 		return nil, fmt.Errorf("onedrive list failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("onedrive graph error (%d): %s", resp.StatusCode, string(body))
 	}
+	return body, nil
+}
 
-	var raw struct {
-		NextLink string `json:"@odata.nextLink"`
-		Value    []struct {
-			ID                   string `json:"id"`
-			Name                 string `json:"name"`
-			Size                 int64  `json:"size"`
-			WebURL               string `json:"webUrl"`
-			LastModifiedDateTime string `json:"lastModifiedDateTime"`
-			DownloadURL          string `json:"@microsoft.graph.downloadUrl"`
-			Folder               *struct {
-				ChildCount int `json:"childCount"`
-			} `json:"folder"`
-			File *struct {
-				MimeType string `json:"mimeType"`
-			} `json:"file"`
-		} `json:"value"`
-	}
+func parseOneDriveListResponse(body []byte) (*oneDriveRawListResponse, error) {
+	var raw oneDriveRawListResponse
 	if err := json.Unmarshal(body, &raw); err != nil {
 		logger.Errorf("[OneDrive] OneDriveManager.ListFolderPage: json.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("onedrive parse error: %w", err)
 	}
+	return &raw, nil
+}
 
+func buildOneDriveListResponse(parentID string, raw *oneDriveRawListResponse) *OneDriveListResponse {
 	out := &OneDriveListResponse{
 		Msg:    "OK",
 		Status: 200,
@@ -782,48 +653,45 @@ func (o *OneDriveManager) ListFolderPage(ctx context.Context, folderID, pageToke
 			Files:   make([]OneDriveFile, 0),
 		},
 	}
-
 	for _, item := range raw.Value {
 		if item.Folder != nil {
 			out.Result.Folders = append(out.Result.Folders, OneDriveFolder{
-				ID:    item.ID,
-				FldID: item.ID,
-				Name:  item.Name,
-				Code:  item.ID,
+				ID: item.ID, FldID: item.ID, Name: item.Name, Code: item.ID,
 			})
-		} else {
-			dlURL := item.DownloadURL
-			if dlURL == "" {
-				dlURL = item.WebURL
-			}
-			mimeType := "application/octet-stream"
-			if item.File != nil && item.File.MimeType != "" {
-				mimeType = item.File.MimeType
-			}
-			out.Result.Files = append(out.Result.Files, OneDriveFile{
-				ID:          item.ID,
-				FileCode:    item.ID,
-				Linkid:      item.ID,
-				Name:        item.Name,
-				Title:       item.Name,
-				Size:        item.Size,
-				MimeType:    mimeType,
-				DownloadURL: dlURL,
-				Uploaded:    item.LastModifiedDateTime,
-				FldID:       parentID,
-			})
+			continue
 		}
+		out.Result.Files = append(out.Result.Files, toOneDriveFile(parentID, item))
 	}
-
 	nextLink := strings.TrimSpace(raw.NextLink)
 	out.Pagination = config.PaginationMeta{
 		NextToken: nextLink,
 		HasMore:   nextLink != "",
 		Total:     len(out.Result.Folders) + len(out.Result.Files),
 	}
+	return out
+}
 
-	logger.Infof("[OneDrive] Listed folder=%s: Folders=%d Files=%d HasMore=%v", parentID, len(out.Result.Folders), len(out.Result.Files), out.Pagination.HasMore)
-	return out, nil
+func toOneDriveFile(parentID string, item oneDriveRawItem) OneDriveFile {
+	dlURL := item.DownloadURL
+	if dlURL == "" {
+		dlURL = item.WebURL
+	}
+	mimeType := "application/octet-stream"
+	if item.File != nil && item.File.MimeType != "" {
+		mimeType = item.File.MimeType
+	}
+	return OneDriveFile{
+		ID:          item.ID,
+		FileCode:    item.ID,
+		Linkid:      item.ID,
+		Name:        item.Name,
+		Title:       item.Name,
+		Size:        item.Size,
+		MimeType:    mimeType,
+		DownloadURL: dlURL,
+		Uploaded:    item.LastModifiedDateTime,
+		FldID:       parentID,
+	}
 }
 
 func (o *OneDriveManager) GetFiles(folderID string) (any, error) {
@@ -1048,17 +916,40 @@ func (o *OneDriveManager) UploadFileFromFileWithContext(ctx context.Context, fil
 		return nil, err
 	}
 
+	createSessionURL := o.buildCreateSessionURL(folderID, fileName)
+	uploadURL, err := o.createUploadSession(ctx, token, createSessionURL, fileName)
+	if err != nil {
+		return nil, err
+	}
+
+	startTime := time.Now()
+	progressTracker := &progress.HostProgressReader{
+		HostName:   "OneDrive",
+		Total:      fileSize,
+		StartTime:  startTime,
+		LastReport: startTime,
+		ProgressFn: progressFn,
+	}
+
+	finalRespBody, err := o.uploadSessionChunks(ctx, uploadURL, file, fileSize, progressTracker)
+	if err != nil {
+		return nil, err
+	}
+
+	return o.finalizeUploadResult(fileName, finalRespBody), nil
+}
+
+func (o *OneDriveManager) buildCreateSessionURL(folderID, fileName string) string {
 	parentID := o.resolveRootFolder(folderID)
 	base := o.driveBaseURL()
 	escapedName := url.PathEscape(fileName)
-
-	var createSessionURL string
 	if parentID == "root" {
-		createSessionURL = fmt.Sprintf("%s/root:/%s:/createUploadSession", base, escapedName)
-	} else {
-		createSessionURL = fmt.Sprintf("%s/items/%s:/%s:/createUploadSession", base, url.PathEscape(parentID), escapedName)
+		return fmt.Sprintf("%s/root:/%s:/createUploadSession", base, escapedName)
 	}
+	return fmt.Sprintf("%s/items/%s:/%s:/createUploadSession", base, url.PathEscape(parentID), escapedName)
+}
 
+func (o *OneDriveManager) createUploadSession(ctx context.Context, token, createSessionURL, fileName string) (string, error) {
 	sessionReqBody := map[string]any{
 		"item": map[string]any{
 			"@microsoft.graph.conflictBehavior": "replace",
@@ -1071,8 +962,7 @@ func (o *OneDriveManager) UploadFileFromFileWithContext(ctx context.Context, fil
 		UploadURL string `json:"uploadUrl"`
 	}
 
-	// Create upload session with exponential backoff & retry
-	err = pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, "OneDrive createUploadSession", func(attempt int) error {
+	err := pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, "OneDrive createUploadSession", func(attempt int) error {
 		initReq, err := http.NewRequestWithContext(ctx, http.MethodPost, createSessionURL, bytes.NewReader(sessionBytes))
 		if err != nil {
 			logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
@@ -1103,20 +993,14 @@ func (o *OneDriveManager) UploadFileFromFileWithContext(ctx context.Context, fil
 	})
 	if err != nil {
 		logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
-		return nil, fmt.Errorf("failed to create onedrive upload session: %w", err)
+		return "", fmt.Errorf("failed to create onedrive upload session: %w", err)
 	}
+	return sessionInfo.UploadURL, nil
+}
 
-	startTime := time.Now()
-	progressTracker := &progress.HostProgressReader{
-		HostName:   "OneDrive",
-		Total:      fileSize,
-		StartTime:  startTime,
-		LastReport: startTime,
-		ProgressFn: progressFn,
-	}
-
+func (o *OneDriveManager) uploadSessionChunks(ctx context.Context, uploadURL string, file *os.File, fileSize int64, tracker *progress.HostProgressReader) ([]byte, error) {
 	var finalRespBody []byte
-	var offset int64 = 0
+	var offset int64
 
 	for offset < fileSize || fileSize == 0 {
 		chunkLen := int64(onedriveUploadChunkSize)
@@ -1124,74 +1008,98 @@ func (o *OneDriveManager) UploadFileFromFileWithContext(ctx context.Context, fil
 			chunkLen = fileSize - offset
 		}
 
-		currentOffset := offset
-		currentLen := chunkLen
-
-		// Execute chunk PUT upload with rclone-style pacer retry and session status offset recovery
-		chunkErr := pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, fmt.Sprintf("OneDrive chunk [%d-%d]", currentOffset, currentOffset+currentLen-1), func(attempt int) error {
-			// On retry attempts, check if Microsoft Graph already accepted a higher byte offset
-			if attempt > 0 {
-				if nextOff, qErr := o.queryOneDriveExpectedOffset(ctx, sessionInfo.UploadURL); qErr == nil && nextOff > currentOffset {
-					logger.Infof("[OneDrive] Recovered session offset: jumping from %d to %d", currentOffset, nextOff)
-					currentOffset = nextOff
-					if currentOffset >= fileSize && fileSize > 0 {
-						return nil // Completed
-					}
-					currentLen = int64(onedriveUploadChunkSize)
-					if currentOffset+currentLen > fileSize {
-						currentLen = fileSize - currentOffset
-					}
-				}
-			}
-
-			// Reset progress tracker to the current chunk's start offset to prevent double-counting on retry
-			progressTracker.Uploaded = currentOffset
-			progressTracker.LastBytes = currentOffset
-
-			section := io.NewSectionReader(file, currentOffset, currentLen)
-			progressTracker.Reader = section
-
-			putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, sessionInfo.UploadURL, progressTracker)
-			if err != nil {
-				logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-				return err
-			}
-			putReq.ContentLength = currentLen
-			putReq.Header.Set("Content-Length", fmt.Sprintf("%d", currentLen))
-			if fileSize > 0 {
-				putReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", currentOffset, currentOffset+currentLen-1, fileSize))
-			}
-
-			putResp, err := o.Client.Do(putReq)
-			if err != nil {
-				logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: o.Client.Do failed: %v", err)
-				return err
-			}
-			defer putResp.Body.Close()
-			respBytes, _ := io.ReadAll(putResp.Body)
-
-			if pacer.IsTransientHTTPStatus(putResp.StatusCode) {
-				return fmt.Errorf("onedrive chunk upload transient status %d: %s", putResp.StatusCode, string(respBytes))
-			}
-			if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
-				return fmt.Errorf("onedrive chunk upload error (%d): %s", putResp.StatusCode, string(respBytes))
-			}
-
+		nextOffset, respBytes, hasResp, err := o.uploadSessionChunk(ctx, uploadURL, file, fileSize, offset, chunkLen, tracker)
+		if err != nil {
+			return nil, err
+		}
+		if hasResp {
 			finalRespBody = respBytes
-			return nil
-		})
-
-		if chunkErr != nil {
-			logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", chunkErr)
-			return nil, chunkErr
 		}
 
-		offset = currentOffset + currentLen
+		offset = nextOffset
 		if fileSize == 0 || offset >= fileSize {
 			break
 		}
 	}
 
+	return finalRespBody, nil
+}
+
+func (o *OneDriveManager) uploadSessionChunk(ctx context.Context, uploadURL string, file *os.File, fileSize, currentOffset, currentLen int64, tracker *progress.HostProgressReader) (int64, []byte, bool, error) {
+	var finalRespBytes []byte
+	var hasResp bool
+	nextOffset := currentOffset + currentLen
+
+	chunkErr := pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, fmt.Sprintf("OneDrive chunk [%d-%d]", currentOffset, currentOffset+currentLen-1), func(attempt int) error {
+		// On retry attempts, check if Microsoft Graph already accepted a higher byte offset
+		if attempt > 0 {
+			if nextOff, qErr := o.queryOneDriveExpectedOffset(ctx, uploadURL); qErr == nil && nextOff > currentOffset {
+				logger.Infof("[OneDrive] Recovered session offset: jumping from %d to %d", currentOffset, nextOff)
+				currentOffset = nextOff
+				if currentOffset >= fileSize && fileSize > 0 {
+					nextOffset = currentOffset
+					return nil // Completed
+				}
+				currentLen = int64(onedriveUploadChunkSize)
+				if currentOffset+currentLen > fileSize {
+					currentLen = fileSize - currentOffset
+				}
+				nextOffset = currentOffset + currentLen
+			}
+		}
+
+		respBytes, err := o.putSessionChunkRange(ctx, uploadURL, file, fileSize, currentOffset, currentLen, tracker)
+		if err != nil {
+			return err
+		}
+		finalRespBytes = respBytes
+		hasResp = true
+		nextOffset = currentOffset + currentLen
+		return nil
+	})
+	if chunkErr != nil {
+		logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", chunkErr)
+		return 0, nil, false, chunkErr
+	}
+
+	return nextOffset, finalRespBytes, hasResp, nil
+}
+
+func (o *OneDriveManager) putSessionChunkRange(ctx context.Context, uploadURL string, file *os.File, fileSize, offset, length int64, tracker *progress.HostProgressReader) ([]byte, error) {
+	// Reset progress tracker to the current chunk's start offset to prevent double-counting on retry
+	tracker.Uploaded = offset
+	tracker.LastBytes = offset
+	tracker.Reader = io.NewSectionReader(file, offset, length)
+
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, tracker)
+	if err != nil {
+		logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+		return nil, err
+	}
+	putReq.ContentLength = length
+	putReq.Header.Set("Content-Length", fmt.Sprintf("%d", length))
+	if fileSize > 0 {
+		putReq.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, fileSize))
+	}
+
+	putResp, err := o.Client.Do(putReq)
+	if err != nil {
+		logger.Errorf("[OneDrive] OneDriveManager.UploadFileFromFileWithContext: o.Client.Do failed: %v", err)
+		return nil, err
+	}
+	defer putResp.Body.Close()
+	respBytes, _ := io.ReadAll(putResp.Body)
+
+	if pacer.IsTransientHTTPStatus(putResp.StatusCode) {
+		return nil, fmt.Errorf("onedrive chunk upload transient status %d: %s", putResp.StatusCode, string(respBytes))
+	}
+	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+		return nil, fmt.Errorf("onedrive chunk upload error (%d): %s", putResp.StatusCode, string(respBytes))
+	}
+	return respBytes, nil
+}
+
+func (o *OneDriveManager) finalizeUploadResult(fileName string, finalRespBody []byte) map[string]any {
 	var uploaded struct {
 		ID          string `json:"id"`
 		Name        string `json:"name"`
@@ -1212,7 +1120,7 @@ func (o *OneDriveManager) UploadFileFromFileWithContext(ctx context.Context, fil
 		"filecode": uploaded.ID,
 		"filename": fileName,
 		"url":      viewURL,
-	}, nil
+	}
 }
 
 func StopPCloudOAuthListener()    { oauthutil.StopActiveServer() }

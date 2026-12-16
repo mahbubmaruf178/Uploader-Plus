@@ -281,16 +281,45 @@ func GetTeraboxFiles(cfg config.UploadConfig, folderID string, noCache ...bool) 
 	})
 }
 
+type teraboxRawListItem struct {
+	FsID           uint64            `json:"fs_id"`
+	Path           string            `json:"path"`
+	ServerFilename string            `json:"server_filename"`
+	Size           int64             `json:"size"`
+	Isdir          int               `json:"isdir"`
+	ServerMtime    int64             `json:"server_mtime"`
+	Dlink          string            `json:"dlink"`
+	Thumbs         map[string]string `json:"thumbs"`
+}
+
+type teraboxRawListResponse struct {
+	Errno int                  `json:"errno"`
+	List  []teraboxRawListItem `json:"list"`
+}
+
 func (t *TeraboxManager) ListFolder(ctx context.Context, folderID string) (*TeraboxListResponse, error) {
 	cookie, err := t.resolveCookie()
 	if err != nil {
 		logger.Errorf("[TeraBox] TeraboxManager.ListFolder: t.resolveCookie failed: %v", err)
 		return nil, err
 	}
-
 	dirPath := t.resolveDirPath(folderID)
-	jsToken, bdsToken, _ := t.getTokens(ctx)
+	apiURL := t.buildListFolderURL(ctx, dirPath)
+	body, statusCode, err := t.doListFolderRequest(ctx, cookie, apiURL)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := parseTeraboxListResponse(apiURL, statusCode, body)
+	if err != nil {
+		return nil, err
+	}
+	out := buildTeraboxListResponse(dirPath, raw.List)
+	logger.Infof("[TeraBox] Listed dir=%s: Folders=%d Files=%d", dirPath, len(out.Result.Folders), len(out.Result.Files))
+	return out, nil
+}
 
+func (t *TeraboxManager) buildListFolderURL(ctx context.Context, dirPath string) string {
+	jsToken, bdsToken, _ := t.getTokens(ctx)
 	params := url.Values{}
 	params.Set("app_id", teraboxAppID)
 	params.Set("web", "1")
@@ -307,50 +336,44 @@ func (t *TeraboxManager) ListFolder(ctx context.Context, folderID string) (*Tera
 	if bdsToken != "" {
 		params.Set("bdstoken", bdsToken)
 	}
+	return teraboxBaseURL + "/api/list?" + params.Encode()
+}
 
-	apiURL := teraboxBaseURL + "/api/list?" + params.Encode()
+func (t *TeraboxManager) doListFolderRequest(ctx context.Context, cookie, apiURL string) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
 	if err != nil {
 		logger.Errorf("[TeraBox] TeraboxManager.ListFolder: http.NewRequestWithContext failed: %v", err)
-		return nil, err
+		return nil, 0, err
 	}
 	t.applyHeaders(req, cookie)
-
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		logger.Errorf("[TeraBox] TeraboxManager.ListFolder: httpClient.Do failed: %v", err)
-		return nil, fmt.Errorf("terabox list failed: %w", err)
+		return nil, 0, fmt.Errorf("terabox list failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("terabox http error (%d): %s", resp.StatusCode, string(body))
+		return nil, resp.StatusCode, fmt.Errorf("terabox http error (%d): %s", resp.StatusCode, string(body))
 	}
+	return body, resp.StatusCode, nil
+}
 
-	var raw struct {
-		Errno int `json:"errno"`
-		List  []struct {
-			FsID           uint64            `json:"fs_id"`
-			Path           string            `json:"path"`
-			ServerFilename string            `json:"server_filename"`
-			Size           int64             `json:"size"`
-			Isdir          int               `json:"isdir"`
-			ServerMtime    int64             `json:"server_mtime"`
-			Dlink          string            `json:"dlink"`
-			Thumbs         map[string]string `json:"thumbs"`
-		} `json:"list"`
-	}
+func parseTeraboxListResponse(apiURL string, statusCode int, body []byte) (*teraboxRawListResponse, error) {
+	var raw teraboxRawListResponse
 	if err := json.Unmarshal(body, &raw); err != nil {
-		logger.AuditAPIError("terabox", req.URL.String(), resp.StatusCode, body, err)
+		logger.AuditAPIError("terabox", apiURL, statusCode, body, err)
 		return nil, fmt.Errorf("terabox parse error: %w", err)
 	}
 	if raw.Errno != 0 {
-		logger.AuditAPIError("terabox", req.URL.String(), resp.StatusCode, body, fmt.Errorf("errno=%d", raw.Errno))
+		logger.AuditAPIError("terabox", apiURL, statusCode, body, fmt.Errorf("errno=%d", raw.Errno))
 		return nil, fmt.Errorf("terabox api error (errno=%d): verify your Cookie (ndus)", raw.Errno)
 	}
+	return &raw, nil
+}
 
+func buildTeraboxListResponse(dirPath string, items []teraboxRawListItem) *TeraboxListResponse {
 	out := &TeraboxListResponse{
 		Msg:    "OK",
 		Status: 200,
@@ -359,8 +382,7 @@ func (t *TeraboxManager) ListFolder(ctx context.Context, folderID string) (*Tera
 			Files:   make([]TeraboxFile, 0),
 		},
 	}
-
-	for _, item := range raw.List {
+	for _, item := range items {
 		if item.Isdir == 1 {
 			out.Result.Folders = append(out.Result.Folders, TeraboxFolder{
 				ID:    item.Path,
@@ -369,44 +391,44 @@ func (t *TeraboxManager) ListFolder(ctx context.Context, folderID string) (*Tera
 				Code:  item.Path,
 				Path:  item.Path,
 			})
-		} else {
-			fsIDStr := fmt.Sprintf("%d", item.FsID)
-			thumb := ""
-			if item.Thumbs != nil {
-				thumb = item.Thumbs["url3"]
-				if thumb == "" {
-					thumb = item.Thumbs["url2"]
-				}
-				if thumb == "" {
-					thumb = item.Thumbs["url1"]
-				}
-			}
-			dlURL := item.Dlink
-			if dlURL == "" {
-				dlURL = fmt.Sprintf("%s/main?category=all&path=%s", teraboxBaseURL, url.QueryEscape(dirPath))
-			}
-			uploadedStr := ""
-			if item.ServerMtime > 0 {
-				uploadedStr = time.Unix(item.ServerMtime, 0).Format("2006-01-02 15:04:05")
-			}
-			out.Result.Files = append(out.Result.Files, TeraboxFile{
-				ID:          item.Path,
-				FileCode:    item.Path,
-				Linkid:      fsIDStr,
-				Name:        item.ServerFilename,
-				Title:       item.ServerFilename,
-				Size:        item.Size,
-				Path:        item.Path,
-				DownloadURL: dlURL,
-				SingleImg:   thumb,
-				Uploaded:    uploadedStr,
-				FldID:       dirPath,
-			})
+			continue
+		}
+		out.Result.Files = append(out.Result.Files, toTeraboxFile(dirPath, item))
+	}
+	return out
+}
+
+func teraboxThumbnail(thumbs map[string]string) string {
+	for _, key := range []string{"url3", "url2", "url1"} {
+		if v := thumbs[key]; v != "" {
+			return v
 		}
 	}
+	return ""
+}
 
-	logger.Infof("[TeraBox] Listed dir=%s: Folders=%d Files=%d", dirPath, len(out.Result.Folders), len(out.Result.Files))
-	return out, nil
+func toTeraboxFile(dirPath string, item teraboxRawListItem) TeraboxFile {
+	dlURL := item.Dlink
+	if dlURL == "" {
+		dlURL = fmt.Sprintf("%s/main?category=all&path=%s", teraboxBaseURL, url.QueryEscape(dirPath))
+	}
+	uploadedStr := ""
+	if item.ServerMtime > 0 {
+		uploadedStr = time.Unix(item.ServerMtime, 0).Format("2006-01-02 15:04:05")
+	}
+	return TeraboxFile{
+		ID:          item.Path,
+		FileCode:    item.Path,
+		Linkid:      fmt.Sprintf("%d", item.FsID),
+		Name:        item.ServerFilename,
+		Title:       item.ServerFilename,
+		Size:        item.Size,
+		Path:        item.Path,
+		DownloadURL: dlURL,
+		SingleImg:   teraboxThumbnail(item.Thumbs),
+		Uploaded:    uploadedStr,
+		FldID:       dirPath,
+	}
 }
 
 func (t *TeraboxManager) GetFiles(folderID string) (any, error) {
@@ -643,6 +665,13 @@ func (t *TeraboxManager) locateUploadEndpoint(ctx context.Context, cookie, remot
 	return teraboxUploadURL
 }
 
+type teraboxPrecreateResult struct {
+	Errno      int    `json:"errno"`
+	Errmsg     string `json:"errmsg"`
+	UploadID   string `json:"uploadid"`
+	ReturnType int    `json:"return_type"`
+}
+
 // UploadFileFromFileWithContext uploads a file to TeraBox using PCS precreate -> superfile2 -> create (AList style).
 func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
 	file, err := os.Open(filePath)
@@ -669,102 +698,15 @@ func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 	dirPath := t.resolveDirPath(folderID)
 	remotePath := path.Join(dirPath, fileName)
 
-	// Compute MD5 of each chunk (16 MB slices) for precreate block_list
-	var chunkMD5s []string
-	if fileSize == 0 {
-		emptySum := md5.Sum(nil)
-		chunkMD5s = []string{hex.EncodeToString(emptySum[:])}
-	} else {
-		buf := make([]byte, 256*1024)
-		for offset := int64(0); offset < fileSize; offset += teraboxChunkSize {
-			limit := teraboxChunkSize
-			if offset+limit > fileSize {
-				limit = fileSize - offset
-			}
-			hasher := md5.New()
-			if _, cErr := io.CopyBuffer(hasher, io.NewSectionReader(file, offset, limit), buf); cErr != nil {
-				logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: io.CopyBuffer failed: %v", cErr)
-				return nil, fmt.Errorf("failed computing chunk MD5: %w", cErr)
-			}
-			chunkMD5s = append(chunkMD5s, hex.EncodeToString(hasher.Sum(nil)))
-		}
+	chunkMD5s, err := computeTeraboxChunkMD5s(file, fileSize)
+	if err != nil {
+		return nil, err
 	}
-	_, _ = file.Seek(0, io.SeekStart)
-
 	blockListJSON, _ := json.Marshal(chunkMD5s)
 
-	// Step 1: Precreate (/api/precreate) with automatic token refresh retry on 4000023
-	var preRes struct {
-		Errno      int    `json:"errno"`
-		Errmsg     string `json:"errmsg"`
-		UploadID   string `json:"uploadid"`
-		ReturnType int    `json:"return_type"`
-	}
-	var preBody []byte
-	var preParams url.Values
-
-	for attempt := 0; attempt < 2; attempt++ {
-		if attempt > 0 {
-			t.invalidateTokens()
-		}
-		jsToken, bdsToken, _ := t.getTokens(ctx)
-
-		preParams = url.Values{}
-		preParams.Set("app_id", teraboxAppID)
-		preParams.Set("web", "1")
-		preParams.Set("channel", "dubox")
-		preParams.Set("clienttype", "0")
-		if jsToken != "" {
-			preParams.Set("jsToken", jsToken)
-		}
-		if bdsToken != "" {
-			preParams.Set("bdstoken", bdsToken)
-		}
-
-		preForm := url.Values{}
-		preForm.Set("path", remotePath)
-		preForm.Set("size", fmt.Sprintf("%d", fileSize))
-		preForm.Set("isdir", "0")
-		preForm.Set("autoinit", "1")
-		preForm.Set("rtype", "3")
-		preForm.Set("block_list", string(blockListJSON))
-
-		preReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, teraboxBaseURL+"/api/precreate?"+preParams.Encode(), strings.NewReader(preForm.Encode()))
-		if reqErr != nil {
-			logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", reqErr)
-			return nil, reqErr
-		}
-		t.applyHeaders(preReq, cookie)
-		preReq.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-
-		preResp, doErr := t.Client.Do(preReq)
-		if doErr != nil {
-			logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: t.Client.Do failed: %v", doErr)
-			return nil, fmt.Errorf("terabox precreate failed: %w", doErr)
-		}
-		preBody, _ = io.ReadAll(preResp.Body)
-		preResp.Body.Close()
-
-		preRes = struct {
-			Errno      int    `json:"errno"`
-			Errmsg     string `json:"errmsg"`
-			UploadID   string `json:"uploadid"`
-			ReturnType int    `json:"return_type"`
-		}{}
-		if uErr := json.Unmarshal(preBody, &preRes); uErr != nil {
-			logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: json.Unmarshal failed: %v", uErr)
-			return nil, fmt.Errorf("terabox precreate parse error: %w", uErr)
-		}
-		if preRes.Errno == 0 {
-			break
-		}
-	}
-
-	if preRes.Errno != 0 {
-		if preRes.Errno == 4000023 {
-			return nil, fmt.Errorf("terabox precreate error (errno=4000023 need verify): jsToken/session verification required — please refresh your TeraBox Cookie (or add jsToken in Access Token) from an active browser session: %s", string(preBody))
-		}
-		return nil, fmt.Errorf("terabox precreate error (errno=%d): %s", preRes.Errno, string(preBody))
+	preRes, preParams, err := t.precreateUpload(ctx, cookie, remotePath, fileSize, blockListJSON)
+	if err != nil {
+		return nil, err
 	}
 
 	// If ReturnType == 2, TeraBox completed instant rapid-upload deduplication
@@ -772,21 +714,143 @@ func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 		if progressFn != nil {
 			progressFn(fileSize, fileSize, 0, 100.0)
 		}
-		viewURL := fmt.Sprintf("%s/main?category=all&path=%s", teraboxBaseURL, url.QueryEscape(dirPath))
-		return map[string]any{
-			"status":   200,
-			"filecode": remotePath,
-			"filename": fileName,
-			"url":      viewURL,
-		}, nil
+		return buildTeraboxUploadResult(dirPath, remotePath, fileName), nil
 	}
 
 	uploadEndpoint := t.locateUploadEndpoint(ctx, cookie, remotePath)
+	committedMD5s, err := t.uploadChunksSuperfile2(ctx, file, fileSize, remotePath, preRes.UploadID, cookie, uploadEndpoint, chunkMD5s, progressFn)
+	if err != nil {
+		return nil, err
+	}
+
+	fsID, err := t.commitTeraboxCreate(ctx, cookie, remotePath, preRes.UploadID, fileSize, committedMD5s, preParams)
+	if err != nil {
+		return nil, err
+	}
+
+	logger.Infof("[TeraBox] Upload completed: %s (Path=%s, FsID=%d)", fileName, remotePath, fsID)
+	return buildTeraboxUploadResult(dirPath, remotePath, fileName), nil
+}
+
+func buildTeraboxUploadResult(dirPath, remotePath, fileName string) map[string]any {
+	viewURL := fmt.Sprintf("%s/main?category=all&path=%s", teraboxBaseURL, url.QueryEscape(dirPath))
+	return map[string]any{
+		"status":   200,
+		"filecode": remotePath,
+		"filename": fileName,
+		"url":      viewURL,
+	}
+}
+
+func computeTeraboxChunkMD5s(file *os.File, fileSize int64) ([]string, error) {
+	if fileSize == 0 {
+		emptySum := md5.Sum(nil)
+		_, _ = file.Seek(0, io.SeekStart)
+		return []string{hex.EncodeToString(emptySum[:])}, nil
+	}
+
+	var chunkMD5s []string
+	buf := make([]byte, 256*1024)
+	for offset := int64(0); offset < fileSize; offset += teraboxChunkSize {
+		limit := teraboxChunkSize
+		if offset+limit > fileSize {
+			limit = fileSize - offset
+		}
+		hasher := md5.New()
+		if _, cErr := io.CopyBuffer(hasher, io.NewSectionReader(file, offset, limit), buf); cErr != nil {
+			logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: io.CopyBuffer failed: %v", cErr)
+			return nil, fmt.Errorf("failed computing chunk MD5: %w", cErr)
+		}
+		chunkMD5s = append(chunkMD5s, hex.EncodeToString(hasher.Sum(nil)))
+	}
+	_, _ = file.Seek(0, io.SeekStart)
+	return chunkMD5s, nil
+}
+
+func (t *TeraboxManager) precreateUpload(ctx context.Context, cookie, remotePath string, fileSize int64, blockListJSON []byte) (teraboxPrecreateResult, url.Values, error) {
+	var preRes teraboxPrecreateResult
+	var preBody []byte
+	var preParams url.Values
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			t.invalidateTokens()
+		}
+		var err error
+		preRes, preBody, preParams, err = t.precreateAttempt(ctx, cookie, remotePath, fileSize, blockListJSON)
+		if err != nil {
+			return teraboxPrecreateResult{}, nil, err
+		}
+		if preRes.Errno == 0 {
+			return preRes, preParams, nil
+		}
+	}
+
+	if preRes.Errno == 4000023 {
+		return teraboxPrecreateResult{}, nil, fmt.Errorf("terabox precreate error (errno=4000023 need verify): jsToken/session verification required — please refresh your TeraBox Cookie (or add jsToken in Access Token) from an active browser session: %s", string(preBody))
+	}
+	return teraboxPrecreateResult{}, nil, fmt.Errorf("terabox precreate error (errno=%d): %s", preRes.Errno, string(preBody))
+}
+
+func (t *TeraboxManager) precreateAttempt(ctx context.Context, cookie, remotePath string, fileSize int64, blockListJSON []byte) (teraboxPrecreateResult, []byte, url.Values, error) {
+	jsToken, bdsToken, _ := t.getTokens(ctx)
+
+	preParams := url.Values{}
+	preParams.Set("app_id", teraboxAppID)
+	preParams.Set("web", "1")
+	preParams.Set("channel", "dubox")
+	preParams.Set("clienttype", "0")
+	if jsToken != "" {
+		preParams.Set("jsToken", jsToken)
+	}
+	if bdsToken != "" {
+		preParams.Set("bdstoken", bdsToken)
+	}
+
+	preForm := url.Values{}
+	preForm.Set("path", remotePath)
+	preForm.Set("size", fmt.Sprintf("%d", fileSize))
+	preForm.Set("isdir", "0")
+	preForm.Set("autoinit", "1")
+	preForm.Set("rtype", "3")
+	preForm.Set("block_list", string(blockListJSON))
+
+	preReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, teraboxBaseURL+"/api/precreate?"+preParams.Encode(), strings.NewReader(preForm.Encode()))
+	if reqErr != nil {
+		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", reqErr)
+		return teraboxPrecreateResult{}, nil, nil, reqErr
+	}
+	t.applyHeaders(preReq, cookie)
+	preReq.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+
+	preResp, doErr := t.Client.Do(preReq)
+	if doErr != nil {
+		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: t.Client.Do failed: %v", doErr)
+		return teraboxPrecreateResult{}, nil, nil, fmt.Errorf("terabox precreate failed: %w", doErr)
+	}
+	preBody, _ := io.ReadAll(preResp.Body)
+	preResp.Body.Close()
+
+	var preRes teraboxPrecreateResult
+	if uErr := json.Unmarshal(preBody, &preRes); uErr != nil {
+		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: json.Unmarshal failed: %v", uErr)
+		return teraboxPrecreateResult{}, nil, nil, fmt.Errorf("terabox precreate parse error: %w", uErr)
+	}
+	return preRes, preBody, preParams, nil
+}
+
+func (t *TeraboxManager) uploadChunksSuperfile2(
+	ctx context.Context,
+	file *os.File,
+	fileSize int64,
+	remotePath, uploadID, cookie, uploadEndpoint string,
+	chunkMD5s []string,
+	progressFn config.HostUploadProgressFunc,
+) ([]string, error) {
 	startTime := time.Now()
-	var totalUploadedBeforeChunk int64 = 0
+	var totalUploadedBeforeChunk int64
 	committedMD5s := make([]string, len(chunkMD5s))
 
-	// Step 2: Stream each chunk via PCS superfile2 with cumulative progress.HostProgressReader
 	for idx, expectedMD5 := range chunkMD5s {
 		offset := int64(idx) * teraboxChunkSize
 		chunkLen := teraboxChunkSize
@@ -797,22 +861,58 @@ func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 			chunkLen = 0
 		}
 
-		section := io.NewSectionReader(file, offset, chunkLen)
-		var chunkHeaderBuf bytes.Buffer
-		chunkMW := multipart.NewWriter(&chunkHeaderBuf)
-		_, _ = chunkMW.CreateFormFile("file", "blob")
-		chunkHdrSize := chunkHeaderBuf.Len()
-		_ = chunkMW.Close()
-		chunkBufBytes := chunkHeaderBuf.Bytes()
-		chunkBodyReader := io.MultiReader(
-			bytes.NewReader(chunkBufBytes[:chunkHdrSize]),
-			section,
-			bytes.NewReader(chunkBufBytes[chunkHdrSize:]),
+		committedMD5, err := t.uploadSingleChunkSuperfile2(
+			ctx, file, fileSize, offset, chunkLen, totalUploadedBeforeChunk,
+			idx, expectedMD5, remotePath, uploadID, cookie, uploadEndpoint, startTime, progressFn,
 		)
-		chunkContentLen := int64(len(chunkBufBytes)) + chunkLen
+		if err != nil {
+			return nil, err
+		}
+		committedMD5s[idx] = committedMD5
 
-		baseUploaded := totalUploadedBeforeChunk
-		chunkProgressFn := func(chunkRead, _ int64, speed, _ float64) {
+		totalUploadedBeforeChunk += chunkLen
+		if progressFn != nil && fileSize > 0 {
+			elapsed := time.Since(startTime).Seconds()
+			spd := 0.0
+			if elapsed > 0 {
+				spd = float64(totalUploadedBeforeChunk) / elapsed
+			}
+			progressFn(totalUploadedBeforeChunk, fileSize, spd, (float64(totalUploadedBeforeChunk)/float64(fileSize))*100.0)
+		}
+	}
+	return committedMD5s, nil
+}
+
+func (t *TeraboxManager) uploadSingleChunkSuperfile2(
+	ctx context.Context,
+	file *os.File,
+	fileSize, offset, chunkLen, baseUploaded int64,
+	idx int,
+	expectedMD5, remotePath, uploadID, cookie, uploadEndpoint string,
+	startTime time.Time,
+	progressFn config.HostUploadProgressFunc,
+) (string, error) {
+	section := io.NewSectionReader(file, offset, chunkLen)
+	var chunkHeaderBuf bytes.Buffer
+	chunkMW := multipart.NewWriter(&chunkHeaderBuf)
+	_, _ = chunkMW.CreateFormFile("file", "blob")
+	chunkHdrSize := chunkHeaderBuf.Len()
+	_ = chunkMW.Close()
+	chunkBufBytes := chunkHeaderBuf.Bytes()
+	chunkBodyReader := io.MultiReader(
+		bytes.NewReader(chunkBufBytes[:chunkHdrSize]),
+		section,
+		bytes.NewReader(chunkBufBytes[chunkHdrSize:]),
+	)
+	chunkContentLen := int64(len(chunkBufBytes)) + chunkLen
+
+	progressReader := &progress.HostProgressReader{
+		HostName:   "TeraBox",
+		Reader:     chunkBodyReader,
+		Total:      chunkContentLen,
+		StartTime:  startTime,
+		LastReport: time.Now(),
+		ProgressFn: func(chunkRead, _ int64, speed, _ float64) {
 			if progressFn == nil {
 				return
 			}
@@ -825,92 +925,78 @@ func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 				pct = (float64(overall) / float64(fileSize)) * 100.0
 			}
 			progressFn(overall, fileSize, speed, pct)
-		}
-
-		now := time.Now()
-		progressReader := &progress.HostProgressReader{
-			HostName:   "TeraBox",
-			Reader:     chunkBodyReader,
-			Total:      chunkContentLen,
-			StartTime:  startTime,
-			LastReport: now,
-			ProgressFn: chunkProgressFn,
-		}
-
-		upParams := url.Values{}
-		upParams.Set("method", "upload")
-		upParams.Set("app_id", teraboxAppID)
-		upParams.Set("channel", "dubox")
-		upParams.Set("clienttype", "0")
-		upParams.Set("web", "1")
-		upParams.Set("path", remotePath)
-		upParams.Set("uploadid", preRes.UploadID)
-		upParams.Set("partseq", fmt.Sprintf("%d", idx))
-
-		upReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, uploadEndpoint+"?"+upParams.Encode(), progressReader)
-		if reqErr != nil {
-			logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", reqErr)
-			return nil, reqErr
-		}
-		t.applyHeaders(upReq, cookie)
-		upReq.Header.Set("Content-Type", chunkMW.FormDataContentType())
-		upReq.ContentLength = chunkContentLen
-
-		upResp, doErr := t.Client.Do(upReq)
-		if doErr != nil {
-			logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: t.Client.Do failed: %v", doErr)
-			return nil, fmt.Errorf("terabox superfile2 chunk %d upload failed: %w", idx, doErr)
-		}
-		upBody, _ := io.ReadAll(upResp.Body)
-		upResp.Body.Close()
-
-		if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
-			return nil, fmt.Errorf("terabox superfile2 chunk %d HTTP %d: %s", idx, upResp.StatusCode, string(upBody))
-		}
-
-		var superRes struct {
-			Errno     int    `json:"errno"`
-			ErrorCode int    `json:"error_code"`
-			ErrorMsg  string `json:"error_msg"`
-			MD5       string `json:"md5"`
-		}
-		if err := json.Unmarshal(upBody, &superRes); err != nil {
-			return nil, fmt.Errorf("terabox superfile2 chunk %d invalid JSON response: %w", idx, err)
-		}
-		if superRes.ErrorCode != 0 || superRes.Errno != 0 {
-			return nil, fmt.Errorf("terabox superfile2 chunk %d error: %s", idx, string(upBody))
-		}
-		if superRes.MD5 != "" {
-			committedMD5s[idx] = superRes.MD5
-		} else {
-			committedMD5s[idx] = expectedMD5
-		}
-
-		totalUploadedBeforeChunk += chunkLen
-		if progressFn != nil && fileSize > 0 {
-			elapsed := time.Since(startTime).Seconds()
-			spd := 0.0
-			if elapsed > 0 {
-				spd = float64(totalUploadedBeforeChunk) / elapsed
-			}
-			progressFn(totalUploadedBeforeChunk, fileSize, spd, (float64(totalUploadedBeforeChunk)/float64(fileSize))*100.0)
-		}
+		},
 	}
 
-	// Step 3: Commit file creation (/api/create)
+	upParams := url.Values{}
+	upParams.Set("method", "upload")
+	upParams.Set("app_id", teraboxAppID)
+	upParams.Set("channel", "dubox")
+	upParams.Set("clienttype", "0")
+	upParams.Set("web", "1")
+	upParams.Set("path", remotePath)
+	upParams.Set("uploadid", uploadID)
+	upParams.Set("partseq", fmt.Sprintf("%d", idx))
+
+	upReq, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, uploadEndpoint+"?"+upParams.Encode(), progressReader)
+	if reqErr != nil {
+		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", reqErr)
+		return "", reqErr
+	}
+	t.applyHeaders(upReq, cookie)
+	upReq.Header.Set("Content-Type", chunkMW.FormDataContentType())
+	upReq.ContentLength = chunkContentLen
+
+	upResp, doErr := t.Client.Do(upReq)
+	if doErr != nil {
+		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: t.Client.Do failed: %v", doErr)
+		return "", fmt.Errorf("terabox superfile2 chunk %d upload failed: %w", idx, doErr)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	upResp.Body.Close()
+
+	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
+		return "", fmt.Errorf("terabox superfile2 chunk %d HTTP %d: %s", idx, upResp.StatusCode, string(upBody))
+	}
+
+	var superRes struct {
+		Errno     int    `json:"errno"`
+		ErrorCode int    `json:"error_code"`
+		ErrorMsg  string `json:"error_msg"`
+		MD5       string `json:"md5"`
+	}
+	if err := json.Unmarshal(upBody, &superRes); err != nil {
+		return "", fmt.Errorf("terabox superfile2 chunk %d invalid JSON response: %w", idx, err)
+	}
+	if superRes.ErrorCode != 0 || superRes.Errno != 0 {
+		return "", fmt.Errorf("terabox superfile2 chunk %d error: %s", idx, string(upBody))
+	}
+	if superRes.MD5 != "" {
+		return superRes.MD5, nil
+	}
+	return expectedMD5, nil
+}
+
+func (t *TeraboxManager) commitTeraboxCreate(
+	ctx context.Context,
+	cookie, remotePath, uploadID string,
+	fileSize int64,
+	committedMD5s []string,
+	preParams url.Values,
+) (uint64, error) {
 	commitBlockJSON, _ := json.Marshal(committedMD5s)
 	createForm := url.Values{}
 	createForm.Set("path", remotePath)
 	createForm.Set("size", fmt.Sprintf("%d", fileSize))
 	createForm.Set("isdir", "0")
 	createForm.Set("rtype", "3")
-	createForm.Set("uploadid", preRes.UploadID)
+	createForm.Set("uploadid", uploadID)
 	createForm.Set("block_list", string(commitBlockJSON))
 
 	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, teraboxBaseURL+"/api/create?"+preParams.Encode(), bytes.NewReader([]byte(createForm.Encode())))
 	if err != nil {
 		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-		return nil, err
+		return 0, err
 	}
 	t.applyHeaders(createReq, cookie)
 	createReq.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -918,13 +1004,13 @@ func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 	createResp, err := t.Client.Do(createReq)
 	if err != nil {
 		logger.Errorf("[TeraBox] TeraboxManager.UploadFileFromFileWithContext: t.Client.Do failed: %v", err)
-		return nil, fmt.Errorf("terabox create commit failed: %w", err)
+		return 0, fmt.Errorf("terabox create commit failed: %w", err)
 	}
 	createBody, _ := io.ReadAll(createResp.Body)
 	createResp.Body.Close()
 
 	if createResp.StatusCode < 200 || createResp.StatusCode >= 300 {
-		return nil, fmt.Errorf("terabox create commit HTTP %d: %s", createResp.StatusCode, string(createBody))
+		return 0, fmt.Errorf("terabox create commit HTTP %d: %s", createResp.StatusCode, string(createBody))
 	}
 
 	var createRes struct {
@@ -933,19 +1019,10 @@ func (t *TeraboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 		Path  string `json:"path"`
 	}
 	if err := json.Unmarshal(createBody, &createRes); err != nil {
-		return nil, fmt.Errorf("terabox create commit invalid JSON response: %w", err)
+		return 0, fmt.Errorf("terabox create commit invalid JSON response: %w", err)
 	}
 	if createRes.Errno != 0 {
-		return nil, fmt.Errorf("terabox create commit error (errno=%d): %s", createRes.Errno, string(createBody))
+		return 0, fmt.Errorf("terabox create commit error (errno=%d): %s", createRes.Errno, string(createBody))
 	}
-
-	viewURL := fmt.Sprintf("%s/main?category=all&path=%s", teraboxBaseURL, url.QueryEscape(dirPath))
-	logger.Infof("[TeraBox] Upload completed: %s (Path=%s, FsID=%d)", fileName, remotePath, createRes.FsID)
-
-	return map[string]any{
-		"status":   200,
-		"filecode": remotePath,
-		"filename": fileName,
-		"url":      viewURL,
-	}, nil
+	return createRes.FsID, nil
 }

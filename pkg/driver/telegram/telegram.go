@@ -285,140 +285,123 @@ func GetTelegramFiles(cfg config.UploadConfig, folderID string, noCache ...bool)
 	return GetTelegramFilesPage(cfg, folderID, "", noCache...)
 }
 
+func parseTelegramPageOffset(pageToken string) int {
+	if trimmed := strings.TrimSpace(pageToken); trimmed != "" {
+		if parsed, err := strconv.Atoi(trimmed); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func processTelegramMessage(msg *tg.Message, targetFolder string, folderMap map[string]TelegramFolder, files []TelegramFile) []TelegramFile {
+	msgFolder, customName, folderDir := ParseMessageMeta(msg.Message)
+	if folderDir != "" {
+		if childPath, childName, isChild := directChildFolder(targetFolder, folderDir); isChild {
+			folderMap[childPath] = TelegramFolder{ID: childPath, FldID: childPath, Name: childName, Code: childPath}
+		}
+		return files
+	}
+	if msg.Media == nil {
+		return files
+	}
+	if childPath, childName, isChild := directChildFolder(targetFolder, msgFolder); isChild {
+		folderMap[childPath] = TelegramFolder{ID: childPath, FldID: childPath, Name: childName, Code: childPath}
+		return files
+	}
+	if msgFolder == targetFolder {
+		if tf, ok := extractFileFromMessage(msg, targetFolder, customName); ok {
+			files = append(files, tf)
+		}
+	}
+	return files
+}
+
+func processTelegramRawMessages(rawMsgs []tg.MessageClass, targetFolder string, folderMap map[string]TelegramFolder, files []TelegramFile) ([]TelegramFile, int) {
+	minID := 0
+	for _, raw := range rawMsgs {
+		msg, ok := raw.(*tg.Message)
+		if !ok || msg == nil {
+			continue
+		}
+		if minID == 0 || msg.ID < minID {
+			minID = msg.ID
+		}
+		files = processTelegramMessage(msg, targetFolder, folderMap, files)
+	}
+	return files, minID
+}
+
+func sortTelegramFolders(folderMap map[string]TelegramFolder) []TelegramFolder {
+	folders := make([]TelegramFolder, 0, len(folderMap))
+	for _, f := range folderMap {
+		folders = append(folders, f)
+	}
+	sort.Slice(folders, func(i, j int) bool {
+		return strings.ToLower(folders[i].Name) < strings.ToLower(folders[j].Name)
+	})
+	return folders
+}
+
+func buildTelegramListResponse(folders []TelegramFolder, files []TelegramFile, nextToken string, hasMore bool) *TelegramListResponse {
+	return &TelegramListResponse{
+		Msg: "OK", Status: 200,
+		Pagination: config.PaginationMeta{NextToken: nextToken, HasMore: hasMore, Total: len(folders) + len(files)},
+		Result:     TelegramListResult{Folders: folders, Files: files},
+	}
+}
+
+func scanTelegramHistory(ctx context.Context, pc *pooledClient, peer tg.InputPeerClass, targetFolder string, offsetID int) (*TelegramListResponse, error) {
+	folderMap := make(map[string]TelegramFolder)
+	files := make([]TelegramFile, 0, 64)
+	nextToken, hasMore := "", false
+	for batch := 0; batch < telegramMaxBatchesPerPage; batch++ {
+		res, err := pc.client.API().MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
+			Peer: peer, OffsetID: offsetID, Limit: telegramHistoryBatchSize,
+		})
+		if err != nil {
+			logger.Errorf("[Telegram] GetTelegramFilesPage: MessagesGetHistory failed: %v", err)
+			return nil, fmt.Errorf("failed to read Telegram message history: %w", err)
+		}
+		rawMsgs := extractMessagesSlice(res)
+		var minID int
+		files, minID = processTelegramRawMessages(rawMsgs, targetFolder, folderMap, files)
+		if len(rawMsgs) < telegramHistoryBatchSize || minID <= 1 {
+			hasMore, nextToken = false, ""
+			break
+		}
+		offsetID, hasMore, nextToken = minID, true, strconv.Itoa(minID)
+		if len(files) >= telegramHistoryBatchSize {
+			break
+		}
+	}
+	return buildTelegramListResponse(sortTelegramFolders(folderMap), files, nextToken, hasMore), nil
+}
+
+func fetchTelegramFilesPageUncached(cfg config.UploadConfig, targetFolder, pageToken string) (*TelegramListResponse, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	pc, err := acquireClient(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	pc.touch()
+	peer, err := resolveTargetPeer(ctx, pc, cfg.RootFolderID)
+	if err != nil {
+		return nil, err
+	}
+	return scanTelegramHistory(ctx, pc, peer, targetFolder, parseTelegramPageOffset(pageToken))
+}
+
 // GetTelegramFilesPage fetches a cursor-paginated listing of virtual folders and media files from Telegram history.
 func GetTelegramFilesPage(cfg config.UploadConfig, folderID string, pageToken string, noCache ...bool) (*TelegramListResponse, error) {
 	targetFolder := NormalizeFolderPath(folderID)
-
 	cacheFolderKey := targetFolder
 	if pageToken != "" {
 		cacheFolderKey = targetFolder + "::page:" + pageToken
 	}
-
 	return cache.CachedHostList[*TelegramListResponse]("telegram", &cfg, cacheFolderKey, noCache, func() (*TelegramListResponse, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-
-		pc, err := acquireClient(ctx, cfg)
-		if err != nil {
-			return nil, err
-		}
-		pc.touch()
-
-		peer, err := resolveTargetPeer(ctx, pc, cfg.RootFolderID)
-		if err != nil {
-			return nil, err
-		}
-
-		offsetID := 0
-		if strings.TrimSpace(pageToken) != "" {
-			if parsed, pErr := strconv.Atoi(strings.TrimSpace(pageToken)); pErr == nil && parsed > 0 {
-				offsetID = parsed
-			}
-		}
-
-		folderMap := make(map[string]TelegramFolder)
-		files := make([]TelegramFile, 0, 64)
-		nextToken := ""
-		hasMore := false
-
-		for batch := 0; batch < telegramMaxBatchesPerPage; batch++ {
-			res, err := pc.client.API().MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-				Peer:     peer,
-				OffsetID: offsetID,
-				Limit:    telegramHistoryBatchSize,
-			})
-			if err != nil {
-				logger.Errorf("[Telegram] GetTelegramFilesPage: MessagesGetHistory failed: %v", err)
-				return nil, fmt.Errorf("failed to read Telegram message history: %w", err)
-			}
-
-			rawMsgs := extractMessagesSlice(res)
-			if len(rawMsgs) == 0 {
-				hasMore = false
-				nextToken = ""
-				break
-			}
-
-			minID := 0
-			for _, raw := range rawMsgs {
-				msg, ok := raw.(*tg.Message)
-				if !ok || msg == nil {
-					continue
-				}
-				if minID == 0 || msg.ID < minID {
-					minID = msg.ID
-				}
-
-				msgFolder, customName, folderDir := ParseMessageMeta(msg.Message)
-
-				// Folder marker message (e.g. [FolderDir: Movies/Action])
-				if folderDir != "" {
-					if childPath, childName, isChild := directChildFolder(targetFolder, folderDir); isChild {
-						folderMap[childPath] = TelegramFolder{
-							ID:    childPath,
-							FldID: childPath,
-							Name:  childName,
-							Code:  childPath,
-						}
-					}
-					continue
-				}
-
-				// Media message: check if it belongs to a child folder or current folder
-				if msg.Media != nil {
-					if childPath, childName, isChild := directChildFolder(targetFolder, msgFolder); isChild {
-						folderMap[childPath] = TelegramFolder{
-							ID:    childPath,
-							FldID: childPath,
-							Name:  childName,
-							Code:  childPath,
-						}
-						continue
-					}
-					if msgFolder == targetFolder {
-						if tf, ok := extractFileFromMessage(msg, targetFolder, customName); ok {
-							files = append(files, tf)
-						}
-					}
-				}
-			}
-
-			if len(rawMsgs) < telegramHistoryBatchSize || minID <= 1 {
-				hasMore = false
-				nextToken = ""
-				break
-			}
-
-			offsetID = minID
-			hasMore = true
-			nextToken = strconv.Itoa(minID)
-
-			if len(files) >= telegramHistoryBatchSize {
-				break
-			}
-		}
-
-		folders := make([]TelegramFolder, 0, len(folderMap))
-		for _, f := range folderMap {
-			folders = append(folders, f)
-		}
-		sort.Slice(folders, func(i, j int) bool {
-			return strings.ToLower(folders[i].Name) < strings.ToLower(folders[j].Name)
-		})
-
-		return &TelegramListResponse{
-			Msg:    "OK",
-			Status: 200,
-			Pagination: config.PaginationMeta{
-				NextToken: nextToken,
-				HasMore:   hasMore,
-				Total:     len(folders) + len(files),
-			},
-			Result: TelegramListResult{
-				Folders: folders,
-				Files:   files,
-			},
-		}, nil
+		return fetchTelegramFilesPageUncached(cfg, targetFolder, pageToken)
 	})
 }
 

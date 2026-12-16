@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"uploaderplus/internal/config"
+	"uploaderplus/internal/events"
 	"uploaderplus/internal/persistence"
 	"uploaderplus/pkg/logger"
 )
@@ -111,18 +112,7 @@ func detectSubfolderName(fPath string) string {
 	return filepath.Base(fileDir)
 }
 
-func shouldDeleteAfterUpload(fPath string, repo *persistence.Repository) bool {
-	if appCfg, err := config.GetAppConfig(); err == nil && appCfg != nil && appCfg.DeleteAfterUpload {
-		return true
-	}
-	if repo == nil {
-		return false
-	}
-	dlTasks, err := repo.GetAllTasks()
-	if err != nil {
-		logger.Errorf("[AutoMotion] shouldDeleteAfterUpload: repo.GetAllTasks failed: %v", err)
-		return false
-	}
+func shouldDeleteAfterUploadFromTasks(fPath string, dlTasks []*events.Task) bool {
 	normFile := normalizeComparePath(fPath)
 	normRoot := normalizeComparePath(config.GetDownloadDir())
 	sep := string(filepath.Separator)
@@ -138,6 +128,21 @@ func shouldDeleteAfterUpload(fPath string, repo *persistence.Repository) bool {
 		}
 	}
 	return false
+}
+
+func shouldDeleteAfterUpload(fPath string, repo *persistence.Repository) bool {
+	if appCfg, err := config.GetAppConfig(); err == nil && appCfg != nil && appCfg.DeleteAfterUpload {
+		return true
+	}
+	if repo == nil {
+		return false
+	}
+	dlTasks, err := repo.GetAllTasks()
+	if err != nil {
+		logger.Errorf("[AutoMotion] shouldDeleteAfterUpload: repo.GetAllTasks failed: %v", err)
+		return false
+	}
+	return shouldDeleteAfterUploadFromTasks(fPath, dlTasks)
 }
 
 func createQueuedTask(fPath string, size int64, fIdx, tIdx int, target HostTarget, subfolderName string, deleteAfterUpload bool) *AutoUploadTask {
@@ -163,97 +168,158 @@ func createQueuedTask(fPath string, size int64, fIdx, tIdx int, target HostTarge
 	}
 }
 
+type scanCandidateMeta struct {
+	absPath           string
+	size              int64
+	subfolderName     string
+	deleteAfterUpload bool
+}
+
 // ScanAndQueue scans the target file or directory and queues upload tasks for matching extensions.
 func (m *Manager) ScanAndQueue(targetPath string, cfg *Config) ([]*AutoUploadTask, error) {
+	info, activeTargets, err := prepareScanTargets(targetPath, cfg)
+	if err != nil || len(activeTargets) == 0 {
+		return nil, err
+	}
+	candidateFiles, err := collectCandidateFiles(targetPath, info.IsDir(), activeTargets)
+	if err != nil {
+		logger.Errorf("[AutoMotion] Manager.ScanAndQueue: collectCandidateFiles failed: %v", err)
+		return nil, err
+	}
+	if len(candidateFiles) == 0 {
+		logger.Debugf("[AutoMotion] No matching video files found in %s for active targets", targetPath)
+		return nil, nil
+	}
+	logger.Infof("[AutoMotion] Found %d matching file(s) for auto-upload across %d active target(s): %v",
+		len(candidateFiles), len(activeTargets), candidateFiles)
+
+	globalDelete, dlTasks := m.loadDeleteAfterUploadContext()
+	defaultAccByHost := resolveDefaultAccountTitlesForTargets(activeTargets)
+	candidates := buildScanCandidates(candidateFiles, globalDelete, dlTasks)
+	queued := m.queueScanCandidates(candidates, activeTargets, defaultAccByHost)
+	m.dispatchQueuedTasks(queued)
+	return queued, nil
+}
+
+func prepareScanTargets(targetPath string, cfg *Config) (os.FileInfo, []HostTarget, error) {
 	if cfg == nil {
 		var err error
 		cfg, err = LoadConfig()
 		if err != nil {
 			logger.Errorf("[AutoMotion] Manager.ScanAndQueue: LoadConfig failed: %v", err)
-			return nil, err
+			return nil, nil, err
 		}
 	}
-
 	info, err := os.Stat(targetPath)
 	if err != nil {
 		logger.Errorf("[AutoMotion] Manager.ScanAndQueue: os.Stat failed: %v", err)
-		return nil, fmt.Errorf("target path not found: %s: %w", targetPath, err)
+		return nil, nil, fmt.Errorf("target path not found: %s: %w", targetPath, err)
 	}
-
-	allTargets := cfg.GetTargets()
 	var activeTargets []HostTarget
-	for _, t := range allTargets {
+	for _, t := range cfg.GetTargets() {
 		if t.Enabled {
 			activeTargets = append(activeTargets, t)
 		}
 	}
 	if len(activeTargets) == 0 {
 		logger.Infof("[AutoMotion] No enabled targets in config for %s", targetPath)
-		return nil, nil
 	}
+	return info, activeTargets, nil
+}
 
-	candidateFiles, err := collectCandidateFiles(targetPath, info.IsDir(), activeTargets)
-	if err != nil {
-		logger.Errorf("[AutoMotion] Manager.ScanAndQueue: collectCandidateFiles failed: %v", err)
-		return nil, err
-	}
-
-	if len(candidateFiles) == 0 {
-		logger.Debugf("[AutoMotion] No matching video files found in %s for active targets", targetPath)
-		return nil, nil
-	}
-
-	logger.Infof("[AutoMotion] Found %d matching file(s) for auto-upload across %d active target(s): %v",
-		len(candidateFiles), len(activeTargets), candidateFiles)
-
+func (m *Manager) loadDeleteAfterUploadContext() (bool, []*events.Task) {
 	m.tasksMu.RLock()
 	repo := m.repo
 	m.tasksMu.RUnlock()
 
-	var queued []*AutoUploadTask
-	for fIdx, fPath := range candidateFiles {
+	globalDelete := false
+	if appCfg, cfgErr := config.GetAppConfig(); cfgErr == nil && appCfg != nil && appCfg.DeleteAfterUpload {
+		globalDelete = true
+	}
+	if globalDelete || repo == nil {
+		return globalDelete, nil
+	}
+	dlTasks, dlErr := repo.GetAllTasks()
+	if dlErr != nil {
+		logger.Errorf("[AutoMotion] Manager.ScanAndQueue: repo.GetAllTasks failed: %v", dlErr)
+	}
+	return false, dlTasks
+}
+
+func resolveDefaultAccountTitlesForTargets(activeTargets []HostTarget) map[string]string {
+	targetHosts := make([]string, 0, len(activeTargets))
+	for _, target := range activeTargets {
+		targetHosts = append(targetHosts, target.Host)
+	}
+	return resolveDefaultAccountTitles(targetHosts)
+}
+
+func buildScanCandidates(candidateFiles []string, globalDelete bool, dlTasks []*events.Task) []scanCandidateMeta {
+	candidates := make([]scanCandidateMeta, 0, len(candidateFiles))
+	for _, fPath := range candidateFiles {
 		if absPath, aErr := filepath.Abs(fPath); aErr == nil {
 			fPath = absPath
 		}
-		stat, statErr := os.Stat(fPath)
 		var size int64
-		if statErr == nil {
+		if stat, statErr := os.Stat(fPath); statErr == nil {
 			size = stat.Size()
 		}
+		delAfter := globalDelete
+		if !delAfter && len(dlTasks) > 0 {
+			delAfter = shouldDeleteAfterUploadFromTasks(fPath, dlTasks)
+		}
+		candidates = append(candidates, scanCandidateMeta{
+			absPath: fPath, size: size, subfolderName: detectSubfolderName(fPath), deleteAfterUpload: delAfter,
+		})
+	}
+	return candidates
+}
 
-		subfolderName := detectSubfolderName(fPath)
-		deleteAfterUpload := shouldDeleteAfterUpload(fPath, repo)
-
-		// Atomically deduplicate AND append ALL target tasks for this file before launching ANY goroutine
-		// so a fast first host can never delete the local file before sibling target tasks are registered.
-		var fileBatch []*AutoUploadTask
-		m.tasksMu.Lock()
+func (m *Manager) queueScanCandidates(candidates []scanCandidateMeta, activeTargets []HostTarget, defaultAccByHost map[string]string) []*AutoUploadTask {
+	queued := make([]*AutoUploadTask, 0, len(candidates)*len(activeTargets))
+	seenBatch := make(map[string]bool)
+	m.tasksMu.Lock()
+	defer m.tasksMu.Unlock()
+	for fIdx, cand := range candidates {
+		normPath := normalizeComparePath(cand.absPath)
 		for tIdx, target := range activeTargets {
-			if !MatchesExtension(fPath, target.Extensions) {
+			if !MatchesExtension(cand.absPath, target.Extensions) {
 				continue
 			}
-
-			if m.isDuplicateTaskLocked(fPath, target.Host, target.AccountTitle) {
-				logger.Infof("[AutoMotion] Skipping duplicate upload for %s -> %s (%s)", fPath, target.Host, target.AccountTitle)
+			cleanHost := strings.ToLower(strings.TrimSpace(target.Host))
+			cleanAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitleFromMap(cleanHost, target.AccountTitle, defaultAccByHost)))
+			batchKey := normPath + "\x00" + cleanHost + "\x00" + cleanAcc
+			if seenBatch[batchKey] || m.isDuplicateTaskLocked(cand.absPath, target.Host, target.AccountTitle, defaultAccByHost) {
+				logger.Infof("[AutoMotion] Skipping duplicate upload for %s -> %s (%s)", cand.absPath, target.Host, target.AccountTitle)
 				continue
 			}
-
-			task := createQueuedTask(fPath, size, fIdx, tIdx, target, subfolderName, deleteAfterUpload)
-			m.tasks = append([]*AutoUploadTask{task}, m.tasks...) // newest first
-			fileBatch = append(fileBatch, task)
-		}
-		m.pruneFinishedTasksLocked()
-		m.tasksMu.Unlock()
-
-		for _, task := range fileBatch {
-			m.saveTask(task)
-			queued = append(queued, task)
-			m.broadcast(EventTaskQueued, task.SnapshotPtr())
-		}
-		for _, task := range fileBatch {
-			m.enqueueTask(task)
+			seenBatch[batchKey] = true
+			queued = append(queued, createQueuedTask(cand.absPath, cand.size, fIdx, tIdx, target, cand.subfolderName, cand.deleteAfterUpload))
 		}
 	}
+	m.prependTasksLocked(queued)
+	m.pruneFinishedTasksLocked()
+	return queued
+}
 
-	return queued, nil
+func (m *Manager) prependTasksLocked(queued []*AutoUploadTask) {
+	if len(queued) == 0 {
+		return
+	}
+	prepended := make([]*AutoUploadTask, len(queued)+len(m.tasks))
+	for i, task := range queued {
+		prepended[len(queued)-1-i] = task
+	}
+	copy(prepended[len(queued):], m.tasks)
+	m.tasks = prepended
+}
+
+func (m *Manager) dispatchQueuedTasks(queued []*AutoUploadTask) {
+	for _, task := range queued {
+		m.saveTask(task)
+		m.broadcast(EventTaskQueued, task.SnapshotPtr())
+	}
+	for _, task := range queued {
+		m.enqueueTask(task)
+	}
 }

@@ -68,7 +68,34 @@ func handleImportHostConfig(c *sockr.Ctx) {
 		mode = "merge" // default: merge new & update existing
 	}
 
-	// 1. Parse incoming config payload (supports raw_json string or nested object)
+	parsedMap, err := parseHostImportPayload(c)
+	if err != nil {
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+
+	selectedHosts := parseImportSelectedHosts(c)
+	selectedAccounts := parseImportSelectedAccounts(c)
+
+	currentHosts, err := config.GetAllHostConfig()
+	if err != nil {
+		logger.Errorf("[Host] handleImportHostConfig: config.GetAllHostConfig failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("failed to load current host config: %v", err)})
+		return
+	}
+
+	totalImported, affectedHosts := applyHostConfigImport(currentHosts, parsedMap, mode, selectedHosts, selectedAccounts)
+
+	if err := config.SaveHostConfig(currentHosts); err != nil {
+		logger.Errorf("[Host] handleImportHostConfig: config.SaveHostConfig failed: %v", err)
+		c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("failed to save imported config: %v", err)})
+		return
+	}
+
+	notifyHostConfigImported(c, currentHosts, mode, totalImported, affectedHosts)
+}
+
+func parseHostImportPayload(c *sockr.Ctx) (map[string]json.RawMessage, error) {
 	var rawData []byte
 	if rawStr := sockr.PayloadAs[string](c.Payload, "raw_json"); strings.TrimSpace(rawStr) != "" {
 		rawData = []byte(rawStr)
@@ -77,27 +104,26 @@ func handleImportHostConfig(c *sockr.Ctx) {
 		rawData, mErr = json.Marshal(c.Payload.Data["config"])
 		if mErr != nil {
 			logger.Errorf("[Host] handleImportHostConfig: json.Marshal failed: %v", mErr)
-			c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("invalid config payload: %v", mErr)})
-			return
+			return nil, fmt.Errorf("invalid config payload: %v", mErr)
 		}
 	} else if c.Payload != nil && c.Payload.Data != nil {
 		var mErr error
 		rawData, mErr = json.Marshal(c.Payload.Data)
 		if mErr != nil {
 			logger.Errorf("[Host] handleImportHostConfig: json.Marshal failed: %v", mErr)
-			c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("invalid payload: %v", mErr)})
-			return
+			return nil, fmt.Errorf("invalid payload: %v", mErr)
 		}
 	}
 
 	var parsedMap map[string]json.RawMessage
 	if err := json.Unmarshal(rawData, &parsedMap); err != nil {
 		logger.Errorf("[Host] handleImportHostConfig: json.Unmarshal failed: %v", err)
-		c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("invalid host config JSON: %v", err)})
-		return
+		return nil, fmt.Errorf("invalid host config JSON: %v", err)
 	}
+	return parsedMap, nil
+}
 
-	// 2. Resolve selected hosts filter
+func parseImportSelectedHosts(c *sockr.Ctx) map[string]bool {
 	selectedHostsSet := make(map[string]bool)
 	if rawSelected := sockr.PayloadAs[[]any](c.Payload, "selected_hosts"); len(rawSelected) > 0 {
 		for _, item := range rawSelected {
@@ -106,128 +132,135 @@ func handleImportHostConfig(c *sockr.Ctx) {
 			}
 		}
 	}
+	return selectedHostsSet
+}
 
-	// 3. Resolve selected accounts filter per host (optional: host -> []accountTitle)
+func parseImportSelectedAccounts(c *sockr.Ctx) map[string]map[string]bool {
 	selectedAccountsMap := make(map[string]map[string]bool)
-	if c.Payload != nil && c.Payload.Data != nil {
-		if rawAccs, ok := c.Payload.Data["selected_accounts"].(map[string]any); ok {
-			for hName, listRaw := range rawAccs {
-				hLower := strings.ToLower(strings.TrimSpace(hName))
-				if list, ok := listRaw.([]any); ok {
-					accountSet := make(map[string]bool)
-					for _, a := range list {
-						if aStr, ok := a.(string); ok && strings.TrimSpace(aStr) != "" {
-							accountSet[strings.ToLower(strings.TrimSpace(aStr))] = true
-						}
-					}
-					selectedAccountsMap[hLower] = accountSet
+	if c.Payload == nil || c.Payload.Data == nil {
+		return selectedAccountsMap
+	}
+	rawAccs, ok := c.Payload.Data["selected_accounts"].(map[string]any)
+	if !ok {
+		return selectedAccountsMap
+	}
+	for hName, listRaw := range rawAccs {
+		hLower := strings.ToLower(strings.TrimSpace(hName))
+		if list, ok := listRaw.([]any); ok {
+			accountSet := make(map[string]bool)
+			for _, a := range list {
+				if aStr, ok := a.(string); ok && strings.TrimSpace(aStr) != "" {
+					accountSet[strings.ToLower(strings.TrimSpace(aStr))] = true
 				}
 			}
+			selectedAccountsMap[hLower] = accountSet
 		}
 	}
+	return selectedAccountsMap
+}
 
-	// 4. Load current configuration
-	currentHosts, err := config.GetAllHostConfig()
-	if err != nil {
-		logger.Errorf("[Host] handleImportHostConfig: config.GetAllHostConfig failed: %v", err)
-		c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("failed to load current host config: %v", err)})
-		return
+func isImportMetadataKey(hLower string) bool {
+	switch hLower {
+	case "status", "message", "filename", "exported_at", "mode", "selected_hosts", "selected_accounts":
+		return true
+	default:
+		return false
 	}
+}
 
+func decodeHostImportEntries(rawMsg json.RawMessage) []host_regiester.UploadConfig {
+	var svc host_regiester.ServiceConfig
+	if uErr := json.Unmarshal(rawMsg, &svc); uErr == nil && (len(svc.Upload) > 0 || svc.UploadURL != "") {
+		return svc.Upload
+	}
+	var directUploads []host_regiester.UploadConfig
+	if dErr := json.Unmarshal(rawMsg, &directUploads); dErr == nil && len(directUploads) > 0 {
+		return directUploads
+	}
+	return nil
+}
+
+func applyHostConfigImport(
+	currentHosts *host_regiester.HostsConfig,
+	parsedMap map[string]json.RawMessage,
+	mode string,
+	selectedHosts map[string]bool,
+	selectedAccounts map[string]map[string]bool,
+) (int, map[string]int) {
 	totalImported := 0
 	affectedHosts := make(map[string]int)
 
-	// 5. Apply import for each host
 	for key, rawMsg := range parsedMap {
 		hLower := strings.ToLower(strings.TrimSpace(key))
-		// Ignore top-level metadata fields that are not host providers
-		if hLower == "status" || hLower == "message" || hLower == "filename" || hLower == "exported_at" || hLower == "mode" || hLower == "selected_hosts" || hLower == "selected_accounts" {
+		if isImportMetadataKey(hLower) {
 			continue
 		}
-
-		// Filter by selected hosts if specified
-		if len(selectedHostsSet) > 0 && !selectedHostsSet[hLower] {
+		if len(selectedHosts) > 0 && !selectedHosts[hLower] {
 			continue
 		}
 
 		targetSlicePtr, sErr := host_regiester.GetServiceUploadsSlice(currentHosts, hLower)
 		if sErr != nil || targetSlicePtr == nil {
-			// Not a recognized host provider key
 			continue
 		}
 
-		// Try parsing as ServiceConfig or []UploadConfig
-		var svc host_regiester.ServiceConfig
-		if uErr := json.Unmarshal(rawMsg, &svc); uErr == nil && (len(svc.Upload) > 0 || svc.UploadURL != "") {
-			// parsed as ServiceConfig
-		} else {
-			var directUploads []host_regiester.UploadConfig
-			if dErr := json.Unmarshal(rawMsg, &directUploads); dErr == nil && len(directUploads) > 0 {
-				svc.Upload = directUploads
-			}
-		}
-
-		if len(svc.Upload) == 0 {
+		uploads := decodeHostImportEntries(rawMsg)
+		if len(uploads) == 0 {
 			continue
 		}
 
-		// Filter accounts if selected_accounts is configured for this host
-		var accountsToProcess []host_regiester.UploadConfig
-		allowedAccounts := selectedAccountsMap[hLower]
-		for _, acc := range svc.Upload {
-			cleanTitle := strings.TrimSpace(acc.Title)
-			if cleanTitle == "" {
-				continue
-			}
-			if len(allowedAccounts) > 0 && !allowedAccounts[strings.ToLower(cleanTitle)] {
-				continue
-			}
-			accountsToProcess = append(accountsToProcess, acc)
-		}
-
+		accountsToProcess := filterImportAccounts(uploads, selectedAccounts[hLower])
 		if len(accountsToProcess) == 0 {
 			continue
 		}
 
-		if mode == "replace" {
-			*targetSlicePtr = accountsToProcess
-			affectedHosts[hLower] = len(accountsToProcess)
-			totalImported += len(accountsToProcess)
-		} else {
-			// "merge": update existing accounts with matching title, append new ones
-			existing := *targetSlicePtr
-			countAdded := 0
-			for _, newAcc := range accountsToProcess {
-				foundIdx := -1
-				for idx, curAcc := range existing {
-					if strings.EqualFold(strings.TrimSpace(curAcc.Title), strings.TrimSpace(newAcc.Title)) {
-						foundIdx = idx
-						break
-					}
-				}
-				if foundIdx >= 0 {
-					existing[foundIdx] = newAcc
-				} else {
-					existing = append(existing, newAcc)
-					countAdded++
-				}
-				totalImported++
-			}
-			*targetSlicePtr = existing
-			affectedHosts[hLower] = len(accountsToProcess)
-		}
-
+		mergeOrReplaceHostAccounts(targetSlicePtr, accountsToProcess, mode)
+		affectedHosts[hLower] = len(accountsToProcess)
+		totalImported += len(accountsToProcess)
 		cache.InvalidateHostAccountCache(hLower, "")
 	}
+	return totalImported, affectedHosts
+}
 
-	// 6. Save updated configuration atomically
-	if err := config.SaveHostConfig(currentHosts); err != nil {
-		logger.Errorf("[Host] handleImportHostConfig: config.SaveHostConfig failed: %v", err)
-		c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("failed to save imported config: %v", err)})
+func filterImportAccounts(uploads []host_regiester.UploadConfig, allowedAccounts map[string]bool) []host_regiester.UploadConfig {
+	var filtered []host_regiester.UploadConfig
+	for _, acc := range uploads {
+		cleanTitle := strings.TrimSpace(acc.Title)
+		if cleanTitle == "" {
+			continue
+		}
+		if len(allowedAccounts) > 0 && !allowedAccounts[strings.ToLower(cleanTitle)] {
+			continue
+		}
+		filtered = append(filtered, acc)
+	}
+	return filtered
+}
+
+func mergeOrReplaceHostAccounts(targetSlicePtr *[]host_regiester.UploadConfig, accountsToProcess []host_regiester.UploadConfig, mode string) {
+	if mode == "replace" {
+		*targetSlicePtr = accountsToProcess
 		return
 	}
+	existing := *targetSlicePtr
+	for _, newAcc := range accountsToProcess {
+		foundIdx := -1
+		for idx, curAcc := range existing {
+			if strings.EqualFold(strings.TrimSpace(curAcc.Title), strings.TrimSpace(newAcc.Title)) {
+				foundIdx = idx
+				break
+			}
+		}
+		if foundIdx >= 0 {
+			existing[foundIdx] = newAcc
+		} else {
+			existing = append(existing, newAcc)
+		}
+	}
+	*targetSlicePtr = existing
+}
 
-	// 7. Broadcast update to all connected WebSocket clients
+func notifyHostConfigImported(c *sockr.Ctx, currentHosts *host_regiester.HostsConfig, mode string, totalImported int, affectedHosts map[string]int) {
 	c.BroadcastEvent("host/config-updated", sockr.Msg{
 		"event": "host/config-updated",
 		"hosts": currentHosts,

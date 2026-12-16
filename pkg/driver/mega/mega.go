@@ -326,7 +326,11 @@ func (m *MegaManager) apiRequest(ctx context.Context, sid string, reqObj any) ([
 		var singleErr int
 		if err := json.Unmarshal(trimmed, &singleErr); err == nil && singleErr < 0 {
 			if singleErr == -3 && attempt < 3 {
-				time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+				}
 				continue
 			}
 			return nil, fmt.Errorf("mega API error code %d (%s)", singleErr, megaErrorName(singleErr))
@@ -341,7 +345,11 @@ func (m *MegaManager) apiRequest(ctx context.Context, sid string, reqObj any) ([
 			var elemErr int
 			if json.Unmarshal(arr[0], &elemErr) == nil && elemErr < 0 {
 				if elemErr == -3 && attempt < 3 {
-					time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(time.Duration(attempt+1) * 500 * time.Millisecond):
+					}
 					continue
 				}
 				return nil, fmt.Errorf("mega API error code %d (%s)", elemErr, megaErrorName(elemErr))
@@ -406,32 +414,31 @@ func isMegaESIDError(err error) bool {
 	return strings.Contains(msg, "code -15") || strings.Contains(msg, "ESID")
 }
 
-func (m *MegaManager) getSession(ctx context.Context) (*megaSession, error) {
-	email := strings.ToLower(strings.TrimSpace(m.Config.Username))
-	rawPass := strings.TrimSpace(m.Config.Pass)
-	if email == "" || rawPass == "" {
-		return nil, fmt.Errorf("MEGA requires username (email) and password")
-	}
-
-	cacheKey := m.sessionCacheKey()
+func lookupCachedMegaSession(cacheKey string) (*megaSession, bool) {
 	megaSessionCacheMu.Lock()
+	defer megaSessionCacheMu.Unlock()
 	if sess, ok := megaSessionCache[cacheKey]; ok && sess.sid != "" && time.Now().Before(sess.expiresAt) {
-		megaSessionCacheMu.Unlock()
-		return &sess, nil
+		return &sess, true
 	}
-	megaSessionCacheMu.Unlock()
+	return nil, false
+}
 
-	// Support both plain password (tried first) and rclone-obscured password
+func storeCachedMegaSession(cacheKey string, sess megaSession) {
+	megaSessionCacheMu.Lock()
+	megaSessionCache[cacheKey] = sess
+	megaSessionCacheMu.Unlock()
+}
+
+func megaPasswordCandidates(rawPass string) []string {
 	passwords := []string{rawPass}
 	if revealed := revealRcloneSecret(rawPass); revealed != "" && revealed != rawPass {
 		passwords = append(passwords, revealed)
 	}
+	return passwords
+}
 
-	// Step 1: Pre-login ("a": "us0") to determine account version (v1 vs v2 PBKDF2)
-	us0Arr, err := m.apiRequest(ctx, "", map[string]any{
-		"a":    "us0",
-		"user": email,
-	})
+func (m *MegaManager) fetchMegaPreLoginSalt(ctx context.Context, email string) ([]byte, error) {
+	us0Arr, err := m.apiRequest(ctx, "", map[string]any{"a": "us0", "user": email})
 	if err != nil {
 		logger.Errorf("[MEGA] MegaManager.getSession: m.apiRequest failed: %v", err)
 		return nil, fmt.Errorf("mega pre-login (us0) failed: %w", err)
@@ -447,100 +454,116 @@ func (m *MegaManager) getSession(ctx context.Context) (*megaSession, error) {
 		logger.Errorf("[MEGA] MegaManager.getSession: json.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("failed to parse mega us0 response: %w", err)
 	}
-
-	var lastErr error
-	for _, password := range passwords {
-		var passKey []byte
-		var uh []byte
-
-		if us0Res.Version == 2 && us0Res.Salt != "" {
-			saltBytes, err := megaBase64Decode(us0Res.Salt)
-			if err != nil {
-				logger.Errorf("[MEGA] MegaManager.getSession: megaBase64Decode failed: %v", err)
-				return nil, fmt.Errorf("invalid mega v2 salt: %w", err)
-			}
-			derived := pbkdf2SHA512([]byte(password), saltBytes, 100000, 32)
-			passKey = derived[:16]
-			uh = derived[16:32]
-		} else {
-			passKey = megaPrepareKeyV1([]byte(password))
-			uh = megaStringHash(email, passKey)
-		}
-
-		usPayload := map[string]any{
-			"a":    "us",
-			"user": email,
-			"uh":   megaBase64Encode(uh),
-		}
-		if pin := strings.TrimSpace(m.Config.TwoFA); pin != "" {
-			usPayload["mfa"] = pin
-		}
-
-		usArr, err := m.apiRequest(ctx, "", usPayload)
-		if err != nil {
-			logger.Errorf("[MEGA] MegaManager.getSession: m.apiRequest failed: %v", err)
-			lastErr = err
-			continue
-		}
-		if len(usArr) == 0 {
-			lastErr = fmt.Errorf("mega login returned empty response")
-			continue
-		}
-
-		var usRes struct {
-			Key   string `json:"k"`
-			PrivK string `json:"privk"`
-			CSID  string `json:"csid"`
-		}
-		if err := json.Unmarshal(usArr[0], &usRes); err != nil {
-			logger.Errorf("[MEGA] MegaManager.getSession: json.Unmarshal failed: %v", err)
-			lastErr = err
-			continue
-		}
-
-		encMasterKey, err := megaBase64Decode(usRes.Key)
-		if err != nil || len(encMasterKey) != 16 {
-			lastErr = fmt.Errorf("invalid mega master key")
-			continue
-		}
-		masterKey, err := aesECBDecrypt(passKey, encMasterKey)
-		if err != nil {
-			logger.Errorf("[MEGA] MegaManager.getSession: aesECBDecrypt failed: %v", err)
-			lastErr = err
-			continue
-		}
-
-		encPrivK, err := megaBase64Decode(usRes.PrivK)
+	if us0Res.Version == 2 && us0Res.Salt != "" {
+		saltBytes, err := megaBase64Decode(us0Res.Salt)
 		if err != nil {
 			logger.Errorf("[MEGA] MegaManager.getSession: megaBase64Decode failed: %v", err)
-			lastErr = fmt.Errorf("invalid mega privk")
-			continue
+			return nil, fmt.Errorf("invalid mega v2 salt: %w", err)
 		}
-		privK, err := aesECBDecrypt(masterKey, encPrivK)
-		if err != nil {
-			logger.Errorf("[MEGA] MegaManager.getSession: aesECBDecrypt failed: %v", err)
-			lastErr = err
-			continue
-		}
-
-		sid, err := decryptMegaSessionID(privK, usRes.CSID)
-		if err != nil {
-			logger.Errorf("[MEGA] MegaManager.getSession: decryptMegaSessionID failed: %v", err)
-			lastErr = err
-			continue
-		}
-
-		sess := megaSession{
-			sid:       sid,
-			masterKey: masterKey,
-			expiresAt: time.Now().Add(45 * time.Minute),
-		}
-		megaSessionCacheMu.Lock()
-		megaSessionCache[cacheKey] = sess
-		megaSessionCacheMu.Unlock()
-		return &sess, nil
+		return saltBytes, nil
 	}
+	return nil, nil
+}
 
+func deriveMegaPassKeyAndHash(email, password string, saltBytes []byte) ([]byte, []byte) {
+	if len(saltBytes) > 0 {
+		derived := pbkdf2SHA512([]byte(password), saltBytes, 100000, 32)
+		return derived[:16], derived[16:32]
+	}
+	passKey := megaPrepareKeyV1([]byte(password))
+	return passKey, megaStringHash(email, passKey)
+}
+
+func buildMegaUSPayload(email string, uh []byte, twoFA string) map[string]any {
+	payload := map[string]any{
+		"a":    "us",
+		"user": email,
+		"uh":   megaBase64Encode(uh),
+	}
+	if pin := strings.TrimSpace(twoFA); pin != "" {
+		payload["mfa"] = pin
+	}
+	return payload
+}
+
+func decryptMegaSessionFromUS(passKey []byte, keyB64, privKB64, csid string) (string, []byte, error) {
+	encMasterKey, err := megaBase64Decode(keyB64)
+	if err != nil || len(encMasterKey) != 16 {
+		return "", nil, fmt.Errorf("invalid mega master key")
+	}
+	masterKey, err := aesECBDecrypt(passKey, encMasterKey)
+	if err != nil {
+		logger.Errorf("[MEGA] MegaManager.getSession: aesECBDecrypt failed: %v", err)
+		return "", nil, err
+	}
+	encPrivK, err := megaBase64Decode(privKB64)
+	if err != nil {
+		logger.Errorf("[MEGA] MegaManager.getSession: megaBase64Decode failed: %v", err)
+		return "", nil, fmt.Errorf("invalid mega privk")
+	}
+	privK, err := aesECBDecrypt(masterKey, encPrivK)
+	if err != nil {
+		logger.Errorf("[MEGA] MegaManager.getSession: aesECBDecrypt failed: %v", err)
+		return "", nil, err
+	}
+	sid, err := decryptMegaSessionID(privK, csid)
+	if err != nil {
+		logger.Errorf("[MEGA] MegaManager.getSession: decryptMegaSessionID failed: %v", err)
+		return "", nil, err
+	}
+	return sid, masterKey, nil
+}
+
+func (m *MegaManager) loginMegaWithPassword(ctx context.Context, email, password string, saltBytes []byte) (*megaSession, error) {
+	passKey, uh := deriveMegaPassKeyAndHash(email, password, saltBytes)
+	usArr, err := m.apiRequest(ctx, "", buildMegaUSPayload(email, uh, m.Config.TwoFA))
+	if err != nil {
+		logger.Errorf("[MEGA] MegaManager.getSession: m.apiRequest failed: %v", err)
+		return nil, err
+	}
+	if len(usArr) == 0 {
+		return nil, fmt.Errorf("mega login returned empty response")
+	}
+	var usRes struct {
+		Key   string `json:"k"`
+		PrivK string `json:"privk"`
+		CSID  string `json:"csid"`
+	}
+	if err := json.Unmarshal(usArr[0], &usRes); err != nil {
+		logger.Errorf("[MEGA] MegaManager.getSession: json.Unmarshal failed: %v", err)
+		return nil, err
+	}
+	sid, masterKey, err := decryptMegaSessionFromUS(passKey, usRes.Key, usRes.PrivK, usRes.CSID)
+	if err != nil {
+		return nil, err
+	}
+	return &megaSession{sid: sid, masterKey: masterKey, expiresAt: time.Now().Add(45 * time.Minute)}, nil
+}
+
+func (m *MegaManager) getSession(ctx context.Context) (*megaSession, error) {
+	email := strings.ToLower(strings.TrimSpace(m.Config.Username))
+	rawPass := strings.TrimSpace(m.Config.Pass)
+	if email == "" || rawPass == "" {
+		return nil, fmt.Errorf("MEGA requires username (email) and password")
+	}
+	cacheKey := m.sessionCacheKey()
+	if sess, ok := lookupCachedMegaSession(cacheKey); ok {
+		return sess, nil
+	}
+	saltBytes, err := m.fetchMegaPreLoginSalt(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	var lastErr error
+	for _, password := range megaPasswordCandidates(rawPass) {
+		sess, err := m.loginMegaWithPassword(ctx, email, password, saltBytes)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		storeCachedMegaSession(cacheKey, *sess)
+		return sess, nil
+	}
 	return nil, fmt.Errorf("mega authentication failed: %w", lastErr)
 }
 
@@ -1060,241 +1083,83 @@ func megaChunkSizes(fileSize int64) [][2]int64 {
 	return chunks
 }
 
+var megaMACScratchPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 1048576)
+		return &b
+	},
+}
+
+// computeMegaChunkMAC computes MEGA's CBC-MAC (IV = nonce || nonce, zero-padded final block) over chunk.
+func computeMegaChunkMAC(block cipher.Block, nonce []byte, chunk []byte) [16]byte {
+	var iv [16]byte
+	copy(iv[0:8], nonce)
+	copy(iv[8:16], nonce)
+
+	if len(chunk) == 0 {
+		return iv
+	}
+
+	fullLen := len(chunk) &^ 15
+	rem := len(chunk) - fullLen
+
+	cbc := cipher.NewCBCEncrypter(block, iv[:])
+	var mac [16]byte
+
+	if fullLen > 0 {
+		bufPtr := megaMACScratchPool.Get().(*[]byte)
+		scratch := *bufPtr
+		if cap(scratch) < fullLen {
+			scratch = make([]byte, fullLen)
+		} else {
+			scratch = scratch[:fullLen]
+		}
+		cbc.CryptBlocks(scratch, chunk[:fullLen])
+		if rem == 0 {
+			copy(mac[:], scratch[fullLen-16:fullLen])
+		}
+		if cap(scratch) <= 2*1048576 {
+			*bufPtr = scratch[:cap(scratch)]
+			megaMACScratchPool.Put(bufPtr)
+		}
+	}
+
+	if rem > 0 {
+		var lastBlk [16]byte
+		copy(lastBlk[:], chunk[fullLen:])
+		cbc.CryptBlocks(mac[:], lastBlk[:])
+	}
+
+	return mac
+}
+
 // UploadFileFromFileWithContext encrypts and uploads a file to MEGA in chunks, commits the node, and exports a public link.
 func (m *MegaManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
-	f, err := os.Open(filePath)
+	f, fileSize, fileName, err := openMegaUploadFile(filePath)
 	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: os.Open failed: %v", err)
-		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
+		return nil, err
 	}
 	defer f.Close()
-
-	stat, err := f.Stat()
+	sess, parentHandle, uploadURL, err := m.initMegaUpload(ctx, folderID, fileSize)
 	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: f.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
-	}
-	fileSize := stat.Size()
-	fileName := filepath.Base(filePath)
-
-	sess, nodes, rootHandle, err := m.fetchAllNodes(ctx)
-	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: m.fetchAllNodes failed: %v", err)
 		return nil, err
 	}
-	parentHandle := m.resolveTargetParent(folderID, nodes, rootHandle)
-
-	// Step 1: Request upload URL ("a": "u")
-	uArr, err := m.apiRequest(ctx, sess.sid, map[string]any{
-		"a": "u",
-		"s": fileSize,
-	})
+	fileAESKey, nonce, block, err := newMegaUploadCipher()
 	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: m.apiRequest failed: %v", err)
-		return nil, fmt.Errorf("mega upload init failed: %w", err)
-	}
-	var uRes struct {
-		UploadURL string `json:"p"`
-	}
-	if len(uArr) == 0 || json.Unmarshal(uArr[0], &uRes) != nil || uRes.UploadURL == "" {
-		return nil, fmt.Errorf("mega did not return an upload URL")
-	}
-
-	// Step 2: Generate 16-byte AES file key + 8-byte CTR nonce
-	ulKey := make([]byte, 24)
-	if _, err := rand.Read(ulKey); err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: rand.Read failed: %v", err)
 		return nil, err
 	}
-	fileAESKey := ulKey[:16]
-	nonce := ulKey[16:24]
-
-	block, err := aes.NewCipher(fileAESKey)
+	st, startTime := newMegaChunkUploadState(fileSize, uploadURL, block, nonce, progressFn)
+	completionToken, err := m.uploadMegaChunks(ctx, f, fileSize, st)
 	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: aes.NewCipher failed: %v", err)
 		return nil, err
 	}
-
-	metaMAC := make([]byte, 16)
-	chunks := megaChunkSizes(fileSize)
-	startTime := time.Now()
-	progressTracker := &progress.HostProgressReader{
-		HostName:   "MEGA",
-		Total:      fileSize,
-		StartTime:  startTime,
-		LastReport: startTime,
-		ProgressFn: progressFn,
-	}
-	var completionToken string
-
-	// Allocate a single reusable buffer (max chunk size in megaChunkSizes is 1 MiB) and encrypt in-place.
-	bufCap := int64(1048576)
-	if fileSize < bufCap {
-		bufCap = fileSize
-	}
-	chunkBuf := make([]byte, bufCap)
-	var chunkMAC [16]byte
-	var ctrIV [16]byte
-
-	for _, ch := range chunks {
-		offset := ch[0]
-		sz := ch[1]
-
-		if sz > int64(len(chunkBuf)) {
-			chunkBuf = make([]byte, sz)
-		}
-		chunkSlice := chunkBuf[:sz]
-		if sz > 0 {
-			if _, err := io.ReadFull(f, chunkSlice); err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-				logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: io.ReadFull failed: %v", err)
-				return nil, fmt.Errorf("failed reading local file chunk: %w", err)
-			}
-		}
-
-		// Calculate chunk MAC over plaintext 16-byte blocks BEFORE encrypting in-place (IV = nonce || nonce)
-		copy(chunkMAC[0:8], nonce)
-		copy(chunkMAC[8:16], nonce)
-
-		for pos := 0; pos < len(chunkSlice); pos += 16 {
-			end := pos + 16
-			var blk [16]byte
-			if end <= len(chunkSlice) {
-				copy(blk[:], chunkSlice[pos:end])
-			} else {
-				copy(blk[:], chunkSlice[pos:])
-			}
-			for j := 0; j < 16; j++ {
-				chunkMAC[j] ^= blk[j]
-			}
-			block.Encrypt(chunkMAC[:], chunkMAC[:])
-		}
-		for j := 0; j < 16; j++ {
-			metaMAC[j] ^= chunkMAC[j]
-		}
-		block.Encrypt(metaMAC, metaMAC)
-
-		// Encrypt chunk in-place with AES-128-CTR where IV = nonce (8 bytes) || bigEndianUint64(offset / 16)
-		copy(ctrIV[0:8], nonce)
-		binary.BigEndian.PutUint64(ctrIV[8:16], uint64(offset/16))
-		ctrStream := cipher.NewCTR(block, ctrIV[:])
-		ctrStream.XORKeyStream(chunkSlice, chunkSlice)
-
-		chunkURL := fmt.Sprintf("%s/%d", strings.TrimRight(uRes.UploadURL, "/"), offset)
-		progressTracker.Reader = bytes.NewReader(chunkSlice)
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, chunkURL, progressTracker)
-		if err != nil {
-			logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-			return nil, err
-		}
-		req.ContentLength = int64(len(chunkSlice))
-		req.Header.Set("Content-Type", "application/octet-stream")
-		req.Header.Set("User-Agent", megaDefaultUA)
-
-		resp, err := m.Client.Do(req)
-		if err != nil {
-			logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: m.Client.Do failed: %v", err)
-			return nil, fmt.Errorf("mega chunk upload at offset %d failed: %w", offset, err)
-		}
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("mega chunk upload HTTP %d: %s", resp.StatusCode, string(respBody))
-		}
-
-		tokenStr := strings.TrimSpace(string(respBody))
-		if tokenStr != "" {
-			completionToken = tokenStr
-		}
-	}
-
-	if completionToken == "" {
-		return nil, fmt.Errorf("mega upload did not return a completion handle")
-	}
-
-	// Step 3: Pack the 32-byte folded MEGA file key:
-	// [0..15] = fileAESKey XOR (nonce || condensedMAC)
-	// [16..23] = nonce
-	// [24..31] = condensedMAC (metaMAC[0..3]^metaMAC[4..7], metaMAC[8..11]^metaMAC[12..15])
-	var condensedMAC [8]byte
-	for i := 0; i < 4; i++ {
-		condensedMAC[i] = metaMAC[i] ^ metaMAC[i+4]
-		condensedMAC[i+4] = metaMAC[i+8] ^ metaMAC[i+12]
-	}
-
-	fullKey := make([]byte, 32)
-	copy(fullKey[16:24], nonce)
-	copy(fullKey[24:32], condensedMAC[:])
-	for i := 0; i < 16; i++ {
-		fullKey[i] = fileAESKey[i] ^ fullKey[i+16]
-	}
-
-	encFullKey, err := aesECBEncrypt(sess.masterKey, fullKey)
+	fullKey := packMegaFullKey(fileAESKey, nonce, st.metaMAC)
+	createdHandle, err := m.commitMegaNode(ctx, sess, parentHandle, completionToken, fullKey, fileAESKey, fileName)
 	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: aesECBEncrypt failed: %v", err)
 		return nil, err
 	}
-	encAttr, err := encodeMegaAttributes(fileAESKey, fileName)
-	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: encodeMegaAttributes failed: %v", err)
-		return nil, err
-	}
-
-	pArr, err := m.apiRequest(ctx, sess.sid, map[string]any{
-		"a": "p",
-		"t": parentHandle,
-		"n": []map[string]any{
-			{
-				"h": completionToken,
-				"t": megaNodeFile,
-				"a": encAttr,
-				"k": megaBase64Encode(encFullKey),
-			},
-		},
-	})
-	if err != nil {
-		logger.Errorf("[MEGA] MegaManager.UploadFileFromFileWithContext: m.apiRequest failed: %v", err)
-		return nil, fmt.Errorf("mega commit upload (p) failed: %w", err)
-	}
-
-	var pRes struct {
-		Nodes []megaRawNode `json:"f"`
-	}
-	var createdHandle string
-	if len(pArr) > 0 && json.Unmarshal(pArr[0], &pRes) == nil && len(pRes.Nodes) > 0 {
-		createdHandle = pRes.Nodes[0].Handle
-	}
-
-	shareURL := "https://mega.nz/fm"
-	if createdHandle != "" {
-		shareURL = fmt.Sprintf("https://mega.nz/fm/%s", createdHandle)
-		// Attempt to export a public share link ("a": "l")
-		if lArr, lErr := m.apiRequest(ctx, sess.sid, map[string]any{"a": "l", "n": createdHandle}); lErr == nil && len(lArr) > 0 {
-			var pubHandle string
-			if json.Unmarshal(lArr[0], &pubHandle) == nil && pubHandle != "" {
-				shareURL = fmt.Sprintf("https://mega.nz/file/%s#%s", pubHandle, megaBase64Encode(fullKey))
-			}
-		}
-	}
-
-	if progressFn != nil {
-		elapsed := time.Since(startTime).Seconds()
-		var speed float64
-		if elapsed > 0 {
-			speed = float64(fileSize) / elapsed
-		}
-		progressFn(fileSize, fileSize, speed, 100.0)
-	}
-
-	logger.Infof("[MEGA] Upload completed: %s (Handle=%s, URL=%s)", fileName, createdHandle, shareURL)
-	cache.InvalidateHostConfigCache("mega", &m.Config)
-	return map[string]any{
-		"status":   200,
-		"filecode": createdHandle,
-		"filename": fileName,
-		"url":      shareURL,
-	}, nil
+	shareURL := m.exportMegaShareURL(ctx, sess.sid, createdHandle, fullKey)
+	return m.finishMegaUpload(fileName, createdHandle, shareURL, fileSize, startTime, progressFn), nil
 }
 
 // DownloadFileToPath downloads and AES-CTR decrypts a MEGA file node by handle to dstFilePath.

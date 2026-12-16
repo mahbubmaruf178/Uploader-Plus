@@ -374,15 +374,7 @@ func (d *Downloader) Cancel(ctx context.Context, task *events.Task) error {
 
 // monitorTorrent handles metadata wait, piece verification, and periodic metrics publishing.
 func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *torrent.Torrent, doneCh chan struct{}) {
-	defer func() {
-		d.mu.Lock()
-		delete(d.active, task.ID)
-		if ch, ok := d.done[task.ID]; ok && ch == doneCh {
-			delete(d.done, task.ID)
-			close(doneCh)
-		}
-		d.mu.Unlock()
-	}()
+	defer d.cleanupTorrentMonitor(task.ID, doneCh)
 	defer crashguard.RecoverWithCallback("torrent-download", func(r any, _ string) {
 		d.failTask(task, fmt.Errorf("torrent monitor panicked: %v", r))
 	})
@@ -393,35 +385,61 @@ func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *t
 	_ = d.repo.UpdateTask(&initSnap)
 	d.eventBus.Publish(events.Event{Type: events.EventTaskUpdated, Task: &initSnap})
 
+	if !d.waitForTorrentMetadata(ctx, task, t, dataDir) || ctx.Err() != nil {
+		return
+	}
+
+	d.initTorrentAfterMetadata(task, t, dataDir)
+	if ctx.Err() != nil {
+		return
+	}
+
+	d.applySavedTorrentPriorities(task.ID, t)
+	d.runTorrentProgressLoop(ctx, task, t, dataDir)
+}
+
+func (d *Downloader) cleanupTorrentMonitor(taskID string, doneCh chan struct{}) {
+	d.mu.Lock()
+	delete(d.active, taskID)
+	if ch, ok := d.done[taskID]; ok && ch == doneCh {
+		delete(d.done, taskID)
+		close(doneCh)
+	}
+	d.mu.Unlock()
+}
+
+func (d *Downloader) clearTorrentTrackingLocked(taskID string) {
+	delete(d.torrents, taskID)
+	delete(d.lastRead, taskID)
+	delete(d.lastWrite, taskID)
+	delete(d.lastSample, taskID)
+	delete(d.completedFiles, taskID)
+	delete(d.sequential, taskID)
+	delete(d.firstLast, taskID)
+	delete(d.filePrio, taskID)
+}
+
+func (d *Downloader) waitForTorrentMetadata(ctx context.Context, task *events.Task, t *torrent.Torrent, dataDir string) bool {
 	// Wait for metadata with a 10-minute timeout so dead magnets cannot permanently starve scheduler slots.
 	metaTicker := time.NewTicker(2 * time.Second)
 	metaTimeout := time.NewTimer(10 * time.Minute)
+	defer metaTicker.Stop()
+	defer metaTimeout.Stop()
+
 	lastMetaDBSave := time.Now()
-	waitingMeta := true
-	for waitingMeta {
+	for {
 		select {
 		case <-t.GotInfo():
-			waitingMeta = false
+			return true
 		case <-ctx.Done():
-			metaTicker.Stop()
-			metaTimeout.Stop()
-			return
+			return false
 		case <-metaTimeout.C:
-			metaTicker.Stop()
-			metaTimeout.Stop()
 			d.mu.Lock()
-			delete(d.torrents, task.ID)
-			delete(d.lastRead, task.ID)
-			delete(d.lastWrite, task.ID)
-			delete(d.lastSample, task.ID)
-			delete(d.completedFiles, task.ID)
-			delete(d.sequential, task.ID)
-			delete(d.firstLast, task.ID)
-			delete(d.filePrio, task.ID)
+			d.clearTorrentTrackingLocked(task.ID)
 			d.mu.Unlock()
 			dropTorrentWithTimeout(t, 3*time.Second)
 			d.failTask(task, fmt.Errorf("timed out waiting for torrent metadata (no seeders/peers responded)"))
-			return
+			return false
 		case <-metaTicker.C:
 			task.Status = events.StatusDownloading
 			task.PeersConnected, task.PeersTotal, task.Seeders = extractPeerMetrics(t)
@@ -437,78 +455,72 @@ func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *t
 			d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &snap})
 		}
 	}
-	metaTicker.Stop()
-	metaTimeout.Stop()
+}
 
-	// Guard against Pause/Cancel racing with GotInfo
-	if ctx.Err() != nil {
+func (d *Downloader) initTorrentAfterMetadata(task *events.Task, t *torrent.Torrent, dataDir string) {
+	if t.Info() == nil {
 		return
 	}
-
-	if t.Info() != nil {
-		realName := t.Name()
-		if realName != "" {
-			task.Name = realName
-			task.Destination = filepath.Join(dataDir, realName)
-		}
-		task.Size = t.Length()
-		d.saveMetainfo(t)
-		metaSnap := *task
-		_ = d.repo.UpdateTask(&metaSnap)
-		d.eventBus.Publish(events.Event{Type: events.EventTaskUpdated, Task: &metaSnap})
-
-		// If BoltPieceCompletion remembers stale completed pieces after a file was deleted or force-redownloaded,
-		// reset piece completion and trigger verification so the torrent actually re-downloads.
-		// Skip files with BytesCompleted() == 0 so untouched files in a multi-file torrent don't trigger a full rehash.
-		if t.BytesCompleted() > 0 && d.pieceComp != nil {
-			missingOnDisk := false
-			for _, f := range t.Files() {
-				if f.Length() <= 0 || f.BytesCompleted() == 0 {
-					continue
-				}
-				fp := resolveTorrentFilePath(dataDir, task.Destination, t, f)
-				if stat, err := os.Stat(fp); err != nil || stat.Size() == 0 {
-					missingOnDisk = true
-					break
-				}
-			}
-			if missingOnDisk {
-				logger.Infof("[Torrent] Stale piece completion detected for %s (file missing on disk); resetting piece verification", task.Name)
-				ih := t.InfoHash()
-				for i := 0; i < t.NumPieces(); i++ {
-					_ = d.pieceComp.Set(metainfo.PieceKey{InfoHash: ih, Index: i}, g.Some(false))
-				}
-				t.VerifyData()
-			}
-		}
+	if realName := t.Name(); realName != "" {
+		task.Name = realName
+		task.Destination = filepath.Join(dataDir, realName)
 	}
+	task.Size = t.Length()
+	d.saveMetainfo(t)
+	metaSnap := *task
+	_ = d.repo.UpdateTask(&metaSnap)
+	d.eventBus.Publish(events.Event{Type: events.EventTaskUpdated, Task: &metaSnap})
 
-	if ctx.Err() != nil {
+	// If BoltPieceCompletion remembers stale completed pieces after a file was deleted or force-redownloaded,
+	// reset piece completion and trigger verification so the torrent actually re-downloads.
+	// Skip files with BytesCompleted() == 0 so untouched files in a multi-file torrent don't trigger a full rehash.
+	if t.BytesCompleted() <= 0 || d.pieceComp == nil {
 		return
 	}
+	for _, f := range t.Files() {
+		if f.Length() <= 0 || f.BytesCompleted() == 0 {
+			continue
+		}
+		fp := resolveTorrentFilePath(dataDir, task.Destination, t, f)
+		if stat, err := os.Stat(fp); err != nil || stat.Size() == 0 {
+			logger.Infof("[Torrent] Stale piece completion detected for %s (file missing on disk); resetting piece verification", task.Name)
+			ih := t.InfoHash()
+			for i := 0; i < t.NumPieces(); i++ {
+				_ = d.pieceComp.Set(metainfo.PieceKey{InfoHash: ih, Index: i}, g.Some(false))
+			}
+			t.VerifyData()
+			return
+		}
+	}
+}
 
+func (d *Downloader) applySavedTorrentPriorities(taskID string, t *torrent.Torrent) {
 	t.AllowDataDownload()
 	t.AllowDataUpload()
 	t.DownloadAll()
+
 	// Re-apply any saved per-file priorities (e.g. skipped files) after DownloadAll on resume
 	d.mu.Lock()
-	savedPrio := d.filePrio[task.ID]
+	savedPrio := d.filePrio[taskID]
 	d.mu.Unlock()
 	if len(savedPrio) > 0 && t.Info() != nil {
 		files := t.Files()
 		for idx, p := range savedPrio {
-			if idx >= 0 && idx < len(files) {
-				switch p {
-				case "skip":
-					files[idx].SetPriority(torrent.PiecePriorityNone)
-				case "high":
-					files[idx].SetPriority(torrent.PiecePriorityHigh)
-				}
+			if idx < 0 || idx >= len(files) {
+				continue
+			}
+			switch p {
+			case "skip":
+				files[idx].SetPriority(torrent.PiecePriorityNone)
+			case "high":
+				files[idx].SetPriority(torrent.PiecePriorityHigh)
 			}
 		}
 	}
 	prioritizeStreamingPieces(t)
+}
 
+func (d *Downloader) runTorrentProgressLoop(ctx context.Context, task *events.Task, t *torrent.Torrent, dataDir string) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	lastDBSave := time.Now()
@@ -521,116 +533,16 @@ func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *t
 			return
 		case <-ticker.C:
 			now := time.Now()
-			stats := t.Stats()
-
-			d.mu.Lock()
-			lastRead := d.lastRead[task.ID]
-			lastWrite := d.lastWrite[task.ID]
-			lastTime := d.lastSample[task.ID]
-			curFilePrio := d.filePrio[task.ID]
-
-			deltaSec := now.Sub(lastTime).Seconds()
-			if deltaSec <= 0 {
-				deltaSec = 1.0
-			}
-
-			readDiff := stats.BytesRead.Int64() - lastRead
-			writeDiff := stats.BytesWritten.Int64() - lastWrite
-
-			d.lastRead[task.ID] = stats.BytesRead.Int64()
-			d.lastWrite[task.ID] = stats.BytesWritten.Int64()
-			d.lastSample[task.ID] = now
-			d.mu.Unlock()
-
-			wantedTotal, wantedDone := calcWantedTorrentProgress(t, curFilePrio)
-			if wantedTotal > 0 {
-				task.Size = wantedTotal
-				task.Downloaded = wantedDone
-			} else {
-				task.Downloaded = t.BytesCompleted()
-			}
-			task.Uploaded = stats.BytesWritten.Int64()
-			task.SpeedDL = int64(float64(readDiff) / deltaSec)
-			task.SpeedUL = int64(float64(writeDiff) / deltaSec)
-			task.PeersConnected, task.PeersTotal, task.Seeders = extractPeerMetrics(t)
-
-			if task.Size > 0 {
-				task.Progress = float64(task.Downloaded) / float64(task.Size)
-				if task.Progress > 1.0 {
-					task.Progress = 1.0
-				}
-				if task.SpeedDL > 0 && task.Size > task.Downloaded {
-					task.ETA = (task.Size - task.Downloaded) / task.SpeedDL
-				} else {
-					task.ETA = -1
-				}
-			}
+			curFilePrio := d.sampleTorrentProgress(task, t, now)
 
 			// Check full torrent completion BEFORE individual file events so single-file torrents
 			// release OS file handles and stop peer/uTP activity before AutoMotion opens the file.
 			if task.Downloaded >= task.Size && task.Size > 0 {
-				if t.Info() != nil {
-					realName := t.Name()
-					if realName != "" {
-						task.Name = realName
-						task.Destination = filepath.Join(dataDir, realName)
-					}
-				}
-				task.Status = events.StatusCompleted
-				task.Progress = 1.0
-				task.SpeedDL = 0
-				task.SpeedUL = 0
-				task.ETA = 0
-
-				// Remove from active tracking and drop torrent BEFORE publishing EventTaskCompleted
-				// so Windows releases all file handles and stops peer/tracker loops before AutoMotion starts.
-				d.mu.Lock()
-				delete(d.torrents, task.ID)
-				delete(d.active, task.ID)
-				delete(d.lastRead, task.ID)
-				delete(d.lastWrite, task.ID)
-				delete(d.lastSample, task.ID)
-				delete(d.completedFiles, task.ID)
-				delete(d.sequential, task.ID)
-				delete(d.firstLast, task.ID)
-				delete(d.filePrio, task.ID)
-				d.mu.Unlock()
-
-				dropTorrentWithTimeout(t, 3*time.Second)
-
-				snap := *task
-				_ = d.repo.UpdateTask(&snap)
-				d.eventBus.Publish(events.Event{Type: events.EventTaskCompleted, Task: &snap})
-				logger.Infof("[Torrent] Download completed & disk handles released for: %s", task.Name)
+				d.completeTorrentDownload(task, t, dataDir)
 				return
 			}
 
-			// Instant start upload if an individual file completes while other files in a multi-file torrent still download.
-			// Defer when DeleteAfterUpload is true so boundary pieces shared with active sibling files aren't deleted mid-torrent.
-			if t.Info() != nil && !task.DeleteAfterUpload {
-				for idx, f := range t.Files() {
-					if curFilePrio[idx] == "skip" {
-						continue
-					}
-					fKey := f.Path()
-					if localCompletedFiles[fKey] {
-						continue
-					}
-					if isTorrentFileComplete(f) {
-						filePath := resolveTorrentFilePath(dataDir, task.Destination, t, f)
-						if stat, err := os.Stat(filePath); err == nil && !stat.IsDir() && stat.Size() > 0 {
-							localCompletedFiles[fKey] = true
-							logger.Infof("[Torrent] Single file download completed: %s (Size: %d, Path: %s)", f.DisplayPath(), stat.Size(), filePath)
-							snap := *task
-							d.eventBus.Publish(events.Event{
-								Type:     events.EventFileCompleted,
-								Task:     &snap,
-								FilePath: filePath,
-							})
-						}
-					}
-				}
-			}
+			d.emitCompletedTorrentFiles(task, t, dataDir, curFilePrio, localCompletedFiles)
 
 			snap := *task
 			if time.Since(lastDBSave) >= 10*time.Second {
@@ -638,6 +550,115 @@ func (d *Downloader) monitorTorrent(ctx context.Context, task *events.Task, t *t
 				_ = d.repo.UpdateTask(&snap)
 			}
 			d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &snap})
+		}
+	}
+}
+
+func (d *Downloader) sampleTorrentProgress(task *events.Task, t *torrent.Torrent, now time.Time) map[int]string {
+	stats := t.Stats()
+
+	d.mu.Lock()
+	lastRead := d.lastRead[task.ID]
+	lastWrite := d.lastWrite[task.ID]
+	lastTime := d.lastSample[task.ID]
+	curFilePrio := d.filePrio[task.ID]
+
+	deltaSec := now.Sub(lastTime).Seconds()
+	if deltaSec <= 0 {
+		deltaSec = 1.0
+	}
+	readDiff := stats.BytesRead.Int64() - lastRead
+	writeDiff := stats.BytesWritten.Int64() - lastWrite
+
+	d.lastRead[task.ID] = stats.BytesRead.Int64()
+	d.lastWrite[task.ID] = stats.BytesWritten.Int64()
+	d.lastSample[task.ID] = now
+	d.mu.Unlock()
+
+	wantedTotal, wantedDone := calcWantedTorrentProgress(t, curFilePrio)
+	if wantedTotal > 0 {
+		task.Size = wantedTotal
+		task.Downloaded = wantedDone
+	} else {
+		task.Downloaded = t.BytesCompleted()
+	}
+	task.Uploaded = stats.BytesWritten.Int64()
+	task.SpeedDL = int64(float64(readDiff) / deltaSec)
+	task.SpeedUL = int64(float64(writeDiff) / deltaSec)
+	task.PeersConnected, task.PeersTotal, task.Seeders = extractPeerMetrics(t)
+
+	if task.Size > 0 {
+		task.Progress = float64(task.Downloaded) / float64(task.Size)
+		if task.Progress > 1.0 {
+			task.Progress = 1.0
+		}
+		if task.SpeedDL > 0 && task.Size > task.Downloaded {
+			task.ETA = (task.Size - task.Downloaded) / task.SpeedDL
+		} else {
+			task.ETA = -1
+		}
+	}
+	return curFilePrio
+}
+
+func (d *Downloader) completeTorrentDownload(task *events.Task, t *torrent.Torrent, dataDir string) {
+	if t.Info() != nil {
+		if realName := t.Name(); realName != "" {
+			task.Name = realName
+			task.Destination = filepath.Join(dataDir, realName)
+		}
+	}
+	task.Status = events.StatusCompleted
+	task.Progress = 1.0
+	task.SpeedDL = 0
+	task.SpeedUL = 0
+	task.ETA = 0
+
+	// Remove from active tracking and drop torrent BEFORE publishing EventTaskCompleted
+	// so Windows releases all file handles and stops peer/tracker loops before AutoMotion starts.
+	d.mu.Lock()
+	delete(d.active, task.ID)
+	d.clearTorrentTrackingLocked(task.ID)
+	d.mu.Unlock()
+
+	dropTorrentWithTimeout(t, 3*time.Second)
+
+	snap := *task
+	_ = d.repo.UpdateTask(&snap)
+	d.eventBus.Publish(events.Event{Type: events.EventTaskCompleted, Task: &snap})
+	logger.Infof("[Torrent] Download completed & disk handles released for: %s", task.Name)
+}
+
+func (d *Downloader) emitCompletedTorrentFiles(
+	task *events.Task,
+	t *torrent.Torrent,
+	dataDir string,
+	curFilePrio map[int]string,
+	localCompletedFiles map[string]bool,
+) {
+	// Instant start upload if an individual file completes while other files in a multi-file torrent still download.
+	// Defer when DeleteAfterUpload is true so boundary pieces shared with active sibling files aren't deleted mid-torrent.
+	if t.Info() == nil || task.DeleteAfterUpload {
+		return
+	}
+	for idx, f := range t.Files() {
+		if curFilePrio[idx] == "skip" {
+			continue
+		}
+		fKey := f.Path()
+		if localCompletedFiles[fKey] || !isTorrentFileComplete(f) {
+			continue
+		}
+		filePath := resolveTorrentFilePath(dataDir, task.Destination, t, f)
+		if stat, err := os.Stat(filePath); err == nil && !stat.IsDir() && stat.Size() > 0 {
+			localCompletedFiles[fKey] = true
+			logger.Infof("[Torrent] Single file download completed: %s (Size: %d, Path: %s)", f.DisplayPath(), stat.Size(), filePath)
+			snap := *task
+			d.eventBus.Publish(events.Event{
+				Type:     events.EventFileCompleted,
+				Task:     &snap,
+				FilePath: filePath,
+			})
 		}
 	}
 }

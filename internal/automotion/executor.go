@@ -118,6 +118,21 @@ func (m *Manager) completeUploadTask(task *AutoUploadTask, runGen uint64, upload
 	m.pruneFinishedTasks()
 }
 
+type uploadTaskRunInfo struct {
+	runGen       uint64
+	ctx          context.Context
+	runCancel    context.CancelFunc
+	taskID       string
+	host         string
+	filePath     string
+	fileName     string
+	fileSize     int64
+	accountTitle string
+	uploaded     int64
+	total        int64
+	percent      float64
+}
+
 func (m *Manager) runUploadTask(task *AutoUploadTask) {
 	var runGen uint64
 	defer crashguard.RecoverWithCallback("automotion-upload", func(r any, reportPath string) {
@@ -128,6 +143,41 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 		m.failTaskIfCurrent(task, runGen, msg)
 	})
 
+	info, ok := initQueuedUploadTask(task)
+	if !ok {
+		return
+	}
+	runGen = info.runGen
+	defer cleanupUploadTaskRun(task, info.runGen, info.runCancel)
+
+	m.emitQueuedUploadEvents(task, info)
+
+	if err := uploadqueue.Global.Acquire(info.ctx); err != nil {
+		if !errors.Is(err, context.Canceled) {
+			logger.Errorf("[AutoMotion] Manager.runUploadTask: uploadqueue.Global.Acquire failed: %v", err)
+		}
+		return
+	}
+	defer uploadqueue.Global.Release()
+
+	if !m.beginUploadTask(task, info) {
+		return
+	}
+
+	hostsCfg, attempts, ok := m.resolveUploadAttempts(task, info)
+	if !ok {
+		return
+	}
+
+	uploadResult, succeeded := m.executeUploadAttempts(task, info, hostsCfg, attempts)
+	if !succeeded {
+		return
+	}
+
+	m.completeUploadTask(task, runGen, uploadResult)
+}
+
+func initQueuedUploadTask(task *AutoUploadTask) (uploadTaskRunInfo, bool) {
 	task.mu.Lock()
 	if task.deleted {
 		cancelFn := task.cancel
@@ -137,68 +187,69 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 		if cancelFn != nil {
 			cancelFn()
 		}
-		return
+		return uploadTaskRunInfo{}, false
 	}
-	runGen = task.runGen
+
 	ctx := task.ctx
-	runCancel := task.cancel
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	task.Status = StatusQueued
-	taskID := task.ID
-	taskHost := task.Host
-	taskFilePath := task.FilePath
-	taskFileName := task.FileName
-	taskFileSize := task.FileSize
-	taskAccountTitle := task.AccountTitle
-	uploaded := task.Uploaded
-	total := task.Total
-	percent := task.Percent
+	info := uploadTaskRunInfo{
+		runGen:       task.runGen,
+		ctx:          ctx,
+		runCancel:    task.cancel,
+		taskID:       task.ID,
+		host:         task.Host,
+		filePath:     task.FilePath,
+		fileName:     task.FileName,
+		fileSize:     task.FileSize,
+		accountTitle: task.AccountTitle,
+		uploaded:     task.Uploaded,
+		total:        task.Total,
+		percent:      task.Percent,
+	}
 	task.mu.Unlock()
+	return info, true
+}
 
-	defer func() {
-		var cancelToCall context.CancelFunc
-		task.mu.Lock()
-		if task.runGen == runGen {
-			cancelToCall = task.cancel
-			task.ctx = nil
-			task.cancel = nil
-		}
-		task.mu.Unlock()
-		if cancelToCall != nil {
-			cancelToCall()
-		} else if runCancel != nil {
-			runCancel()
-		}
-	}()
+func cleanupUploadTaskRun(task *AutoUploadTask, runGen uint64, runCancel context.CancelFunc) {
+	var cancelToCall context.CancelFunc
+	task.mu.Lock()
+	if task.runGen == runGen {
+		cancelToCall = task.cancel
+		task.ctx = nil
+		task.cancel = nil
+	}
+	task.mu.Unlock()
+	if cancelToCall != nil {
+		cancelToCall()
+	} else if runCancel != nil {
+		runCancel()
+	}
+}
 
+func (m *Manager) emitQueuedUploadEvents(task *AutoUploadTask, info uploadTaskRunInfo) {
 	m.saveTask(task)
 	m.broadcast(EventTaskQueued, task.SnapshotPtr())
 	m.broadcast(EventHostUploadProgress, map[string]any{
 		"event":     EventHostUploadProgress,
-		"upload_id": taskID,
-		"hostname":  taskHost,
-		"filePath":  taskFilePath,
+		"upload_id": info.taskID,
+		"hostname":  info.host,
+		"filePath":  info.filePath,
 		"status":    "QUEUED",
-		"uploaded":  uploaded,
-		"total":     total,
+		"uploaded":  info.uploaded,
+		"total":     info.total,
 		"speed":     0,
-		"percent":   percent,
+		"percent":   info.percent,
 	})
+}
 
-	if err := uploadqueue.Global.Acquire(ctx); err != nil {
-		if !errors.Is(err, context.Canceled) {
-			logger.Errorf("[AutoMotion] Manager.runUploadTask: uploadqueue.Global.Acquire failed: %v", err)
-		}
-		return
-	}
-	defer uploadqueue.Global.Release()
-
+func (m *Manager) beginUploadTask(task *AutoUploadTask, info uploadTaskRunInfo) bool {
 	task.mu.Lock()
-	if task.deleted || task.runGen != runGen || task.Status == StatusPaused || ctx.Err() != nil {
+	if task.deleted || task.runGen != info.runGen || task.Status == StatusPaused || info.ctx.Err() != nil {
 		task.mu.Unlock()
-		return
+		return false
 	}
 	task.Status = StatusUploading
 	task.mu.Unlock()
@@ -210,32 +261,36 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 		Type:        notifications.EventUploadStarted,
 		Category:    notifications.CategoryUpload,
 		Severity:    notifications.SeverityInfo,
-		Title:       taskFileName,
-		Message:     fmt.Sprintf("Started uploading %s to %s (Account: %s, Size: %.2f MB).", taskFileName, taskHost, taskAccountTitle, float64(taskFileSize)/1024/1024),
-		TaskID:      taskID,
-		Host:        taskHost,
-		FileName:    taskFileName,
-		FileSize:    taskFileSize,
+		Title:       info.fileName,
+		Message:     fmt.Sprintf("Started uploading %s to %s (Account: %s, Size: %.2f MB).", info.fileName, info.host, info.accountTitle, float64(info.fileSize)/1024/1024),
+		TaskID:      info.taskID,
+		Host:        info.host,
+		FileName:    info.fileName,
+		FileSize:    info.fileSize,
 		ActionLabel: "Upload Manager",
 		ActionHref:  "/uploder",
 	})
+	return true
+}
 
+func (m *Manager) resolveUploadAttempts(task *AutoUploadTask, info uploadTaskRunInfo) (*config.HostsConfig, []uploadAttemptTarget, bool) {
 	hostsCfg, err := config.GetAllHostConfig()
 	if err != nil {
 		logger.Errorf("[AutoMotion] Manager.runUploadTask: config.GetAllHostConfig failed: %v", err)
-		m.failTaskIfCurrent(task, runGen, fmt.Sprintf("failed to read host.json credentials: %v", err))
-		return
+		m.failTaskIfCurrent(task, info.runGen, fmt.Sprintf("failed to read host.json credentials: %v", err))
+		return nil, nil, false
 	}
 
 	attempts := buildUploadAttemptChain(task, hostsCfg)
 	if len(attempts) == 0 {
-		m.failTaskIfCurrent(task, runGen, fmt.Sprintf("%v: %s", ErrUnsupportedHost, taskHost))
-		return
+		m.failTaskIfCurrent(task, info.runGen, fmt.Sprintf("%v: %s", ErrUnsupportedHost, info.host))
+		return nil, nil, false
 	}
+	return hostsCfg, attempts, true
+}
 
+func (m *Manager) executeUploadAttempts(task *AutoUploadTask, info uploadTaskRunInfo, hostsCfg *config.HostsConfig, attempts []uploadAttemptTarget) (any, bool) {
 	var attemptErrors []string
-	var uploadResult any
-	var succeeded bool
 
 	for idx, cand := range attempts {
 		handler, ok := getAutoUploadHandler(cand.Host)
@@ -244,64 +299,18 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 			continue
 		}
 
-		if idx > 0 {
-			task.mu.Lock()
-			if task.deleted || task.runGen != runGen || task.Status == StatusPaused || ctx.Err() != nil {
-				task.mu.Unlock()
-				return
-			}
-			prevHost := task.Host
-			prevAcc := task.AccountTitle
-			task.Host = cand.Host
-			task.AccountTitle = cand.AccountTitle
-			task.FolderID = cand.FolderID
-			task.Uploaded = 0
-			task.Percent = 0
-			task.Speed = 0
-			task.Error = ""
-			task.mu.Unlock()
-
-			m.saveTask(task)
-			m.broadcast(EventTaskStarted, task.SnapshotPtr())
-
-			reasonLabel := "Account Rotation"
-			if cand.Reason == "host_failover" {
-				reasonLabel = "Backup Host Failover"
-			}
-			logger.Warnf("[AutoMotion] %s for %s: switching from %s (%s) -> %s (%s)",
-				reasonLabel, taskFileName, prevHost, prevAcc, cand.Host, cand.AccountTitle)
-			notifications.PublishAndLog(notifications.Notification{
-				Type:        notifications.EventUploadStarted,
-				Category:    notifications.CategoryUpload,
-				Severity:    notifications.SeverityWarning,
-				Title:       fmt.Sprintf("%s: %s", reasonLabel, taskFileName),
-				Message:     fmt.Sprintf("Primary upload failed on %s (%s); automatically retrying on %s (%s).", prevHost, prevAcc, cand.Host, cand.AccountTitle),
-				TaskID:      taskID,
-				Host:        cand.Host,
-				FileName:    taskFileName,
-				FileSize:    taskFileSize,
-				ActionLabel: "Upload Manager",
-				ActionHref:  "/uploder",
-			})
+		if idx > 0 && !m.switchTaskAttemptTarget(task, info, cand) {
+			return nil, false
 		}
 
-		progressCb := m.createUploadProgressCallback(task, runGen)
-		res, uploadErr := handler(ctx, m, task, hostsCfg, progressCb)
+		progressCb := m.createUploadProgressCallback(task, info.runGen)
+		res, uploadErr := handler(info.ctx, m, task, hostsCfg, progressCb)
 		if uploadErr == nil {
-			uploadResult = res
-			succeeded = true
-			break
+			return res, true
 		}
 
-		task.mu.RLock()
-		stale := task.deleted || task.runGen != runGen
-		curStatus := task.Status
-		task.mu.RUnlock()
-		if stale || curStatus == StatusPaused || errors.Is(uploadErr, context.Canceled) || ctx.Err() != nil {
-			if errors.Is(uploadErr, context.Canceled) || ctx.Err() == context.Canceled {
-				logger.Infof("[AutoMotion] Upload canceled by user: %s (%s)", taskFileName, cand.Host)
-			}
-			return
+		if isUploadAttemptAborted(task, info.ctx, info.runGen, cand.Host, info.fileName, uploadErr) {
+			return nil, false
 		}
 
 		logger.Errorf("[AutoMotion] Manager.runUploadTask: attempt %d/%d (%s:%s) failed: %v",
@@ -309,16 +318,69 @@ func (m *Manager) runUploadTask(task *AutoUploadTask) {
 		attemptErrors = append(attemptErrors, fmt.Sprintf("%s (%s): %v", cand.Host, cand.AccountTitle, uploadErr))
 	}
 
-	if !succeeded {
-		finalErr := strings.Join(attemptErrors, " | ")
-		if finalErr == "" {
-			finalErr = "upload failed"
-		}
-		m.failTaskIfCurrent(task, runGen, finalErr)
-		return
+	finalErr := strings.Join(attemptErrors, " | ")
+	if finalErr == "" {
+		finalErr = "upload failed"
 	}
+	m.failTaskIfCurrent(task, info.runGen, finalErr)
+	return nil, false
+}
 
-	m.completeUploadTask(task, runGen, uploadResult)
+func (m *Manager) switchTaskAttemptTarget(task *AutoUploadTask, info uploadTaskRunInfo, cand uploadAttemptTarget) bool {
+	task.mu.Lock()
+	if task.deleted || task.runGen != info.runGen || task.Status == StatusPaused || info.ctx.Err() != nil {
+		task.mu.Unlock()
+		return false
+	}
+	prevHost := task.Host
+	prevAcc := task.AccountTitle
+	task.Host = cand.Host
+	task.AccountTitle = cand.AccountTitle
+	task.FolderID = cand.FolderID
+	task.Uploaded = 0
+	task.Percent = 0
+	task.Speed = 0
+	task.Error = ""
+	task.mu.Unlock()
+
+	m.saveTask(task)
+	m.broadcast(EventTaskStarted, task.SnapshotPtr())
+
+	reasonLabel := "Account Rotation"
+	if cand.Reason == "host_failover" {
+		reasonLabel = "Backup Host Failover"
+	}
+	logger.Warnf("[AutoMotion] %s for %s: switching from %s (%s) -> %s (%s)",
+		reasonLabel, info.fileName, prevHost, prevAcc, cand.Host, cand.AccountTitle)
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventUploadStarted,
+		Category:    notifications.CategoryUpload,
+		Severity:    notifications.SeverityWarning,
+		Title:       fmt.Sprintf("%s: %s", reasonLabel, info.fileName),
+		Message:     fmt.Sprintf("Primary upload failed on %s (%s); automatically retrying on %s (%s).", prevHost, prevAcc, cand.Host, cand.AccountTitle),
+		TaskID:      info.taskID,
+		Host:        cand.Host,
+		FileName:    info.fileName,
+		FileSize:    info.fileSize,
+		ActionLabel: "Upload Manager",
+		ActionHref:  "/uploder",
+	})
+	return true
+}
+
+func isUploadAttemptAborted(task *AutoUploadTask, ctx context.Context, runGen uint64, host, fileName string, uploadErr error) bool {
+	task.mu.RLock()
+	stale := task.deleted || task.runGen != runGen
+	curStatus := task.Status
+	task.mu.RUnlock()
+
+	if stale || curStatus == StatusPaused || errors.Is(uploadErr, context.Canceled) || ctx.Err() != nil {
+		if errors.Is(uploadErr, context.Canceled) || ctx.Err() == context.Canceled {
+			logger.Infof("[AutoMotion] Upload canceled by user: %s (%s)", fileName, host)
+		}
+		return true
+	}
+	return false
 }
 
 type uploadAttemptTarget struct {

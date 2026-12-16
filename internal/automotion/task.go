@@ -40,10 +40,10 @@ func (m *Manager) saveTask(t *AutoUploadTask) {
 	}
 }
 
-func (m *Manager) isDuplicateTaskLocked(filePath, hostName, accountTitle string) bool {
+func (m *Manager) isDuplicateTaskLocked(filePath, hostName, accountTitle string, defaultAccByHost map[string]string) bool {
 	normPath := normalizeComparePath(filePath)
 	cleanHost := strings.ToLower(strings.TrimSpace(hostName))
-	cleanAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitle(cleanHost, accountTitle)))
+	cleanAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitleFromMap(cleanHost, accountTitle, defaultAccByHost)))
 
 	for _, t := range m.tasks {
 		if t == nil {
@@ -60,23 +60,33 @@ func (m *Manager) isDuplicateTaskLocked(filePath, hostName, accountTitle string)
 		if tStatus != StatusQueued && tStatus != StatusUploading && tStatus != StatusPaused && tStatus != StatusCompleted {
 			continue
 		}
-		tPath := normalizeComparePath(tFilePath)
 		tHost := strings.ToLower(strings.TrimSpace(tHostRaw))
-		tAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitle(tHost, tAccRaw)))
-
-		if tPath == normPath && tHost == cleanHost {
-			if cleanAcc == "" || tAcc == "" || cleanAcc == tAcc {
-				return true
-			}
+		if tHost != cleanHost {
+			continue
+		}
+		tPath := normalizeComparePath(tFilePath)
+		if tPath != normPath {
+			continue
+		}
+		tAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitleFromMap(tHost, tAccRaw, defaultAccByHost)))
+		if cleanAcc == "" || tAcc == "" || cleanAcc == tAcc {
+			return true
 		}
 	}
 	return false
 }
 
 func (m *Manager) isDuplicateTask(filePath, hostName, accountTitle string) bool {
+	lookupHost := strings.ToLower(strings.TrimSpace(hostName))
+	if lookupHost == "" {
+		lookupHost = DefaultHost
+	}
+	defaultAccByHost := map[string]string{
+		lookupHost: resolveDefaultAccountTitle(lookupHost, ""),
+	}
 	m.tasksMu.RLock()
 	defer m.tasksMu.RUnlock()
-	return m.isDuplicateTaskLocked(filePath, hostName, accountTitle)
+	return m.isDuplicateTaskLocked(filePath, hostName, accountTitle, defaultAccByHost)
 }
 
 func (m *Manager) failTask(task *AutoUploadTask, errMsg string) {

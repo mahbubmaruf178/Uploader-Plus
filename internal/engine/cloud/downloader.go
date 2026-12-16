@@ -27,6 +27,8 @@ type Downloader struct {
 	repo       *persistence.Repository
 	eventBus   *events.Bus
 	mu         sync.Mutex
+	nextGen    uint64
+	activeGen  map[string]uint64
 	cancels    map[string]context.CancelFunc
 	paused     map[string]bool
 	canceled   map[string]bool
@@ -38,6 +40,7 @@ func NewDownloader(repo *persistence.Repository, bus *events.Bus) *Downloader {
 	return &Downloader{
 		repo:       repo,
 		eventBus:   bus,
+		activeGen:  make(map[string]uint64),
 		cancels:    make(map[string]context.CancelFunc),
 		paused:     make(map[string]bool),
 		canceled:   make(map[string]bool),
@@ -73,166 +76,209 @@ func (d *Downloader) Start(_ context.Context, task *events.Task) error {
 	if task == nil {
 		return fmt.Errorf("cloud download task is nil")
 	}
-
 	host := strings.ToLower(strings.TrimSpace(task.Headers["X-Cloud-Host"]))
 	title := strings.TrimSpace(task.Headers["X-Cloud-Title"])
 	fileID := strings.TrimSpace(task.Headers["X-Cloud-FileID"])
 	if host == "" || fileID == "" {
-		errMsg := "missing cloud download metadata (X-Cloud-Host / X-Cloud-FileID)"
-		failSnap := *task
-		failSnap.Status = events.StatusFailed
-		failSnap.Error = errMsg
-		failSnap.SpeedDL = 0
-		failSnap.ETA = 0
-		if d.repo != nil {
-			_ = d.repo.UpdateTask(&failSnap)
-		}
-		if d.eventBus != nil {
-			d.eventBus.Publish(events.Event{Type: events.EventTaskFailed, Task: &failSnap, Error: errMsg})
-		}
-		return fmt.Errorf("%s", errMsg)
+		return d.failMissingMeta(task)
 	}
 
 	// Copy value so the background goroutine owns its own task snapshot without data races.
 	cur := *task
 	taskCtx, cancel := context.WithCancel(context.Background())
+	gen := d.registerTask(cur.ID, cancel)
+	d.markDownloading(&cur)
+	go d.runDownload(&cur, taskCtx, cancel, gen, host, title, fileID)
+	return nil
+}
 
+func (d *Downloader) failMissingMeta(task *events.Task) error {
+	errMsg := "missing cloud download metadata (X-Cloud-Host / X-Cloud-FileID)"
+	failSnap := *task
+	failSnap.Status = events.StatusFailed
+	failSnap.Error = errMsg
+	failSnap.SpeedDL = 0
+	failSnap.ETA = 0
+	if d.repo != nil {
+		_ = d.repo.UpdateTask(&failSnap)
+	}
+	if d.eventBus != nil {
+		d.eventBus.Publish(events.Event{Type: events.EventTaskFailed, Task: &failSnap, Error: errMsg})
+	}
+	return fmt.Errorf("%s", errMsg)
+}
+
+func (d *Downloader) registerTask(taskID string, cancel context.CancelFunc) uint64 {
 	d.mu.Lock()
-	if oldCancel, exists := d.cancels[cur.ID]; exists && oldCancel != nil {
+	defer d.mu.Unlock()
+	if d.activeGen == nil {
+		d.activeGen = make(map[string]uint64)
+	}
+	if oldCancel, exists := d.cancels[taskID]; exists && oldCancel != nil {
 		oldCancel()
 	}
-	d.cancels[cur.ID] = cancel
-	delete(d.paused, cur.ID)
-	delete(d.canceled, cur.ID)
-	d.mu.Unlock()
+	d.nextGen++
+	gen := d.nextGen
+	d.activeGen[taskID] = gen
+	d.cancels[taskID] = cancel
+	delete(d.paused, taskID)
+	delete(d.canceled, taskID)
+	return gen
+}
 
+func (d *Downloader) markDownloading(cur *events.Task) {
 	cur.Status = events.StatusDownloading
 	cur.Error = ""
 	cur.SpeedDL = 0
 	cur.ETA = 0
 	if d.repo != nil {
-		_ = d.repo.UpdateTask(&cur)
+		_ = d.repo.UpdateTask(cur)
 	}
 	if d.eventBus != nil {
-		startSnap := cur
+		startSnap := *cur
 		d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &startSnap})
 	}
+}
 
-	go func() {
-		defer crashguard.Recover("cloud-downloader")
-		defer func() {
-			cancel()
-			d.mu.Lock()
-			delete(d.cancels, cur.ID)
-			d.mu.Unlock()
-		}()
+func (d *Downloader) cleanupGeneration(taskID string, cancel context.CancelFunc, gen uint64) {
+	cancel()
+	d.mu.Lock()
+	if d.activeGen[taskID] == gen {
+		delete(d.activeGen, taskID)
+		delete(d.cancels, taskID)
+		delete(d.paused, taskID)
+		delete(d.canceled, taskID)
+	}
+	d.mu.Unlock()
+}
 
-		if mkErr := os.MkdirAll(filepath.Dir(cur.Destination), 0o755); mkErr != nil {
-			d.failTask(&cur, fmt.Errorf("failed to create destination folder: %w", mkErr))
-			return
-		}
+func (d *Downloader) runDownload(cur *events.Task, taskCtx context.Context, cancel context.CancelFunc, gen uint64, host, title, fileID string) {
+	defer crashguard.Recover("cloud-downloader")
+	defer d.cleanupGeneration(cur.ID, cancel, gen)
 
-		partPath := cur.Destination + ".part"
+	var curMu sync.Mutex
+	if mkErr := os.MkdirAll(filepath.Dir(cur.Destination), 0o755); mkErr != nil {
+		curMu.Lock()
+		d.failTask(cur, fmt.Errorf("failed to create destination folder: %w", mkErr))
+		curMu.Unlock()
+		return
+	}
+
+	partPath := cur.Destination + ".part"
+	_ = os.Remove(partPath)
+
+	dlErr := d.resolveDownloadFn()(taskCtx, host, title, fileID, partPath, d.newProgressCallback(taskCtx, cur, &curMu))
+	if d.isPausedOrCanceled(cur.ID) {
 		_ = os.Remove(partPath)
+		return
+	}
+	if dlErr == nil {
+		dlErr = os.Rename(partPath, cur.Destination)
+	}
+	if dlErr != nil {
+		d.handleDownloadError(cur, &curMu, partPath, host, dlErr)
+		return
+	}
+	d.completeTask(cur, &curMu)
+}
 
-		lastDBSave := time.Now()
-		progressCb := func(downloaded, total int64, speed float64, percent float64) {
-			if taskCtx.Err() != nil || d.isPausedOrCanceled(cur.ID) {
-				return
-			}
-			if total > 0 {
-				cur.Size = total
-			}
-			cur.Downloaded = downloaded
+func (d *Downloader) resolveDownloadFn() DownloadFunc {
+	if d.downloadFn != nil {
+		return d.downloadFn
+	}
+	return defaultDownloadFn
+}
 
-			var prog float64
-			if total > 0 {
-				prog = float64(downloaded) / float64(total)
-			} else if percent > 0 {
-				prog = percent / 100.0
-			}
-			if prog < 0 {
-				prog = 0
-			} else if prog > 1 {
-				prog = 1
-			}
-			cur.Progress = prog
-			cur.SpeedDL = int64(speed)
-			if speed > 0 && total > downloaded {
-				cur.ETA = int64(float64(total-downloaded) / speed)
-			} else {
-				cur.ETA = 0
-			}
-
-			snap := cur
-			if d.repo != nil && time.Since(lastDBSave) >= 2*time.Second {
-				_ = d.repo.UpdateTask(&snap)
-				lastDBSave = time.Now()
-			}
-			if d.eventBus != nil {
-				d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &snap})
-			}
-		}
-
-		fn := d.downloadFn
-		if fn == nil {
-			fn = defaultDownloadFn
-		}
-		dlErr := fn(taskCtx, host, title, fileID, partPath, progressCb)
-
-		d.mu.Lock()
-		isPaused := d.paused[cur.ID]
-		isCanceled := d.canceled[cur.ID]
-		d.mu.Unlock()
-
-		if isPaused || isCanceled {
-			_ = os.Remove(partPath)
+func (d *Downloader) newProgressCallback(taskCtx context.Context, cur *events.Task, curMu *sync.Mutex) config.HostUploadProgressFunc {
+	lastDBSave := time.Now()
+	return func(downloaded, total int64, speed, percent float64) {
+		if taskCtx.Err() != nil || d.isPausedOrCanceled(cur.ID) {
 			return
 		}
-
-		if dlErr == nil {
-			if renameErr := os.Rename(partPath, cur.Destination); renameErr != nil {
-				dlErr = renameErr
-			}
+		curMu.Lock()
+		applyCloudProgress(cur, downloaded, total, speed, percent)
+		snap := *cur
+		shouldSaveDB := d.repo != nil && time.Since(lastDBSave) >= 2*time.Second
+		if shouldSaveDB {
+			lastDBSave = time.Now()
 		}
+		curMu.Unlock()
 
-		if dlErr != nil {
-			_ = os.Remove(partPath)
-			if errors.Is(dlErr, context.Canceled) {
-				cur.Status = events.StatusCancelled
-				cur.SpeedDL = 0
-				cur.ETA = 0
-				if d.repo != nil {
-					_ = d.repo.UpdateTask(&cur)
-				}
-				return
-			}
-			logger.Errorf("[CloudDownloader] Failed %s (%s): %v", cur.Name, host, dlErr)
-			d.failTask(&cur, dlErr)
-			return
-		}
-
-		finalSize := cur.Size
-		if fi, statErr := os.Stat(cur.Destination); statErr == nil && fi.Size() >= 0 {
-			finalSize = fi.Size()
-		}
-		cur.Status = events.StatusCompleted
-		cur.Progress = 1.0
-		cur.Size = finalSize
-		cur.Downloaded = finalSize
-		cur.SpeedDL = 0
-		cur.ETA = 0
-		cur.Error = ""
-		doneSnap := cur
-		if d.repo != nil {
-			_ = d.repo.UpdateTask(&doneSnap)
+		if shouldSaveDB {
+			_ = d.repo.UpdateTask(&snap)
 		}
 		if d.eventBus != nil {
-			d.eventBus.Publish(events.Event{Type: events.EventTaskCompleted, Task: &doneSnap})
+			d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &snap})
 		}
-	}()
+	}
+}
 
-	return nil
+func applyCloudProgress(cur *events.Task, downloaded, total int64, speed, percent float64) {
+	if total > 0 {
+		cur.Size = total
+	}
+	cur.Downloaded = downloaded
+
+	var prog float64
+	if total > 0 {
+		prog = float64(downloaded) / float64(total)
+	} else if percent > 0 {
+		prog = percent / 100.0
+	}
+	if prog < 0 {
+		prog = 0
+	} else if prog > 1 {
+		prog = 1
+	}
+	cur.Progress = prog
+	cur.SpeedDL = int64(speed)
+	if speed > 0 && total > downloaded {
+		cur.ETA = int64(float64(total-downloaded) / speed)
+	} else {
+		cur.ETA = 0
+	}
+}
+
+func (d *Downloader) handleDownloadError(cur *events.Task, curMu *sync.Mutex, partPath, host string, dlErr error) {
+	_ = os.Remove(partPath)
+	curMu.Lock()
+	if errors.Is(dlErr, context.Canceled) {
+		cur.Status = events.StatusCancelled
+		cur.SpeedDL = 0
+		cur.ETA = 0
+		cancelSnap := *cur
+		curMu.Unlock()
+		if d.repo != nil {
+			_ = d.repo.UpdateTask(&cancelSnap)
+		}
+		return
+	}
+	logger.Errorf("[CloudDownloader] Failed %s (%s): %v", cur.Name, host, dlErr)
+	d.failTask(cur, dlErr)
+	curMu.Unlock()
+}
+
+func (d *Downloader) completeTask(cur *events.Task, curMu *sync.Mutex) {
+	curMu.Lock()
+	finalSize := cur.Size
+	if fi, statErr := os.Stat(cur.Destination); statErr == nil && fi.Size() >= 0 {
+		finalSize = fi.Size()
+	}
+	cur.Status = events.StatusCompleted
+	cur.Progress = 1.0
+	cur.Size = finalSize
+	cur.Downloaded = finalSize
+	cur.SpeedDL = 0
+	cur.ETA = 0
+	cur.Error = ""
+	doneSnap := *cur
+	curMu.Unlock()
+	if d.repo != nil {
+		_ = d.repo.UpdateTask(&doneSnap)
+	}
+	if d.eventBus != nil {
+		d.eventBus.Publish(events.Event{Type: events.EventTaskCompleted, Task: &doneSnap})
+	}
 }
 
 func (d *Downloader) isPausedOrCanceled(taskID string) bool {
@@ -265,8 +311,10 @@ func (d *Downloader) Pause(_ context.Context, task *events.Task) error {
 		return nil
 	}
 	d.mu.Lock()
-	d.paused[task.ID] = true
-	cancel := d.cancels[task.ID]
+	cancel, active := d.cancels[task.ID]
+	if active {
+		d.paused[task.ID] = true
+	}
 	d.mu.Unlock()
 
 	if cancel != nil {
@@ -297,8 +345,10 @@ func (d *Downloader) Cancel(_ context.Context, task *events.Task) error {
 		return nil
 	}
 	d.mu.Lock()
-	d.canceled[task.ID] = true
-	cancel := d.cancels[task.ID]
+	cancel, active := d.cancels[task.ID]
+	if active {
+		d.canceled[task.ID] = true
+	}
 	d.mu.Unlock()
 
 	if cancel != nil {

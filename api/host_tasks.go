@@ -245,119 +245,246 @@ var (
 	uploadProgressScheduled  bool
 )
 
-func broadcastUploadTaskProgressThrottled(minInterval time.Duration) {
-	if automotionHub == nil || automotionHub.TopicClientCount("uploads") == 0 {
-		return
-	}
+type uploadProgressSnapshot struct {
+	items     []uploadProgressItem
+	uploading int
+	queued    int
+	paused    int
+	completed int
+	failed    int
+	total     int
+}
 
+func acquireUploadProgressBroadcastSlot(minInterval time.Duration) bool {
 	uploadProgressThrottleMu.Lock()
+	defer uploadProgressThrottleMu.Unlock()
+
 	now := time.Now()
 	elapsed := now.Sub(uploadProgressLastPush)
-
 	if minInterval > 0 && elapsed < minInterval {
 		if !uploadProgressScheduled {
 			uploadProgressScheduled = true
-			remaining := minInterval - elapsed
-			time.AfterFunc(remaining, func() {
+			time.AfterFunc(minInterval-elapsed, func() {
 				uploadProgressThrottleMu.Lock()
 				uploadProgressScheduled = false
 				uploadProgressThrottleMu.Unlock()
 				broadcastUploadTaskProgressThrottled(minInterval)
 			})
 		}
-		uploadProgressThrottleMu.Unlock()
-		return
+		return false
 	}
 	uploadProgressLastPush = now
-	uploadProgressThrottleMu.Unlock()
+	return true
+}
 
-	var items []uploadProgressItem
-	uploadingCount := 0
-	queuedCount := 0
-	pausedCount := 0
-	completedCount := 0
-	failedCount := 0
-	totalCount := 0
+func computeUploadETA(uploaded, total int64, speed float64) *int64 {
+	if speed > 0 && total > uploaded {
+		sec := int64(float64(total-uploaded) / speed)
+		return &sec
+	}
+	return nil
+}
 
+func (s *uploadProgressSnapshot) recordActiveTask(t *HostUploadTask) {
+	status, uploaded, total, speed, percent := t.ProgressSnapshot()
+	s.total++
+	switch status {
+	case "UPLOADING":
+		s.uploading++
+		s.items = append(s.items, uploadProgressItem{
+			ID: t.ID, Status: status, Uploaded: uploaded, Total: total,
+			Percent: percent, Speed: speed, ETA: computeUploadETA(uploaded, total, speed),
+		})
+	case "QUEUED":
+		s.queued++
+	case "PAUSED", "CANCELLED":
+		s.paused++
+	case "COMPLETED":
+		s.completed++
+	case "FAILED":
+		s.failed++
+	}
+}
+
+func (s *uploadProgressSnapshot) collectActiveUploads() {
 	activeUploads.Range(func(key, value any) bool {
 		if t, ok := value.(*HostUploadTask); ok && t != nil {
-			status, uploaded, total, speed, percent := t.ProgressSnapshot()
-			totalCount++
-			switch status {
-			case "UPLOADING":
-				uploadingCount++
-				var eta *int64
-				if speed > 0 && total > uploaded {
-					sec := int64(float64(total-uploaded) / speed)
-					eta = &sec
-				}
-				items = append(items, uploadProgressItem{
-					ID:       t.ID,
-					Status:   status,
-					Uploaded: uploaded,
-					Total:    total,
-					Percent:  percent,
-					Speed:    speed,
-					ETA:      eta,
-				})
-			case "QUEUED":
-				queuedCount++
-			case "PAUSED", "CANCELLED":
-				pausedCount++
-			case "COMPLETED":
-				completedCount++
-			case "FAILED":
-				failedCount++
-			}
+			s.recordActiveTask(t)
 		}
 		return true
 	})
+}
 
-	if automotion.Instance != nil {
-		summary := automotion.Instance.GetProgressSummary()
-		totalCount += summary.Total
-		uploadingCount += summary.Uploading
-		queuedCount += summary.Queued
-		pausedCount += summary.Paused
-		completedCount += summary.Completed
-		failedCount += summary.Failed
-		for _, t := range summary.Active {
-			var eta *int64
-			if t.Speed > 0 && t.Total > t.Uploaded {
-				sec := int64(float64(t.Total-t.Uploaded) / t.Speed)
-				eta = &sec
-			}
-			items = append(items, uploadProgressItem{
-				ID:       t.ID,
-				Status:   "UPLOADING",
-				Uploaded: t.Uploaded,
-				Total:    t.Total,
-				Percent:  t.Percent,
-				Speed:    t.Speed,
-				ETA:      eta,
-			})
-		}
+func (s *uploadProgressSnapshot) collectAutomotionProgress() {
+	if automotion.Instance == nil {
+		return
 	}
+	summary := automotion.Instance.GetProgressSummary()
+	s.total += summary.Total
+	s.uploading += summary.Uploading
+	s.queued += summary.Queued
+	s.paused += summary.Paused
+	s.completed += summary.Completed
+	s.failed += summary.Failed
+	for _, t := range summary.Active {
+		s.items = append(s.items, uploadProgressItem{
+			ID:       t.ID,
+			Status:   "UPLOADING",
+			Uploaded: t.Uploaded,
+			Total:    t.Total,
+			Percent:  t.Percent,
+			Speed:    t.Speed,
+			ETA:      computeUploadETA(t.Uploaded, t.Total, t.Speed),
+		})
+	}
+}
+
+func broadcastUploadTaskProgressThrottled(minInterval time.Duration) {
+	if automotionHub == nil || automotionHub.TopicClientCount("uploads") == 0 {
+		return
+	}
+	if !acquireUploadProgressBroadcastSlot(minInterval) {
+		return
+	}
+	var snap uploadProgressSnapshot
+	snap.collectActiveUploads()
+	snap.collectAutomotionProgress()
 
 	payload := sockr.Msg{
 		"event": "upload/task-progress",
-		"tasks": items,
+		"tasks": snap.items,
 		"metrics": map[string]int{
-			"uploading": uploadingCount,
-			"queued":    queuedCount,
-			"paused":    pausedCount,
-			"completed": completedCount,
-			"failed":    failedCount,
-			"total":     totalCount,
+			"uploading": snap.uploading,
+			"queued":    snap.queued,
+			"paused":    snap.paused,
+			"completed": snap.completed,
+			"failed":    snap.failed,
+			"total":     snap.total,
 		},
 	}
-
 	automotionHub.BroadcastTopic("uploads", "upload/task-progress", payload)
 }
 
 func broadcastHostEvent(event string, payload sockr.Msg) {
 	if automotionHub != nil {
 		automotionHub.BroadcastTopic("uploads", event, payload)
+	}
+}
+
+func hostUploadTaskFromRecord(rec *host_regiester.HostUploadRecord) *HostUploadTask {
+	return &HostUploadTask{
+		ID:           rec.ID,
+		Hostname:     rec.Hostname,
+		AccountTitle: rec.AccountTitle,
+		Name:         rec.Name,
+		FilePath:     rec.FilePath,
+		FolderID:     rec.FolderID,
+		Status:       rec.Status,
+		Uploaded:     rec.Uploaded,
+		Total:        rec.Total,
+		Speed:        0,
+		Percent:      rec.Percent,
+		Error:        rec.Error,
+		CreatedAt:    rec.CreatedAt,
+		UpdatedAt:    rec.UpdatedAt,
+	}
+}
+
+func statHostUploadFile(filePath string) (string, os.FileInfo, error) {
+	stat, err := os.Stat(filePath)
+	if err == nil {
+		return filePath, stat, nil
+	}
+	logger.Errorf("[Host] loadPersistedHostUploads: os.Stat failed: %v", err)
+	alt := filepath.Join(config.GetDownloadDir(), filepath.Base(filePath))
+	if altStat, altErr := os.Stat(alt); altErr == nil {
+		return alt, altStat, nil
+	}
+	return filePath, nil, err
+}
+
+func prepareResumedHostUpload(t *HostUploadTask) bool {
+	filePath, stat, err := statHostUploadFile(t.FilePath)
+	if err != nil {
+		logger.Errorf("[Host] loadPersistedHostUploads error: %v", err)
+		t.Status = "FAILED"
+		t.Error = "Local file not found after restart"
+		saveHostUploadTask(t)
+		return false
+	}
+	t.FilePath = filePath
+	t.Status = "QUEUED"
+	t.Error = ""
+	if stat != nil && stat.Size() > 0 {
+		t.Total = stat.Size()
+	}
+	t.Ctx, t.Cancel = context.WithCancel(context.Background())
+	saveHostUploadTask(t)
+	return true
+}
+
+func unmarshalHostUploadResult(raw string) any {
+	if raw == "" {
+		return nil
+	}
+	var parsed any
+	_ = json.Unmarshal([]byte(raw), &parsed)
+	return parsed
+}
+
+func hostUploadSortTime(t *HostUploadTask) time.Time {
+	if !t.UpdatedAt.IsZero() {
+		return t.UpdatedAt
+	}
+	return t.CreatedAt
+}
+
+func retainRecentFinishedUploads(finished []*HostUploadTask) []*HostUploadTask {
+	if len(finished) <= maxFinishedHostUploadsInMemory {
+		return finished
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		ti, tj := hostUploadSortTime(finished[i]), hostUploadSortTime(finished[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if !finished[i].CreatedAt.Equal(finished[j].CreatedAt) {
+			return finished[i].CreatedAt.After(finished[j].CreatedAt)
+		}
+		return finished[i].ID > finished[j].ID
+	})
+	return finished[:maxFinishedHostUploadsInMemory]
+}
+
+func partitionPersistedHostUploads(records []*host_regiester.HostUploadRecord) (active, finished, pending []*HostUploadTask) {
+	for _, rec := range records {
+		t := hostUploadTaskFromRecord(rec)
+		// Automatically resume tasks that were in-flight (UPLOADING) or pending (QUEUED)
+		if t.Status == "UPLOADING" || t.Status == "QUEUED" {
+			if prepareResumedHostUpload(t) {
+				pending = append(pending, t)
+			}
+		}
+		if isHostUploadFinished(t.Status) {
+			// Temporarily keep raw ResultJSON in Result only for sorting/slicing; unmarshal only retained rows
+			t.Result = rec.ResultJSON
+			finished = append(finished, t)
+			continue
+		}
+		t.Result = unmarshalHostUploadResult(rec.ResultJSON)
+		active = append(active, t)
+	}
+	return active, finished, pending
+}
+
+func storeRestoredHostUploads(activeLoaded, finishedLoaded []*HostUploadTask) {
+	for _, t := range activeLoaded {
+		activeUploads.Store(t.ID, t)
+	}
+	for _, t := range finishedLoaded {
+		rawJSON, _ := t.Result.(string)
+		t.Result = unmarshalHostUploadResult(rawJSON)
+		activeUploads.Store(t.ID, t)
 	}
 }
 
@@ -370,118 +497,13 @@ func loadPersistedHostUploads() {
 		logger.Warnf("Failed to load persisted host_uploads from SQLite: %v", err)
 		return
 	}
-
-	var pendingToStart []*HostUploadTask
-	var activeLoaded []*HostUploadTask
-	var finishedLoaded []*HostUploadTask
-
-	for _, rec := range records {
-		t := &HostUploadTask{
-			ID:           rec.ID,
-			Hostname:     rec.Hostname,
-			AccountTitle: rec.AccountTitle,
-			Name:         rec.Name,
-			FilePath:     rec.FilePath,
-			FolderID:     rec.FolderID,
-			Status:       rec.Status,
-			Uploaded:     rec.Uploaded,
-			Total:        rec.Total,
-			Speed:        0,
-			Percent:      rec.Percent,
-			Error:        rec.Error,
-			CreatedAt:    rec.CreatedAt,
-			UpdatedAt:    rec.UpdatedAt,
-		}
-
-		// Automatically resume tasks that were in-flight (UPLOADING) or pending (QUEUED)
-		if t.Status == "UPLOADING" || t.Status == "QUEUED" {
-			filePath := t.FilePath
-			stat, sErr := os.Stat(filePath)
-			if sErr != nil {
-				logger.Errorf("[Host] loadPersistedHostUploads: os.Stat failed: %v", sErr)
-				alt := filepath.Join(config.GetDownloadDir(), filepath.Base(filePath))
-				if altStat, altErr := os.Stat(alt); altErr == nil {
-					filePath = alt
-					stat = altStat
-					sErr = nil
-				}
-			}
-
-			if sErr == nil {
-				t.FilePath = filePath
-				t.Status = "QUEUED"
-				t.Error = ""
-				if stat != nil && stat.Size() > 0 {
-					t.Total = stat.Size()
-				}
-				ctx, cancel := context.WithCancel(context.Background())
-				t.Ctx = ctx
-				t.Cancel = cancel
-				saveHostUploadTask(t)
-				pendingToStart = append(pendingToStart, t)
-			} else {
-				logger.Errorf("[Host] loadPersistedHostUploads error: %v", sErr)
-				t.Status = "FAILED"
-				t.Error = "Local file not found after restart"
-				saveHostUploadTask(t)
-			}
-		}
-
-		if isHostUploadFinished(t.Status) {
-			// Temporarily keep raw ResultJSON in Result only for sorting/slicing; unmarshal only retained rows
-			t.Result = rec.ResultJSON
-			finishedLoaded = append(finishedLoaded, t)
-		} else {
-			if rec.ResultJSON != "" {
-				var parsedResult any
-				_ = json.Unmarshal([]byte(rec.ResultJSON), &parsedResult)
-				t.Result = parsedResult
-			}
-			activeLoaded = append(activeLoaded, t)
-		}
-	}
-
-	// Retain only the newest maxFinishedHostUploadsInMemory finished tasks in memory
-	if len(finishedLoaded) > maxFinishedHostUploadsInMemory {
-		sort.Slice(finishedLoaded, func(i, j int) bool {
-			ti := finishedLoaded[i].UpdatedAt
-			if ti.IsZero() {
-				ti = finishedLoaded[i].CreatedAt
-			}
-			tj := finishedLoaded[j].UpdatedAt
-			if tj.IsZero() {
-				tj = finishedLoaded[j].CreatedAt
-			}
-			if !ti.Equal(tj) {
-				return ti.After(tj)
-			}
-			if !finishedLoaded[i].CreatedAt.Equal(finishedLoaded[j].CreatedAt) {
-				return finishedLoaded[i].CreatedAt.After(finishedLoaded[j].CreatedAt)
-			}
-			return finishedLoaded[i].ID > finishedLoaded[j].ID
-		})
-		finishedLoaded = finishedLoaded[:maxFinishedHostUploadsInMemory]
-	}
-
-	for _, t := range activeLoaded {
-		activeUploads.Store(t.ID, t)
-	}
-	for _, t := range finishedLoaded {
-		rawJSON, _ := t.Result.(string)
-		t.Result = nil
-		if rawJSON != "" {
-			var parsedResult any
-			_ = json.Unmarshal([]byte(rawJSON), &parsedResult)
-			t.Result = parsedResult
-		}
-		activeUploads.Store(t.ID, t)
-	}
-
+	activeLoaded, finishedLoaded, pendingToStart := partitionPersistedHostUploads(records)
+	finishedLoaded = retainRecentFinishedUploads(finishedLoaded)
+	storeRestoredHostUploads(activeLoaded, finishedLoaded)
 	if len(records) > 0 {
 		logger.Infof("Restored %d manual host upload task(s) from SQLite (retained %d active + %d finished in memory, %d queued to automatically start)",
 			len(records), len(activeLoaded), len(finishedLoaded), len(pendingToStart))
 	}
-
 	// Automatically launch pending/interrupted host uploads (bounded by uploadqueue.Global)
 	for _, task := range pendingToStart {
 		go executeHostUpload(task)
@@ -590,6 +612,26 @@ func handleHostUploadList(c *sockr.Ctx) {
 }
 
 func handleUnifiedUploadList(c *sockr.Ctx) {
+	manualTasks := collectSortedManualUploadTasks()
+	var autoTasks []*automotion.AutoUploadTask
+	if automotion.Instance != nil {
+		autoTasks = automotion.Instance.GetTasks()
+	}
+	metrics := computeUnifiedUploadMetrics(manualTasks, autoTasks)
+	statusFilter := strings.ToUpper(strings.TrimSpace(sockr.PayloadString(c.Payload, "status")))
+	if statusFilter == "" {
+		statusFilter = "UPLOADING"
+	}
+	filteredManual, filteredAuto := filterUnifiedUploadTasks(manualTasks, autoTasks, statusFilter)
+	c.Write(sockr.Msg{
+		"status":     "ok",
+		"manual":     filteredManual,
+		"automotion": filteredAuto,
+		"metrics":    metrics,
+	})
+}
+
+func collectSortedManualUploadTasks() []*HostUploadTask {
 	var manualTasks []*HostUploadTask
 	activeUploads.Range(func(key, value any) bool {
 		if task, ok := value.(*HostUploadTask); ok && task != nil {
@@ -603,133 +645,86 @@ func handleUnifiedUploadList(c *sockr.Ctx) {
 		}
 		return manualTasks[i].ID > manualTasks[j].ID
 	})
+	return manualTasks
+}
 
-	var autoTasks []*automotion.AutoUploadTask
-	if automotion.Instance != nil {
-		autoTasks = automotion.Instance.GetTasks()
+func uploadStatusMetricKey(status string, includeCancelled bool) string {
+	switch status {
+	case "UPLOADING":
+		return "uploading"
+	case "QUEUED":
+		return "queued"
+	case "PAUSED":
+		return "paused"
+	case "CANCELLED":
+		if includeCancelled {
+			return "paused"
+		}
+	case "COMPLETED":
+		return "completed"
+	case "FAILED":
+		return "failed"
 	}
+	return ""
+}
 
-	uploadingCount := 0
-	queuedCount := 0
-	pausedCount := 0
-	completedCount := 0
-	failedCount := 0
-
+func computeUnifiedUploadMetrics(manualTasks []*HostUploadTask, autoTasks []*automotion.AutoUploadTask) map[string]int {
+	metrics := map[string]int{
+		"uploading": 0, "queued": 0, "paused": 0,
+		"completed": 0, "failed": 0, "total": len(manualTasks) + len(autoTasks),
+	}
 	for _, t := range manualTasks {
-		switch t.Status {
-		case "UPLOADING":
-			uploadingCount++
-		case "QUEUED":
-			queuedCount++
-		case "PAUSED", "CANCELLED":
-			pausedCount++
-		case "COMPLETED":
-			completedCount++
-		case "FAILED":
-			failedCount++
+		if key := uploadStatusMetricKey(t.Status, true); key != "" {
+			metrics[key]++
 		}
 	}
-
 	for _, t := range autoTasks {
-		switch t.Status {
-		case automotion.StatusUploading:
-			uploadingCount++
-		case automotion.StatusQueued:
-			queuedCount++
-		case automotion.StatusPaused:
-			pausedCount++
-		case automotion.StatusCompleted:
-			completedCount++
-		case automotion.StatusFailed:
-			failedCount++
+		if key := uploadStatusMetricKey(t.Status, false); key != "" {
+			metrics[key]++
 		}
 	}
+	return metrics
+}
 
-	totalCount := len(manualTasks) + len(autoTasks)
-
-	statusFilter := strings.ToUpper(strings.TrimSpace(sockr.PayloadString(c.Payload, "status")))
-	if statusFilter == "" {
-		statusFilter = "UPLOADING"
+func matchesUploadStatusFilter(status, statusFilter string, includeCancelled bool) bool {
+	switch statusFilter {
+	case "UPLOADING":
+		return status == "UPLOADING" || status == "QUEUED" || status == "PAUSED"
+	case "QUEUED":
+		return status == "QUEUED"
+	case "PAUSED":
+		return status == "PAUSED" || (includeCancelled && status == "CANCELLED")
+	case "COMPLETED":
+		return status == "COMPLETED"
+	case "FAILED":
+		return status == "FAILED"
+	default:
+		return false
 	}
+}
 
-	var filteredManual []*HostUploadTask
-	var filteredAuto []*automotion.AutoUploadTask
-
-	if statusFilter == "ALL" {
-		filteredManual = manualTasks
-		filteredAuto = autoTasks
-	} else {
+func filterUnifiedUploadTasks(manualTasks []*HostUploadTask, autoTasks []*automotion.AutoUploadTask, statusFilter string) ([]*HostUploadTask, []*automotion.AutoUploadTask) {
+	filteredManual, filteredAuto := manualTasks, autoTasks
+	if statusFilter != "ALL" {
+		filteredManual, filteredAuto = nil, nil
 		for _, t := range manualTasks {
-			switch statusFilter {
-			case "UPLOADING":
-				if t.Status == "UPLOADING" || t.Status == "QUEUED" || t.Status == "PAUSED" {
-					filteredManual = append(filteredManual, t)
-				}
-			case "QUEUED":
-				if t.Status == "QUEUED" {
-					filteredManual = append(filteredManual, t)
-				}
-			case "PAUSED":
-				if t.Status == "PAUSED" || t.Status == "CANCELLED" {
-					filteredManual = append(filteredManual, t)
-				}
-			case "COMPLETED":
-				if t.Status == "COMPLETED" {
-					filteredManual = append(filteredManual, t)
-				}
-			case "FAILED":
-				if t.Status == "FAILED" {
-					filteredManual = append(filteredManual, t)
-				}
+			if matchesUploadStatusFilter(t.Status, statusFilter, true) {
+				filteredManual = append(filteredManual, t)
 			}
 		}
-
 		for _, t := range autoTasks {
-			switch statusFilter {
-			case "UPLOADING":
-				if t.Status == automotion.StatusUploading || t.Status == automotion.StatusQueued || t.Status == automotion.StatusPaused {
-					filteredAuto = append(filteredAuto, t)
-				}
-			case "QUEUED":
-				if t.Status == automotion.StatusQueued {
-					filteredAuto = append(filteredAuto, t)
-				}
-			case "PAUSED":
-				if t.Status == automotion.StatusPaused {
-					filteredAuto = append(filteredAuto, t)
-				}
-			case "COMPLETED":
-				if t.Status == automotion.StatusCompleted {
-					filteredAuto = append(filteredAuto, t)
-				}
-			case "FAILED":
-				if t.Status == automotion.StatusFailed {
-					filteredAuto = append(filteredAuto, t)
-				}
+			if matchesUploadStatusFilter(t.Status, statusFilter, false) {
+				filteredAuto = append(filteredAuto, t)
 			}
 		}
 	}
-
 	if filteredManual == nil {
 		filteredManual = []*HostUploadTask{}
 	}
 	if filteredAuto == nil {
 		filteredAuto = []*automotion.AutoUploadTask{}
 	}
-
-	c.Write(sockr.Msg{
-		"status":     "ok",
-		"manual":     filteredManual,
-		"automotion": filteredAuto,
-		"metrics": map[string]int{
-			"uploading": uploadingCount,
-			"queued":    queuedCount,
-			"paused":    pausedCount,
-			"completed": completedCount,
-			"failed":    failedCount,
-			"total":     totalCount,
-		},
-	})
+	return filteredManual, filteredAuto
 }
 
 func handleHostUploadDelete(c *sockr.Ctx) {
@@ -966,39 +961,201 @@ func handleHostUpload(c *sockr.Ctx) {
 	go executeHostUpload(task)
 }
 
+type hostUploadExecMeta struct {
+	uploadID      string
+	hostname      string
+	filePath      string
+	folderID      string
+	title         string
+	folderName    string
+	srcHostname   string
+	srcFolderName string
+}
+
 func executeHostUpload(task *HostUploadTask) {
 	defer crashguard.Recover("host-upload")
 	if task == nil {
 		return
 	}
+	ctx, runCancel, meta := initHostUploadExec(task)
+	defer clearHostUploadCancel(task, runCancel)
+
+	resolvedPath, stat, ok := resolveHostUploadSourcePath(task, meta.uploadID, meta.hostname, meta.filePath)
+	if !ok {
+		return
+	}
+	meta = markHostUploadQueued(task, resolvedPath, stat, meta)
+	if !acquireHostUploadSlot(ctx, resolvedPath) {
+		return
+	}
+	defer uploadqueue.Global.Release()
+
+	fileName, ok := startHostUploadExecution(ctx, task, meta)
+	if !ok {
+		return
+	}
+	driver, _, credErr := host_regiester.ResolveHostDriver(meta.hostname, meta.title)
+	if credErr != nil {
+		failHostUploadDriverError(task, meta, fileName, credErr)
+		return
+	}
+	result, err := driver.UploadFileFromFileWithContext(ctx, meta.filePath, meta.folderID, newHostUploadProgressCb(task, meta, fileName))
+	finalizeHostUploadOutcome(ctx, task, result, err, meta.uploadID, meta.hostname, meta.title, meta.filePath, fileName)
+}
+
+func initHostUploadExec(task *HostUploadTask) (context.Context, context.CancelFunc, hostUploadExecMeta) {
 	task.mu.Lock()
+	defer task.mu.Unlock()
 	if task.Ctx == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		task.Ctx = ctx
 		task.Cancel = cancel
 	}
-	ctx := task.Ctx
-	runCancel := task.Cancel
-	uploadID := task.ID
-	hostname := task.Hostname
-	filePath := task.FilePath
-	folderID := task.FolderID
-	title := task.AccountTitle
+	return task.Ctx, task.Cancel, hostUploadExecMeta{
+		uploadID: task.ID,
+		hostname: task.Hostname,
+		filePath: task.FilePath,
+		folderID: task.FolderID,
+		title:    task.AccountTitle,
+	}
+}
+
+func clearHostUploadCancel(task *HostUploadTask, runCancel context.CancelFunc) {
+	task.mu.Lock()
+	cancelFn := task.Cancel
+	task.Ctx = nil
+	task.Cancel = nil
+	task.mu.Unlock()
+	if cancelFn != nil {
+		cancelFn()
+	} else if runCancel != nil {
+		runCancel()
+	}
+}
+
+func markHostUploadQueued(task *HostUploadTask, filePath string, stat os.FileInfo, meta hostUploadExecMeta) hostUploadExecMeta {
+	task.mu.Lock()
+	if stat != nil && stat.Size() > 0 {
+		task.Total = stat.Size()
+	}
+	task.Status = "QUEUED"
+	queuedUploaded, queuedTotal, queuedPercent := task.Uploaded, task.Total, task.Percent
+	meta.filePath = filePath
+	meta.folderName = task.FolderName
+	meta.srcHostname = task.SrcHostname
+	if meta.srcHostname == "" {
+		meta.srcHostname = "local"
+	}
+	meta.srcFolderName = task.SrcFolderName
+	if meta.srcFolderName == "" && meta.srcHostname == "local" {
+		meta.srcFolderName = localParentFolderName(filePath)
+	}
 	task.mu.Unlock()
 
-	defer func() {
-		task.mu.Lock()
-		cancelFn := task.Cancel
-		task.Ctx = nil
-		task.Cancel = nil
-		task.mu.Unlock()
-		if cancelFn != nil {
-			cancelFn()
-		} else if runCancel != nil {
-			runCancel()
-		}
-	}()
+	saveHostUploadTask(task)
+	broadcastHostUploadProgress(meta, "", "QUEUED", queuedUploaded, queuedTotal, 0, queuedPercent)
+	return meta
+}
 
+func broadcastHostUploadProgress(meta hostUploadExecMeta, fileName, status string, uploaded, total int64, speed, percent float64) {
+	msg := sockr.Msg{
+		"event":           "host/upload-progress",
+		"upload_id":       meta.uploadID,
+		"hostname":        meta.hostname,
+		"account_title":   meta.title,
+		"folder_id":       meta.folderID,
+		"folder_name":     meta.folderName,
+		"src_hostname":    meta.srcHostname,
+		"src_folder_name": meta.srcFolderName,
+		"filePath":        meta.filePath,
+		"status":          status,
+		"uploaded":        uploaded,
+		"total":           total,
+		"speed":           speed,
+		"percent":         percent,
+	}
+	if fileName != "" {
+		msg["file_name"] = fileName
+	}
+	broadcastHostEvent("host/upload-progress", msg)
+}
+
+func acquireHostUploadSlot(ctx context.Context, filePath string) bool {
+	if err := uploadqueue.Global.Acquire(ctx); err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
+			logger.Infof("[Host] Queued upload canceled by user: %s", filepath.Base(filePath))
+		} else {
+			logger.Errorf("[Host] executeHostUpload: uploadqueue.Global.Acquire failed: %v", err)
+		}
+		return false
+	}
+	return true
+}
+
+func startHostUploadExecution(ctx context.Context, task *HostUploadTask, meta hostUploadExecMeta) (string, bool) {
+	curStatus, curUploaded, curTotal, _, curPercent := task.ProgressSnapshot()
+	if ctx.Err() != nil || curStatus == "PAUSED" || curStatus == "CANCELLED" {
+		return "", false
+	}
+	task.mu.Lock()
+	task.Status = "UPLOADING"
+	task.UpdatedAt = time.Now()
+	task.mu.Unlock()
+	saveHostUploadTask(task)
+
+	fileName := filepath.Base(meta.filePath)
+	emitHostUploadStarted(meta.uploadID, meta.hostname, meta.title, meta.folderID, meta.folderName, meta.srcHostname, meta.srcFolderName, meta.filePath, fileName, curUploaded, curTotal, curPercent)
+	return fileName, true
+}
+
+func newHostUploadProgressCb(task *HostUploadTask, meta hostUploadExecMeta, fileName string) func(int64, int64, float64, float64) {
+	var broadcastMu sync.Mutex
+	var lastBroadcast time.Time
+	return func(uploaded, total int64, speed, percent float64) {
+		task.UpdateProgress(uploaded, total, speed, percent)
+		broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
+
+		broadcastMu.Lock()
+		now := time.Now()
+		if percent < 100 && now.Sub(lastBroadcast) < 1500*time.Millisecond {
+			broadcastMu.Unlock()
+			return
+		}
+		lastBroadcast = now
+		broadcastMu.Unlock()
+
+		broadcastHostUploadProgress(meta, fileName, "UPLOADING", uploaded, total, speed, percent)
+	}
+}
+
+func failHostUploadDriverError(task *HostUploadTask, meta hostUploadExecMeta, fileName string, credErr error) {
+	failedTotal := task.MarkFailed(credErr.Error())
+	saveHostUploadTask(task)
+	pruneFinishedHostUploads()
+	broadcastUploadTaskProgressThrottled(0)
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventUploadFailed,
+		Category:    notifications.CategoryUpload,
+		Severity:    notifications.SeverityError,
+		Title:       fileName,
+		Message:     credErr.Error(),
+		TaskID:      meta.uploadID,
+		Host:        meta.hostname,
+		FileName:    fileName,
+		FileSize:    failedTotal,
+		ActionLabel: "Upload Manager",
+		ActionHref:  "/uploder",
+	})
+	broadcastHostEvent("host/upload-error", sockr.Msg{
+		"event":     "host/upload-error",
+		"upload_id": meta.uploadID,
+		"hostname":  meta.hostname,
+		"filePath":  meta.filePath,
+		"message":   credErr.Error(),
+	})
+}
+
+func resolveHostUploadSourcePath(task *HostUploadTask, uploadID, hostname, filePath string) (string, os.FileInfo, bool) {
 	stat, err := os.Stat(filePath)
 	if err != nil {
 		logger.Errorf("[Host] executeHostUpload: os.Stat failed: %v", err)
@@ -1025,70 +1182,15 @@ func executeHostUpload(task *HostUploadTask) {
 			"filePath":  filePath,
 			"message":   errMsg,
 		})
-		return
+		return "", nil, false
 	}
+	return filePath, stat, true
+}
 
-	task.mu.Lock()
-	if stat != nil && stat.Size() > 0 {
-		task.Total = stat.Size()
-	}
-	task.Status = "QUEUED"
-	queuedUploaded := task.Uploaded
-	queuedTotal := task.Total
-	queuedPercent := task.Percent
-	task.mu.Unlock()
-	saveHostUploadTask(task)
-	task.mu.RLock()
-	folderName := task.FolderName
-	srcHostname := task.SrcHostname
-	srcFolderName := task.SrcFolderName
-	if srcHostname == "" {
-		srcHostname = "local"
-	}
-	if srcFolderName == "" && srcHostname == "local" {
-		srcFolderName = localParentFolderName(filePath)
-	}
-	task.mu.RUnlock()
-
-	broadcastHostEvent("host/upload-progress", sockr.Msg{
-		"event":           "host/upload-progress",
-		"upload_id":       uploadID,
-		"hostname":        hostname,
-		"account_title":   title,
-		"folder_id":       folderID,
-		"folder_name":     folderName,
-		"src_hostname":    srcHostname,
-		"src_folder_name": srcFolderName,
-		"filePath":        filePath,
-		"status":          "QUEUED",
-		"uploaded":        queuedUploaded,
-		"total":           queuedTotal,
-		"speed":           0,
-		"percent":         queuedPercent,
-	})
-
-	if err := uploadqueue.Global.Acquire(ctx); err != nil {
-		if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
-			logger.Infof("[Host] Queued upload canceled by user: %s", filepath.Base(filePath))
-		} else {
-			logger.Errorf("[Host] executeHostUpload: uploadqueue.Global.Acquire failed: %v", err)
-		}
-		return
-	}
-	defer uploadqueue.Global.Release()
-
-	curStatus, curUploaded, curTotal, _, curPercent := task.ProgressSnapshot()
-	if ctx.Err() != nil || curStatus == "PAUSED" || curStatus == "CANCELLED" {
-		return
-	}
-
-	task.mu.Lock()
-	task.Status = "UPLOADING"
-	task.UpdatedAt = time.Now()
-	task.mu.Unlock()
-	saveHostUploadTask(task)
-
-	fileName := filepath.Base(filePath)
+func emitHostUploadStarted(
+	uploadID, hostname, title, folderID, folderName, srcHostname, srcFolderName, filePath, fileName string,
+	curUploaded, curTotal int64, curPercent float64,
+) {
 	notifications.PublishAndLog(notifications.Notification{
 		Type:        notifications.EventUploadStarted,
 		Category:    notifications.CategoryUpload,
@@ -1127,69 +1229,15 @@ func executeHostUpload(task *HostUploadTask) {
 		"percent":         curPercent,
 	})
 	broadcastUploadTaskProgressThrottled(0)
+}
 
-	var lastBroadcast time.Time
-	progressCb := func(uploaded, total int64, speed, percent float64) {
-		task.UpdateProgress(uploaded, total, speed, percent)
-
-		broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
-
-		now := time.Now()
-		if percent < 100 && now.Sub(lastBroadcast) < 1500*time.Millisecond {
-			return
-		}
-		lastBroadcast = now
-
-		broadcastHostEvent("host/upload-progress", sockr.Msg{
-			"event":           "host/upload-progress",
-			"upload_id":       uploadID,
-			"hostname":        hostname,
-			"account_title":   title,
-			"folder_id":       folderID,
-			"folder_name":     folderName,
-			"src_hostname":    srcHostname,
-			"src_folder_name": srcFolderName,
-			"filePath":        filePath,
-			"file_name":       fileName,
-			"status":          "UPLOADING",
-			"uploaded":        uploaded,
-			"total":           total,
-			"speed":           speed,
-			"percent":         percent,
-		})
-	}
-
-	driver, _, credErr := host_regiester.ResolveHostDriver(hostname, title)
-	if credErr != nil {
-		failedTotal := task.MarkFailed(credErr.Error())
-		saveHostUploadTask(task)
-		pruneFinishedHostUploads()
-		broadcastUploadTaskProgressThrottled(0)
-		notifications.PublishAndLog(notifications.Notification{
-			Type:        notifications.EventUploadFailed,
-			Category:    notifications.CategoryUpload,
-			Severity:    notifications.SeverityError,
-			Title:       fileName,
-			Message:     credErr.Error(),
-			TaskID:      uploadID,
-			Host:        hostname,
-			FileName:    fileName,
-			FileSize:    failedTotal,
-			ActionLabel: "Upload Manager",
-			ActionHref:  "/uploder",
-		})
-		broadcastHostEvent("host/upload-error", sockr.Msg{
-			"event":     "host/upload-error",
-			"upload_id": uploadID,
-			"hostname":  hostname,
-			"filePath":  filePath,
-			"message":   credErr.Error(),
-		})
-		return
-	}
-
-	result, err := driver.UploadFileFromFileWithContext(ctx, filePath, folderID, progressCb)
-
+func finalizeHostUploadOutcome(
+	ctx context.Context,
+	task *HostUploadTask,
+	result any,
+	err error,
+	uploadID, hostname, title, filePath, fileName string,
+) {
 	if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
 		wasCancelled, cancelFn, _, _, _, pausedTotal := task.MarkCancelled()
 		if cancelFn != nil {
@@ -1248,46 +1296,47 @@ func executeHostUpload(task *HostUploadTask) {
 			"filePath":  filePath,
 			"message":   err.Error(),
 		})
-	} else {
-		completedTotal := task.MarkCompleted(result)
-		saveHostUploadTask(task)
-		pruneFinishedHostUploads()
-		cache.InvalidateHostAccountCache(hostname, title)
-		broadcastUploadTaskProgressThrottled(0)
-
-		watchURL := ""
-		if resMap, ok := result.(map[string]any); ok {
-			if u, ok := resMap["url"].(string); ok {
-				watchURL = u
-			}
-		}
-		actionLabel := "Upload Manager"
-		actionHref := "/uploder"
-		if watchURL != "" {
-			actionLabel = "Watch Link"
-			actionHref = ""
-		}
-		notifications.PublishAndLog(notifications.Notification{
-			Type:        notifications.EventUploadCompleted,
-			Category:    notifications.CategoryUpload,
-			Severity:    notifications.SeveritySuccess,
-			Title:       fileName,
-			Message:     fmt.Sprintf("Successfully uploaded %s to %s.", fileName, hostname),
-			TaskID:      uploadID,
-			Host:        hostname,
-			FileName:    fileName,
-			FileSize:    completedTotal,
-			URL:         watchURL,
-			ActionLabel: actionLabel,
-			ActionHref:  actionHref,
-		})
-
-		broadcastHostEvent("host/upload-complete", sockr.Msg{
-			"event":     "host/upload-complete",
-			"upload_id": uploadID,
-			"hostname":  hostname,
-			"filePath":  filePath,
-			"result":    result,
-		})
+		return
 	}
+
+	completedTotal := task.MarkCompleted(result)
+	saveHostUploadTask(task)
+	pruneFinishedHostUploads()
+	cache.InvalidateHostAccountCache(hostname, title)
+	broadcastUploadTaskProgressThrottled(0)
+
+	watchURL := ""
+	if resMap, ok := result.(map[string]any); ok {
+		if u, ok := resMap["url"].(string); ok {
+			watchURL = u
+		}
+	}
+	actionLabel := "Upload Manager"
+	actionHref := "/uploder"
+	if watchURL != "" {
+		actionLabel = "Watch Link"
+		actionHref = ""
+	}
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventUploadCompleted,
+		Category:    notifications.CategoryUpload,
+		Severity:    notifications.SeveritySuccess,
+		Title:       fileName,
+		Message:     fmt.Sprintf("Successfully uploaded %s to %s.", fileName, hostname),
+		TaskID:      uploadID,
+		Host:        hostname,
+		FileName:    fileName,
+		FileSize:    completedTotal,
+		URL:         watchURL,
+		ActionLabel: actionLabel,
+		ActionHref:  actionHref,
+	})
+
+	broadcastHostEvent("host/upload-complete", sockr.Msg{
+		"event":     "host/upload-complete",
+		"upload_id": uploadID,
+		"hostname":  hostname,
+		"filePath":  filePath,
+		"result":    result,
+	})
 }

@@ -11,69 +11,31 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type publicCmdFlags struct {
+	port   int
+	runNow bool
+	server bool
+}
+
 func newPublicCmd() *cobra.Command {
-	var (
-		port   int
-		runNow bool
-		server bool
+	flags := &publicCmdFlags{}
+	publicCmd := newPublicRootCmd(flags)
+	publicCmd.AddCommand(
+		newPublicEnableCmd(flags),
+		newPublicDisableCmd(),
+		newPublicStatusCmd(),
 	)
+	return publicCmd
+}
 
-	enablePublic := func(cmd *cobra.Command) error {
-		settings, err := config.GetAppConfig()
-		if err != nil {
-			return err
-		}
-		settings.ServerHost = "0.0.0.0"
-		if cmd.Flags().Changed("port") {
-			if port <= 0 || port > 65535 {
-				return fmt.Errorf("invalid port %d (must be 1-65535)", port)
-			}
-			settings.ServerPort = port
-		}
-		config.EnsureAppDefaults(settings)
-		if err := config.SaveAppConfig(settings); err != nil {
-			return err
-		}
+func bindPublicFlags(cmd *cobra.Command, flags *publicCmdFlags, runDesc string) {
+	cmd.Flags().IntVarP(&flags.port, "port", "p", 0, "Also update ServerPort in config.toml (1-65535)")
+	cmd.Flags().BoolVar(&flags.runNow, "run", false, runDesc)
+	cmd.Flags().BoolVar(&flags.server, "server", false, "When used with --run, start in headless server mode")
+}
 
-		fmt.Printf("Public network access ENABLED in config.toml (ServerHost=0.0.0.0, ServerPort=%d)\n", settings.ServerPort)
-		printReachableURLs(settings.ServerHost, settings.ServerPort)
-
-		if runNow {
-			if server {
-				return app.RunServer(app.Options{
-					Host: settings.ServerHost,
-					Port: settings.ServerPort,
-				}, func(rt *app.Runtime) {
-					fmt.Printf("Uploader Plus v%s listening on %s\n", Version, rt.Addr)
-				})
-			}
-			return desktop.RunDesktop(desktop.Options{
-				Host:    settings.ServerHost,
-				Port:    settings.ServerPort,
-				Version: Version,
-			})
-		}
-
-		fmt.Println("Restart Uploader Plus (or pass --run) to apply immediately.")
-		return nil
-	}
-
-	disablePublic := func() error {
-		settings, err := config.GetAppConfig()
-		if err != nil {
-			return err
-		}
-		settings.ServerHost = "127.0.0.1"
-		config.EnsureAppDefaults(settings)
-		if err := config.SaveAppConfig(settings); err != nil {
-			return err
-		}
-		fmt.Printf("Public network access DISABLED in config.toml (ServerHost=127.0.0.1, ServerPort=%d — localhost only)\n", settings.ServerPort)
-		fmt.Printf("  Local URL: http://127.0.0.1:%d\n", settings.ServerPort)
-		return nil
-	}
-
-	publicCmd := &cobra.Command{
+func newPublicRootCmd(flags *publicCmdFlags) *cobra.Command {
+	cmd := &cobra.Command{
 		Use:     "public",
 		Aliases: []string{"expose", "lan"},
 		Short:   "Bind Uploader Plus to 0.0.0.0 in config.toml so it is accessible over your IP address",
@@ -87,52 +49,106 @@ Examples:
   uploaderplus public disable      # Restrict back to 127.0.0.1 (localhost only)
   uploaderplus public status       # Show current bind address and LAN IP URLs`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return enablePublic(cmd)
+			return runPublicEnable(cmd, flags)
 		},
 	}
-	publicCmd.Flags().IntVarP(&port, "port", "p", 0, "Also update ServerPort in config.toml (1-65535)")
-	publicCmd.Flags().BoolVar(&runNow, "run", false, "Start Uploader Plus immediately after enabling public access")
-	publicCmd.Flags().BoolVar(&server, "server", false, "When used with --run, start in headless server mode")
+	bindPublicFlags(cmd, flags, "Start Uploader Plus immediately after enabling public access")
+	return cmd
+}
 
-	enableCmd := &cobra.Command{
+func newPublicEnableCmd(flags *publicCmdFlags) *cobra.Command {
+	cmd := &cobra.Command{
 		Use:     "enable",
 		Aliases: []string{"on"},
 		Short:   "Enable public IP access (ServerHost = 0.0.0.0 in config.toml)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return enablePublic(cmd)
+			return runPublicEnable(cmd, flags)
 		},
 	}
-	enableCmd.Flags().IntVarP(&port, "port", "p", 0, "Also update ServerPort in config.toml (1-65535)")
-	enableCmd.Flags().BoolVar(&runNow, "run", false, "Start Uploader Plus immediately")
-	enableCmd.Flags().BoolVar(&server, "server", false, "When used with --run, start in headless server mode")
+	bindPublicFlags(cmd, flags, "Start Uploader Plus immediately")
+	return cmd
+}
 
-	disableCmd := &cobra.Command{
+func newPublicDisableCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:     "disable",
 		Aliases: []string{"off"},
 		Short:   "Disable public IP access (set ServerHost = 127.0.0.1 in config.toml)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return disablePublic()
+			return runPublicDisable()
 		},
 	}
+}
 
-	statusCmd := &cobra.Command{
+func newPublicStatusCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "status",
 		Short: "Show current ServerHost/ServerPort and reachable IP URLs",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			host, cfgPort := config.GetServerAddr()
-			mode := "LOCALHOST ONLY"
-			if host == "0.0.0.0" || host == "::" {
-				mode = "PUBLIC (0.0.0.0 — accessible over IP)"
-			}
-			fmt.Printf("  Access Mode: %s\n", mode)
-			fmt.Printf("  Bind Addr:   %s:%d\n", host, cfgPort)
-			printReachableURLs(host, cfgPort)
-			return nil
+			return runPublicStatus()
 		},
 	}
+}
 
-	publicCmd.AddCommand(enableCmd, disableCmd, statusCmd)
-	return publicCmd
+func runPublicEnable(cmd *cobra.Command, flags *publicCmdFlags) error {
+	settings, err := config.GetAppConfig()
+	if err != nil {
+		return err
+	}
+	settings.ServerHost = "0.0.0.0"
+	if cmd.Flags().Changed("port") {
+		if flags.port <= 0 || flags.port > 65535 {
+			return fmt.Errorf("invalid port %d (must be 1-65535)", flags.port)
+		}
+		settings.ServerPort = flags.port
+	}
+	config.EnsureAppDefaults(settings)
+	if err := config.SaveAppConfig(settings); err != nil {
+		return err
+	}
+	fmt.Printf("Public network access ENABLED in config.toml (ServerHost=0.0.0.0, ServerPort=%d)\n", settings.ServerPort)
+	printReachableURLs(settings.ServerHost, settings.ServerPort)
+	if flags.runNow {
+		return startPublicInstance(settings.ServerHost, settings.ServerPort, flags.server)
+	}
+	fmt.Println("Restart Uploader Plus (or pass --run) to apply immediately.")
+	return nil
+}
+
+func startPublicInstance(host string, port int, server bool) error {
+	if server {
+		return app.RunServer(app.Options{Host: host, Port: port}, func(rt *app.Runtime) {
+			fmt.Printf("Uploader Plus v%s listening on %s\n", Version, rt.Addr)
+		})
+	}
+	return desktop.RunDesktop(desktop.Options{Host: host, Port: port, Version: Version})
+}
+
+func runPublicDisable() error {
+	settings, err := config.GetAppConfig()
+	if err != nil {
+		return err
+	}
+	settings.ServerHost = "127.0.0.1"
+	config.EnsureAppDefaults(settings)
+	if err := config.SaveAppConfig(settings); err != nil {
+		return err
+	}
+	fmt.Printf("Public network access DISABLED in config.toml (ServerHost=127.0.0.1, ServerPort=%d — localhost only)\n", settings.ServerPort)
+	fmt.Printf("  Local URL: http://127.0.0.1:%d\n", settings.ServerPort)
+	return nil
+}
+
+func runPublicStatus() error {
+	host, cfgPort := config.GetServerAddr()
+	mode := "LOCALHOST ONLY"
+	if host == "0.0.0.0" || host == "::" {
+		mode = "PUBLIC (0.0.0.0 — accessible over IP)"
+	}
+	fmt.Printf("  Access Mode: %s\n", mode)
+	fmt.Printf("  Bind Addr:   %s:%d\n", host, cfgPort)
+	printReachableURLs(host, cfgPort)
+	return nil
 }
 
 func newPrivateCmd() *cobra.Command {

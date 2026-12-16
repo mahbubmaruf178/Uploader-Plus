@@ -1,15 +1,11 @@
 package cloudinary
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +19,6 @@ import (
 
 	"uploaderplus/internal/cache"
 	"uploaderplus/internal/obscure"
-	"uploaderplus/internal/progress"
 	"uploaderplus/pkg/logger"
 )
 
@@ -238,163 +233,19 @@ func (c *CloudinaryManager) ListFolder(ctx context.Context, folderID string) (*C
 		return nil, err
 	}
 	targetFolder := c.resolveFolder(folderID)
-
 	out := &CloudinaryListResponse{
 		Msg:    "OK",
 		Status: 200,
 		Result: CloudinaryListResult{
-			Folders: make([]CloudinaryFolder, 0),
+			Folders: c.fetchCloudinarySubfolders(ctx, targetFolder),
 			Files:   make([]CloudinaryFile, 0),
 		},
 	}
-
-	// 1. Fetch subfolders via Admin API GET /folders or GET /folders/<path>
-	foldersEndpoint := fmt.Sprintf("%s/%s/folders", c.UploadPrefix, url.PathEscape(c.CloudName))
-	if targetFolder != "" {
-		foldersEndpoint += "/" + targetFolder
+	if files, ok := c.searchCloudinaryAssets(ctx, targetFolder); ok {
+		out.Result.Files = files
+	} else {
+		out.Result.Files = c.listCloudinaryFallbackAssets(ctx, targetFolder)
 	}
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, foldersEndpoint, nil); err == nil {
-		req.SetBasicAuth(c.APIKey, c.APISecret)
-		if resp, err := c.Client.Do(req); err == nil {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				var fRes struct {
-					Folders []struct {
-						Name string `json:"name"`
-						Path string `json:"path"`
-					} `json:"folders"`
-				}
-				if json.Unmarshal(body, &fRes) == nil {
-					for _, fld := range fRes.Folders {
-						p := strings.Trim(fld.Path, "/")
-						if p == "" {
-							p = fld.Name
-						}
-						out.Result.Folders = append(out.Result.Folders, CloudinaryFolder{
-							ID:    p,
-							FldID: p,
-							Name:  fld.Name,
-							Code:  p,
-						})
-					}
-				}
-			}
-		}
-	}
-
-	// 2. Fetch resources via Search API (or fallback to /resources/<resource_type>)
-	type cldAsset struct {
-		AssetID      string `json:"asset_id"`
-		PublicID     string `json:"public_id"`
-		Filename     string `json:"filename"`
-		Format       string `json:"format"`
-		ResourceType string `json:"resource_type"`
-		Type         string `json:"type"`
-		Bytes        int64  `json:"bytes"`
-		CreatedAt    string `json:"created_at"`
-		SecureURL    string `json:"secure_url"`
-		URL          string `json:"url"`
-		Folder       string `json:"folder"`
-		AssetFolder  string `json:"asset_folder"`
-	}
-
-	appendAsset := func(a cldAsset) {
-		name := path.Base(a.PublicID)
-		if a.Filename != "" {
-			name = a.Filename
-		}
-		if a.Format != "" && !strings.HasSuffix(strings.ToLower(name), "."+strings.ToLower(a.Format)) {
-			name = name + "." + a.Format
-		}
-		dlURL := a.SecureURL
-		if dlURL == "" {
-			dlURL = a.URL
-		}
-		resType := a.ResourceType
-		if resType == "" {
-			resType = "video"
-		}
-		idToken := fmt.Sprintf("%s:%s", resType, a.PublicID)
-		out.Result.Files = append(out.Result.Files, CloudinaryFile{
-			ID:          idToken,
-			FileCode:    idToken,
-			Name:        name,
-			Title:       name,
-			Size:        a.Bytes,
-			Uploaded:    a.CreatedAt,
-			DownloadURL: dlURL,
-			SingleImg:   dlURL,
-			MimeType:    resType,
-			FldID:       targetFolder,
-		})
-	}
-
-	searchEndpoint := fmt.Sprintf("%s/%s/resources/search", c.UploadPrefix, url.PathEscape(c.CloudName))
-	expr := `folder=""`
-	if targetFolder != "" {
-		expr = fmt.Sprintf(`folder=%q OR asset_folder=%q`, targetFolder, targetFolder)
-	}
-	searchPayload, _ := json.Marshal(map[string]any{
-		"expression":  expr,
-		"max_results": 200,
-	})
-	searchedOK := false
-	if sReq, err := http.NewRequestWithContext(ctx, http.MethodPost, searchEndpoint, bytes.NewReader(searchPayload)); err == nil {
-		sReq.SetBasicAuth(c.APIKey, c.APISecret)
-		sReq.Header.Set("Content-Type", "application/json")
-		if sResp, err := c.Client.Do(sReq); err == nil {
-			sBody, _ := io.ReadAll(sResp.Body)
-			sResp.Body.Close()
-			if sResp.StatusCode >= 200 && sResp.StatusCode < 300 {
-				var sRes struct {
-					Resources []cldAsset `json:"resources"`
-				}
-				if json.Unmarshal(sBody, &sRes) == nil {
-					searchedOK = true
-					for _, a := range sRes.Resources {
-						appendAsset(a)
-					}
-				}
-			}
-		}
-	}
-
-	if !searchedOK {
-		for _, rType := range []string{"video", "image", "raw"} {
-			q := url.Values{}
-			q.Set("type", "upload")
-			q.Set("max_results", "100")
-			if targetFolder != "" {
-				q.Set("prefix", targetFolder+"/")
-			}
-			resURL := fmt.Sprintf("%s/%s/resources/%s?%s", c.UploadPrefix, url.PathEscape(c.CloudName), rType, q.Encode())
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, resURL, nil)
-			if err != nil {
-				logger.Errorf("[Cloudinary] CloudinaryManager.ListFolder: http.NewRequestWithContext failed: %v", err)
-				continue
-			}
-			req.SetBasicAuth(c.APIKey, c.APISecret)
-			resp, err := c.Client.Do(req)
-			if err != nil {
-				logger.Errorf("[Cloudinary] CloudinaryManager.ListFolder: c.Client.Do failed: %v", err)
-				continue
-			}
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				var rRes struct {
-					Resources []cldAsset `json:"resources"`
-				}
-				if json.Unmarshal(b, &rRes) == nil {
-					for _, a := range rRes.Resources {
-						appendAsset(a)
-					}
-				}
-			}
-		}
-	}
-
 	logger.Infof("[Cloudinary] Listed folder=%q: Folders=%d Files=%d", targetFolder, len(out.Result.Folders), len(out.Result.Files))
 	return out, nil
 }
@@ -613,149 +464,18 @@ func (c *CloudinaryManager) UploadFileFromFileWithContext(ctx context.Context, f
 		logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: c.validateConfig failed: %v", err)
 		return nil, err
 	}
-	f, err := os.Open(filePath)
+	f, fileSize, fileName, err := openCloudinaryUploadFile(filePath)
 	if err != nil {
-		logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: os.Open failed: %v", err)
-		return nil, fmt.Errorf("failed to open local file: %w", err)
+		return nil, err
 	}
 	defer f.Close()
-
-	stat, err := f.Stat()
-	if err != nil {
-		logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: f.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat local file: %w", err)
-	}
-	fileSize := stat.Size()
-	fileName := filepath.Base(filePath)
-	targetFolder := c.resolveFolder(folderID)
-
 	startTime := time.Now()
-	progressTracker := &progress.HostProgressReader{
-		HostName:   "Cloudinary",
-		Total:      fileSize,
-		StartTime:  startTime,
-		LastReport: startTime,
-		ProgressFn: progressFn,
+	meta := c.newCloudinaryUploadMeta(fileName, c.resolveFolder(folderID), fileSize, startTime, progressFn)
+	lastRespBody, err := c.uploadCloudinaryChunks(ctx, f, meta)
+	if err != nil {
+		return nil, err
 	}
-
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	uniqueUploadID := hex.EncodeToString(rnd[:])
-
-	var lastRespBody []byte
-	totalChunks := int((fileSize + cloudinaryChunkUploadSize - 1) / cloudinaryChunkUploadSize)
-	if totalChunks == 0 {
-		totalChunks = 1
-	}
-
-	endpoint := fmt.Sprintf("%s/%s/auto/upload", c.UploadPrefix, url.PathEscape(c.CloudName))
-	if totalChunks > 1 {
-		endpoint = fmt.Sprintf("%s/%s/auto/upload_chunked", c.UploadPrefix, url.PathEscape(c.CloudName))
-	}
-
-	for chunkIdx := 0; chunkIdx < totalChunks; chunkIdx++ {
-		offset := int64(chunkIdx) * cloudinaryChunkUploadSize
-		chunkLen := fileSize - offset
-		if chunkLen > cloudinaryChunkUploadSize {
-			chunkLen = cloudinaryChunkUploadSize
-		}
-		if chunkLen < 0 {
-			chunkLen = 0
-		}
-
-		ts := strconv.FormatInt(time.Now().Unix(), 10)
-		signParams := map[string]string{
-			"timestamp":       ts,
-			"use_filename":    "true",
-			"unique_filename": "false",
-		}
-		if targetFolder != "" {
-			signParams["folder"] = targetFolder
-		}
-		if c.UploadPreset != "" {
-			signParams["upload_preset"] = c.UploadPreset
-		}
-		sig := computeCloudinarySignature(signParams, c.APISecret)
-
-		var headerBuf bytes.Buffer
-		mw := multipart.NewWriter(&headerBuf)
-		for k, v := range signParams {
-			_ = mw.WriteField(k, v)
-		}
-		_ = mw.WriteField("api_key", c.APIKey)
-		_ = mw.WriteField("signature", sig)
-
-		if _, err := mw.CreateFormFile("file", fileName); err != nil {
-			logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: mw.CreateFormFile failed: %v", err)
-			return nil, err
-		}
-		headerBytes := headerBuf.Bytes()
-		footerBytes := []byte("\r\n--" + mw.Boundary() + "--\r\n")
-		contentLength := int64(len(headerBytes)) + chunkLen + int64(len(footerBytes))
-
-		progressTracker.Reader = io.MultiReader(
-			bytes.NewReader(headerBytes),
-			io.NewSectionReader(f, offset, chunkLen),
-			bytes.NewReader(footerBytes),
-		)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, progressTracker)
-		if err != nil {
-			logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-			return nil, err
-		}
-		req.ContentLength = contentLength
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-		if totalChunks > 1 {
-			req.Header.Set("X-Unique-Upload-Id", uniqueUploadID)
-			req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+chunkLen-1, fileSize))
-		}
-
-		resp, err := c.Client.Do(req)
-		if err != nil {
-			logger.Errorf("[Cloudinary] CloudinaryManager.UploadFileFromFileWithContext: c.Client.Do failed: %v", err)
-			return nil, fmt.Errorf("cloudinary upload request failed: %w", err)
-		}
-		lastRespBody, _ = io.ReadAll(resp.Body)
-		resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("cloudinary upload HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(lastRespBody)))
-		}
-	}
-
-	var upRes struct {
-		PublicID     string `json:"public_id"`
-		ResourceType string `json:"resource_type"`
-		SecureURL    string `json:"secure_url"`
-		URL          string `json:"url"`
-	}
-	_ = json.Unmarshal(lastRespBody, &upRes)
-	shareURL := upRes.SecureURL
-	if shareURL == "" {
-		shareURL = upRes.URL
-	}
-	resType := upRes.ResourceType
-	if resType == "" {
-		resType = "video"
-	}
-	fileCode := fmt.Sprintf("%s:%s", resType, upRes.PublicID)
-
-	if progressFn != nil {
-		elapsed := time.Since(startTime).Seconds()
-		var speed float64
-		if elapsed > 0 {
-			speed = float64(fileSize) / elapsed
-		}
-		progressFn(fileSize, fileSize, speed, 100.0)
-	}
-
-	logger.Infof("[Cloudinary] Upload completed: %s (ID=%s, URL=%s)", fileName, fileCode, shareURL)
-	return map[string]any{
-		"status":   200,
-		"filecode": fileCode,
-		"filename": fileName,
-		"url":      shareURL,
-	}, nil
+	return buildCloudinaryUploadResult(lastRespBody, fileName, fileSize, startTime, progressFn), nil
 }
 
 func revealRcloneSecret(obscured string) string { return obscure.Reveal(obscured) }

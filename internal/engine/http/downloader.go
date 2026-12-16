@@ -405,25 +405,7 @@ func (d *Downloader) snapshotSegmentsLocked(taskID string) []events.HTTPSegment 
 // and Gopeed-style dynamic work-stealing chunk splitting.
 func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer *storage.FileWriter, doneCh chan struct{}) {
 	defer func() {
-		d.mu.Lock()
-		if ch, ok := d.done[task.ID]; !ok || ch == doneCh {
-			delete(d.active, task.ID)
-			delete(d.writers, task.ID)
-			delete(d.done, task.ID)
-			delete(d.taskSegs, task.ID)
-		}
-		d.mu.Unlock()
-
-		if doneCh != nil {
-			select {
-			case <-doneCh:
-			default:
-				close(doneCh)
-			}
-		}
-		if writer != nil {
-			_ = writer.Close()
-		}
+		d.cleanupDownloadState(task.ID, writer, doneCh)
 	}()
 
 	task.Status = events.StatusDownloading
@@ -431,49 +413,90 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 	_ = d.repo.UpdateTask(&startSnap)
 	d.eventBus.Publish(events.Event{Type: events.EventTaskUpdated, Task: &startSnap})
 
-	// If task.URL is a video watch page (Pornhub, XVideos, XNXX, xHamster, SpankBang, RedTube, YouPorn, Tube8, Eporner, etc.),
-	// extract the direct media stream URL and required session headers first.
-	if IsSupportedVideoSiteURL(task.URL) {
-		extracted, exErr := ExtractVideoInfo(ctx, task.URL, task.Headers)
-		if exErr != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			logger.Errorf("[Downloader] Downloader.runDownload: ExtractVideoInfo failed: %v", exErr)
-			d.failTask(task, fmt.Errorf("video extractor failed: %w", exErr))
-			return
-		}
-		if extracted == nil || extracted.BestFormat.URL == "" {
-			d.failTask(task, fmt.Errorf("video extractor found no playable stream for %s", task.URL))
-			return
-		}
-		d.applyExtractedVideoToTask(task, extracted, &writer)
-	}
-
-	// If the resolved URL is an HLS (.m3u8) stream, use the native multi-worker HLS segment downloader.
-	if isHLSURLOrContentType(task.URL, "") {
-		d.downloadHLSStream(ctx, task)
+	meta, handled := d.resolveDownloadTarget(ctx, task, &writer)
+	if handled {
 		return
 	}
 
-	// Inspect remote HTTP server headers (with Content-Disposition & redirect resolution)
-	meta, err := d.probeHTTPMeta(ctx, task.URL, task.Headers)
+	segPtrs, err := d.prepareDownloadStorage(task, meta, &writer)
 	if err != nil {
+		d.failTask(task, err)
+		return
+	}
+
+	if err := d.runSegmentWorkers(ctx, task, segPtrs, writer, meta.SupportsRange); err != nil {
 		if ctx.Err() != nil {
 			return
 		}
-		logger.Errorf("[Downloader] Downloader.runDownload: d.probeHTTPMeta failed: %v", err)
-		d.failTask(task, fmt.Errorf("failed to probe HTTP headers: %w", err))
+		d.failTask(task, err)
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 
-	// If the server returned an HTML webpage instead of a media/binary file, attempt generic video extraction
+	d.finalizeDownloadTask(task, writer)
+}
+
+func (d *Downloader) cleanupDownloadState(taskID string, writer *storage.FileWriter, doneCh chan struct{}) {
+	d.mu.Lock()
+	if ch, ok := d.done[taskID]; !ok || ch == doneCh {
+		delete(d.active, taskID)
+		delete(d.writers, taskID)
+		delete(d.done, taskID)
+		delete(d.taskSegs, taskID)
+	}
+	d.mu.Unlock()
+
+	if doneCh != nil {
+		select {
+		case <-doneCh:
+		default:
+			close(doneCh)
+		}
+	}
+	if writer != nil {
+		_ = writer.Close()
+	}
+}
+
+func (d *Downloader) resolveDownloadTarget(ctx context.Context, task *events.Task, writerPtr **storage.FileWriter) (*ResolveResult, bool) {
+	if IsSupportedVideoSiteURL(task.URL) {
+		extracted, exErr := ExtractVideoInfo(ctx, task.URL, task.Headers)
+		if exErr != nil {
+			if ctx.Err() == nil {
+				logger.Errorf("[Downloader] Downloader.runDownload: ExtractVideoInfo failed: %v", exErr)
+				d.failTask(task, fmt.Errorf("video extractor failed: %w", exErr))
+			}
+			return nil, true
+		}
+		if extracted == nil || extracted.BestFormat.URL == "" {
+			d.failTask(task, fmt.Errorf("video extractor found no playable stream for %s", task.URL))
+			return nil, true
+		}
+		d.applyExtractedVideoToTask(task, extracted, writerPtr)
+	}
+
+	if isHLSURLOrContentType(task.URL, "") {
+		d.downloadHLSStream(ctx, task)
+		return nil, true
+	}
+
+	meta, err := d.probeHTTPMeta(ctx, task.URL, task.Headers)
+	if err != nil {
+		if ctx.Err() == nil {
+			logger.Errorf("[Downloader] Downloader.runDownload: d.probeHTTPMeta failed: %v", err)
+			d.failTask(task, fmt.Errorf("failed to probe HTTP headers: %w", err))
+		}
+		return nil, true
+	}
+
 	if strings.Contains(strings.ToLower(meta.ContentType), "text/html") {
 		if extracted, exErr := ExtractVideoInfo(ctx, task.URL, task.Headers); exErr == nil && extracted != nil && extracted.BestFormat.URL != "" {
-			d.applyExtractedVideoToTask(task, extracted, &writer)
+			d.applyExtractedVideoToTask(task, extracted, writerPtr)
 			if isHLSURLOrContentType(task.URL, "") {
 				d.downloadHLSStream(ctx, task)
-				return
+				return nil, true
 			}
 			if newMeta, mErr := d.probeHTTPMeta(ctx, task.URL, task.Headers); mErr == nil {
 				meta = newMeta
@@ -483,26 +506,18 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 
 	if isHLSURLOrContentType(task.URL, meta.ContentType) || isHLSURLOrContentType(meta.FinalURL, meta.ContentType) {
 		d.downloadHLSStream(ctx, task)
-		return
+		return nil, true
 	}
+	return meta, false
+}
 
+func (d *Downloader) prepareDownloadStorage(task *events.Task, meta *ResolveResult, writerPtr **storage.FileWriter) ([]*events.HTTPSegment, error) {
 	if meta.Size > 0 {
 		atomic.StoreInt64(&task.Size, meta.Size)
 	}
 	task.AcceptRange = meta.SupportsRange
 
-	// If task name was auto-generated or lacked an extension and server returned a better filename, update it
-	if meta.Name != "" && (strings.HasPrefix(task.Name, "download_") || filepath.Ext(task.Name) == "" || strings.EqualFold(filepath.Ext(task.Name), ".php") || strings.EqualFold(filepath.Ext(task.Name), ".html")) {
-		oldDestDir := filepath.Dir(task.Destination)
-		task.Name = meta.Name
-		task.Destination = filepath.Join(oldDestDir, meta.Name)
-		writer = storage.NewFileWriter(task.Destination)
-		d.mu.Lock()
-		d.writers[task.ID] = writer
-		d.mu.Unlock()
-		renameSnap := *task
-		_ = d.repo.UpdateTask(&renameSnap)
-	}
+	d.maybeUpdateTaskDestination(task, meta.Name, writerPtr)
 
 	// Check whether a valid .part file exists BEFORE opening/preallocating so missing/mismatched
 	// .part files never resume from stale SQLite segment offsets into a zero-filled file.
@@ -511,38 +526,18 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 	partValidForResume := partStatErr == nil && !partStat.IsDir() && partStat.Size() > 0 &&
 		(task.Size <= 0 || partStat.Size() == task.Size)
 
+	writer := *writerPtr
 	if err := writer.Open(); err != nil {
 		logger.Errorf("[Downloader] Downloader.runDownload: writer.Open failed: %v", err)
-		d.failTask(task, fmt.Errorf("failed to open storage: %w", err))
-		return
+		return nil, fmt.Errorf("failed to open storage: %w", err)
 	}
-
 	if task.Size > 0 {
 		_ = writer.Preallocate(task.Size)
 	}
 
-	// Load existing segment state only if .part exists and matches; otherwise reset segments cleanly.
-	var dbSegments []events.HTTPSegment
-	if partValidForResume {
-		dbSegments, err = d.repo.GetSegments(task.ID)
-	} else {
-		_ = d.repo.DeleteSegments(task.ID)
-	}
-	if err != nil || len(dbSegments) == 0 {
-		numConns := task.Connections
-		if numConns <= 0 {
-			numConns = DefaultSegmentsPerDownload
-		}
-		if numConns > MaxSegmentsPerDownload {
-			numConns = MaxSegmentsPerDownload
-		}
-		task.Connections = numConns
-		dbSegments = d.createSegments(task.ID, task.Size, meta.SupportsRange, numConns)
-		_ = d.repo.SaveSegments(dbSegments)
-	}
-
+	dbSegments := d.loadOrInitSegments(task, meta.SupportsRange, partValidForResume)
 	segPtrs := make([]*events.HTTPSegment, len(dbSegments))
-	var totalDownloadedBytes int64 = 0
+	var totalDownloadedBytes int64
 	for i := range dbSegments {
 		s := dbSegments[i]
 		segPtrs[i] = &s
@@ -554,9 +549,54 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 	d.mu.Lock()
 	d.taskSegs[task.ID] = segPtrs
 	d.mu.Unlock()
-
 	atomic.StoreInt64(&task.Downloaded, totalDownloadedBytes)
+	return segPtrs, nil
+}
 
+func (d *Downloader) maybeUpdateTaskDestination(task *events.Task, metaName string, writerPtr **storage.FileWriter) {
+	ext := filepath.Ext(task.Name)
+	needsRename := metaName != "" && (strings.HasPrefix(task.Name, "download_") || ext == "" || strings.EqualFold(ext, ".php") || strings.EqualFold(ext, ".html"))
+	if !needsRename {
+		return
+	}
+	oldDestDir := filepath.Dir(task.Destination)
+	task.Name = metaName
+	task.Destination = filepath.Join(oldDestDir, metaName)
+	newWriter := storage.NewFileWriter(task.Destination)
+	*writerPtr = newWriter
+	d.mu.Lock()
+	d.writers[task.ID] = newWriter
+	d.mu.Unlock()
+	renameSnap := *task
+	_ = d.repo.UpdateTask(&renameSnap)
+}
+
+func (d *Downloader) loadOrInitSegments(task *events.Task, supportsRange, partValidForResume bool) []events.HTTPSegment {
+	var dbSegments []events.HTTPSegment
+	var err error
+	if partValidForResume {
+		dbSegments, err = d.repo.GetSegments(task.ID)
+	} else {
+		_ = d.repo.DeleteSegments(task.ID)
+	}
+	if err == nil && len(dbSegments) > 0 {
+		return dbSegments
+	}
+
+	numConns := task.Connections
+	if numConns <= 0 {
+		numConns = DefaultSegmentsPerDownload
+	}
+	if numConns > MaxSegmentsPerDownload {
+		numConns = MaxSegmentsPerDownload
+	}
+	task.Connections = numConns
+	dbSegments = d.createSegments(task.ID, task.Size, supportsRange, numConns)
+	_ = d.repo.SaveSegments(dbSegments)
+	return dbSegments
+}
+
+func (d *Downloader) runSegmentWorkers(ctx context.Context, task *events.Task, segPtrs []*events.HTTPSegment, writer *storage.FileWriter, supportsRange bool) error {
 	var wg sync.WaitGroup
 	errChan := make(chan error, MaxSegmentsPerDownload*2)
 
@@ -564,7 +604,6 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 		if segPtr.Completed {
 			continue
 		}
-
 		wg.Add(1)
 		go func(workerIdx int, initialSeg *events.HTTPSegment) {
 			defer wg.Done()
@@ -579,14 +618,12 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 
 			currSeg := initialSeg
 			for currSeg != nil {
-				if err := d.downloadSegment(ctx, task, currSeg, writer, meta.SupportsRange); err != nil {
+				if err := d.downloadSegment(ctx, task, currSeg, writer, supportsRange); err != nil {
 					logger.Errorf("[Downloader] Downloader.runDownload: d.downloadSegment failed: %v", err)
 					errChan <- err
 					return
 				}
-				// Gopeed-style dynamic work-stealing ("Help Split"):
-				// When this worker finishes its segment, check if another segment still has >= 1 MB left and split it!
-				if meta.SupportsRange {
+				if supportsRange {
 					currSeg = d.trySplitSlowestSegment(task.ID)
 				} else {
 					currSeg = nil
@@ -595,29 +632,20 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 		}(i, segPtr)
 	}
 
-	// Monitor overall progress and save progress ticks to database
 	done := make(chan struct{})
 	go d.progressTicker(ctx, task, done)
-
 	wg.Wait()
 	close(done)
 
 	select {
 	case err := <-errChan:
-		if ctx.Err() != nil {
-			// Cancelled/Paused intentionally
-			return
-		}
-		d.failTask(task, err)
-		return
+		return err
 	default:
+		return nil
 	}
+}
 
-	if ctx.Err() != nil {
-		return
-	}
-
-	// Verify all segments completed
+func (d *Downloader) finalizeDownloadTask(task *events.Task, writer *storage.FileWriter) {
 	d.mu.Lock()
 	finalSegs := d.taskSegs[task.ID]
 	allCompleted := true
@@ -633,13 +661,11 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 	if len(segsSnapshot) > 0 {
 		_ = d.repo.SaveSegments(segsSnapshot)
 	}
-
 	if !allCompleted {
 		d.failTask(task, fmt.Errorf("download ended before all segments completed"))
 		return
 	}
 
-	// Atomically finalize file from .part to final destination
 	if err := writer.Finalize(); err != nil {
 		logger.Errorf("[Downloader] Downloader.runDownload: writer.Finalize failed: %v", err)
 		d.failTask(task, fmt.Errorf("failed to finalize destination file: %w", err))
@@ -671,10 +697,10 @@ func (d *Downloader) runDownload(ctx context.Context, task *events.Task, writer 
 // splits its remaining range in half atomically, and returns the new second-half segment.
 func (d *Downloader) trySplitSlowestSegment(taskID string) *events.HTTPSegment {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 
 	segs := d.taskSegs[taskID]
 	if len(segs) == 0 || len(segs) >= MaxSegmentsPerDownload*2 {
+		d.mu.Unlock()
 		return nil
 	}
 
@@ -696,12 +722,14 @@ func (d *Downloader) trySplitSlowestSegment(taskID string) *events.HTTPSegment {
 
 	// Only split if the remaining range is at least 2 * MinSplitSize so both halves are >= MinSplitSize
 	if candidate == nil || maxRemaining < MinSplitSize*2 {
+		d.mu.Unlock()
 		return nil
 	}
 
 	cur := atomic.LoadInt64(&candidate.CurrentOffset)
 	oldEnd := atomic.LoadInt64(&candidate.EndOffset)
 	if oldEnd-cur < MinSplitSize*2 {
+		d.mu.Unlock()
 		return nil
 	}
 
@@ -721,6 +749,8 @@ func (d *Downloader) trySplitSlowestSegment(taskID string) *events.HTTPSegment {
 
 	d.taskSegs[taskID] = append(segs, newSeg)
 	snapshot := d.snapshotSegmentsLocked(taskID)
+	d.mu.Unlock()
+
 	if d.repo != nil && len(snapshot) > 0 {
 		_ = d.repo.SaveSegments(snapshot)
 	}
@@ -1024,183 +1054,233 @@ func (d *Downloader) downloadSegment(ctx context.Context, task *events.Task, seg
 	buf := *bufPtr
 
 	backoff := InitialBackoff
-
 	for attempt := 0; attempt <= MaxRetries; attempt++ {
-		curOffset := atomic.LoadInt64(&seg.CurrentOffset)
-		endOffset := atomic.LoadInt64(&seg.EndOffset)
-		if curOffset >= endOffset && endOffset > 0 {
-			seg.Completed = true
-			return nil
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, task.URL, nil)
+		resp, done, err := d.openSegmentResponse(ctx, task, seg, supportsRange, attempt, &backoff)
 		if err != nil {
-			logger.Errorf("[Downloader] Downloader.downloadSegment: http.NewRequestWithContext failed: %v", err)
 			return err
 		}
-		applyRequestHeaders(req, task.Headers)
-
-		if supportsRange && endOffset > 0 {
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", curOffset, endOffset-1))
-		}
-
-		resp, err := d.httpClient.Do(req)
-		if err != nil {
-			if attempt == MaxRetries {
-				return err
-			}
-			logger.Warnf("Segment %s request failed: %v (attempt %d/%d)", seg.ID, err, attempt+1, MaxRetries)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(backoff):
-			}
-			backoff *= 2
-			if backoff > MaxBackoff {
-				backoff = MaxBackoff
-			}
-			continue
-		}
-
-		if isTransientHTTPStatus(resp.StatusCode) {
-			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
-			status := resp.Status
-			statusCode := resp.StatusCode
-			resp.Body.Close()
-
-			if attempt == MaxRetries {
-				return fmt.Errorf("unexpected http status: %s", status)
-			}
-
-			waitTime := backoff
-			if retryAfter > 0 {
-				waitTime = retryAfter
-			}
-			logger.Warnf("Segment %s received http status %d, retrying in %v (attempt %d/%d)", seg.ID, statusCode, waitTime, attempt+1, MaxRetries)
-
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(waitTime):
-			}
-			backoff *= 2
-			if backoff > MaxBackoff {
-				backoff = MaxBackoff
-			}
-			continue
-		}
-
-		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-			resp.Body.Close()
-			return fmt.Errorf("unexpected http status: %s", resp.Status)
-		}
-
-		// Server returned 200 OK (full content stream instead of range 206 Partial Content).
-		if resp.StatusCode == http.StatusOK {
-			if seg.StartOffset > 0 {
-				resp.Body.Close()
-				return fmt.Errorf("server returned 200 OK instead of 206 Partial Content for range segment %s (start=%d)", seg.ID, seg.StartOffset)
-			}
-			cur := atomic.LoadInt64(&seg.CurrentOffset)
-			if cur > seg.StartOffset {
-				logger.Warnf("Server returned 200 OK (range resume unsupported). Resetting segment %s offset to %d", seg.ID, seg.StartOffset)
-				atomic.AddInt64(&task.Downloaded, -(cur - seg.StartOffset))
-				atomic.StoreInt64(&seg.CurrentOffset, seg.StartOffset)
-			}
-			if resp.ContentLength > 0 && atomic.LoadInt64(&task.Size) <= 0 {
-				atomic.StoreInt64(&task.Size, resp.ContentLength)
-				atomic.StoreInt64(&seg.EndOffset, resp.ContentLength)
-			}
-		}
-
-		var readErr error
-		for {
-			select {
-			case <-ctx.Done():
-				resp.Body.Close()
-				return ctx.Err()
-			default:
-			}
-
-			cur := atomic.LoadInt64(&seg.CurrentOffset)
-			dynEnd := atomic.LoadInt64(&seg.EndOffset)
-			if dynEnd > 0 && cur >= dynEnd {
-				break
-			}
-
-			n, err := resp.Body.Read(buf)
-			if n > 0 {
-				// Clamp n if dynamic work-stealing shortened seg.EndOffset
-				dynEnd = atomic.LoadInt64(&seg.EndOffset)
-				if dynEnd > 0 && cur+int64(n) > dynEnd {
-					n = int(dynEnd - cur)
-				}
-
-				if n > 0 {
-					if limErr := d.limiter.WaitDownload(ctx, task.ID, n); limErr != nil {
-						logger.Errorf("[Downloader] Downloader.downloadSegment: d.limiter.WaitDownload failed: %v", limErr)
-						resp.Body.Close()
-						return limErr
-					}
-
-					if _, writeErr := writer.WriteAt(buf[:n], cur); writeErr != nil {
-						logger.Errorf("[Downloader] Downloader.downloadSegment: writer.WriteAt failed: %v", writeErr)
-						resp.Body.Close()
-						return fmt.Errorf("file write error at offset %d: %w", cur, writeErr)
-					}
-
-					atomic.AddInt64(&seg.CurrentOffset, int64(n))
-					atomic.AddInt64(&task.Downloaded, int64(n))
-				}
-			}
-
-			if err != nil {
-				if err != io.EOF {
-					logger.Errorf("[Downloader] Downloader.downloadSegment error: %v", err)
-				}
-				readErr = err
-				break
-			}
-
-			if dynEnd > 0 && atomic.LoadInt64(&seg.CurrentOffset) >= dynEnd {
-				break
-			}
-		}
-		resp.Body.Close()
-
-		curAfter := atomic.LoadInt64(&seg.CurrentOffset)
-		endAfter := atomic.LoadInt64(&seg.EndOffset)
-		reachedExpectedEnd := endAfter > 0 && curAfter >= endAfter
-		// Only treat io.EOF as complete when total length is unknown (endAfter <= 0) or all expected bytes arrived.
-		if reachedExpectedEnd || (endAfter <= 0 && (readErr == nil || readErr == io.EOF)) || (readErr == nil && endAfter <= 0) {
-			d.mu.Lock()
-			seg.Completed = true
-			d.mu.Unlock()
-			if atomic.LoadInt64(&task.Size) <= 0 {
-				atomic.StoreInt64(&task.Size, curAfter)
-			}
+		if done {
 			return nil
 		}
-		if readErr == nil || readErr == io.EOF {
-			readErr = io.ErrUnexpectedEOF
+		if resp == nil {
+			continue
 		}
 
-		d.mu.Lock()
-		seg.RetryCount++
-		d.mu.Unlock()
-		logger.Warnf("Segment %s body read error at offset %d/%d: %v (attempt %d/%d)", seg.ID, curAfter, endAfter, readErr, attempt+1, MaxRetries)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(backoff):
+		if err := handleSegmentFullOKResponse(task, seg, resp); err != nil {
+			resp.Body.Close()
+			return err
 		}
-		backoff *= 2
-		if backoff > MaxBackoff {
-			backoff = MaxBackoff
+
+		readErr := d.streamSegmentBody(ctx, task, seg, resp, writer, buf)
+		resp.Body.Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		completed, err := d.completeOrRetrySegment(ctx, task, seg, readErr, attempt, &backoff)
+		if err != nil {
+			return err
+		}
+		if completed {
+			return nil
 		}
 	}
 
 	return fmt.Errorf("download segment %s failed after maximum retries", seg.ID)
+}
+
+func (d *Downloader) openSegmentResponse(
+	ctx context.Context,
+	task *events.Task,
+	seg *events.HTTPSegment,
+	supportsRange bool,
+	attempt int,
+	backoff *time.Duration,
+) (*http.Response, bool, error) {
+	curOffset := atomic.LoadInt64(&seg.CurrentOffset)
+	endOffset := atomic.LoadInt64(&seg.EndOffset)
+	if curOffset >= endOffset && endOffset > 0 {
+		d.mu.Lock()
+		seg.Completed = true
+		d.mu.Unlock()
+		return nil, true, nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, task.URL, nil)
+	if err != nil {
+		logger.Errorf("[Downloader] Downloader.downloadSegment: http.NewRequestWithContext failed: %v", err)
+		return nil, false, err
+	}
+	applyRequestHeaders(req, task.Headers)
+	if supportsRange && endOffset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", curOffset, endOffset-1))
+	}
+
+	resp, err := d.httpClient.Do(req)
+	if err != nil {
+		if attempt == MaxRetries {
+			return nil, false, err
+		}
+		logger.Warnf("Segment %s request failed: %v (attempt %d/%d)", seg.ID, err, attempt+1, MaxRetries)
+		if waitErr := sleepSegmentBackoff(ctx, *backoff); waitErr != nil {
+			return nil, false, waitErr
+		}
+		*backoff = nextSegmentBackoff(*backoff)
+		return nil, false, nil
+	}
+
+	if isTransientHTTPStatus(resp.StatusCode) {
+		retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+		status, statusCode := resp.Status, resp.StatusCode
+		resp.Body.Close()
+		if attempt == MaxRetries {
+			return nil, false, fmt.Errorf("unexpected http status: %s", status)
+		}
+		waitTime := *backoff
+		if retryAfter > 0 {
+			waitTime = retryAfter
+		}
+		logger.Warnf("Segment %s received http status %d, retrying in %v (attempt %d/%d)", seg.ID, statusCode, waitTime, attempt+1, MaxRetries)
+		if waitErr := sleepSegmentBackoff(ctx, waitTime); waitErr != nil {
+			return nil, false, waitErr
+		}
+		*backoff = nextSegmentBackoff(*backoff)
+		return nil, false, nil
+	}
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		resp.Body.Close()
+		return nil, false, fmt.Errorf("unexpected http status: %s", resp.Status)
+	}
+	return resp, false, nil
+}
+
+func handleSegmentFullOKResponse(task *events.Task, seg *events.HTTPSegment, resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	if seg.StartOffset > 0 {
+		return fmt.Errorf("server returned 200 OK instead of 206 Partial Content for range segment %s (start=%d)", seg.ID, seg.StartOffset)
+	}
+	cur := atomic.LoadInt64(&seg.CurrentOffset)
+	if cur > seg.StartOffset {
+		logger.Warnf("Server returned 200 OK (range resume unsupported). Resetting segment %s offset to %d", seg.ID, seg.StartOffset)
+		atomic.AddInt64(&task.Downloaded, -(cur - seg.StartOffset))
+		atomic.StoreInt64(&seg.CurrentOffset, seg.StartOffset)
+	}
+	if resp.ContentLength > 0 && atomic.LoadInt64(&task.Size) <= 0 {
+		atomic.StoreInt64(&task.Size, resp.ContentLength)
+		atomic.StoreInt64(&seg.EndOffset, resp.ContentLength)
+	}
+	return nil
+}
+
+func (d *Downloader) streamSegmentBody(
+	ctx context.Context,
+	task *events.Task,
+	seg *events.HTTPSegment,
+	resp *http.Response,
+	writer *storage.FileWriter,
+	buf []byte,
+) error {
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		cur := atomic.LoadInt64(&seg.CurrentOffset)
+		dynEnd := atomic.LoadInt64(&seg.EndOffset)
+		if dynEnd > 0 && cur >= dynEnd {
+			return nil
+		}
+
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			// Clamp n if dynamic work-stealing shortened seg.EndOffset
+			dynEnd = atomic.LoadInt64(&seg.EndOffset)
+			if dynEnd > 0 && cur+int64(n) > dynEnd {
+				n = int(dynEnd - cur)
+			}
+			if n > 0 {
+				if limErr := d.limiter.WaitDownload(ctx, task.ID, n); limErr != nil {
+					logger.Errorf("[Downloader] Downloader.downloadSegment: d.limiter.WaitDownload failed: %v", limErr)
+					return limErr
+				}
+				if _, writeErr := writer.WriteAt(buf[:n], cur); writeErr != nil {
+					logger.Errorf("[Downloader] Downloader.downloadSegment: writer.WriteAt failed: %v", writeErr)
+					return fmt.Errorf("file write error at offset %d: %w", cur, writeErr)
+				}
+				atomic.AddInt64(&seg.CurrentOffset, int64(n))
+				atomic.AddInt64(&task.Downloaded, int64(n))
+			}
+		}
+
+		if err != nil {
+			if err != io.EOF {
+				logger.Errorf("[Downloader] Downloader.downloadSegment error: %v", err)
+			}
+			return err
+		}
+		if dynEnd > 0 && atomic.LoadInt64(&seg.CurrentOffset) >= dynEnd {
+			return nil
+		}
+	}
+}
+
+func (d *Downloader) completeOrRetrySegment(
+	ctx context.Context,
+	task *events.Task,
+	seg *events.HTTPSegment,
+	readErr error,
+	attempt int,
+	backoff *time.Duration,
+) (bool, error) {
+	if errors.Is(readErr, context.Canceled) || errors.Is(readErr, context.DeadlineExceeded) {
+		return false, readErr
+	}
+
+	curAfter := atomic.LoadInt64(&seg.CurrentOffset)
+	endAfter := atomic.LoadInt64(&seg.EndOffset)
+	reachedExpectedEnd := endAfter > 0 && curAfter >= endAfter
+	// Only treat io.EOF as complete when total length is unknown (endAfter <= 0) or all expected bytes arrived.
+	if reachedExpectedEnd || (endAfter <= 0 && (readErr == nil || readErr == io.EOF)) {
+		d.mu.Lock()
+		seg.Completed = true
+		d.mu.Unlock()
+		if atomic.LoadInt64(&task.Size) <= 0 {
+			atomic.StoreInt64(&task.Size, curAfter)
+		}
+		return true, nil
+	}
+	if readErr == nil || readErr == io.EOF {
+		readErr = io.ErrUnexpectedEOF
+	}
+
+	d.mu.Lock()
+	seg.RetryCount++
+	d.mu.Unlock()
+	logger.Warnf("Segment %s body read error at offset %d/%d: %v (attempt %d/%d)", seg.ID, curAfter, endAfter, readErr, attempt+1, MaxRetries)
+	if waitErr := sleepSegmentBackoff(ctx, *backoff); waitErr != nil {
+		return false, waitErr
+	}
+	*backoff = nextSegmentBackoff(*backoff)
+	return false, nil
+}
+
+func sleepSegmentBackoff(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
+}
+
+func nextSegmentBackoff(backoff time.Duration) time.Duration {
+	backoff *= 2
+	if backoff > MaxBackoff {
+		return MaxBackoff
+	}
+	return backoff
 }
 
 // progressTicker periodically calculates smoothed speed and updates progress telemetry.

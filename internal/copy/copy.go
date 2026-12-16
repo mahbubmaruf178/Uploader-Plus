@@ -103,95 +103,107 @@ func CopyOrMoveFileBetweenHosts(ctx context.Context, req CopyFileRequest, progre
 		logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: normalizeCopyRequest failed: %v", err)
 		return nil, err
 	}
-
-	// 0. Direct Local File -> Host File Upload to any folder
 	if strings.EqualFold(req.SrcHostname, "local") {
-		localPath := req.FileID
-		if !filepath.IsAbs(localPath) {
-			localPath = filepath.Join(config.GetDownloadDir(), req.FileID)
-		}
-		fi, err := os.Stat(localPath)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: os.Stat failed: %v", err)
-			altPath := filepath.Join(config.GetDownloadDir(), filepath.Base(localPath))
-			if altFi, altErr := os.Stat(altPath); altErr == nil {
-				localPath = altPath
-				fi = altFi
-			} else {
-				logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: os.Stat failed: %v", altErr)
-				return nil, fmt.Errorf("local file not found: %s", req.FileID)
-			}
-		}
-		if fi.IsDir() {
-			return nil, fmt.Errorf("cannot copy folder directly: %s", req.FileID)
-		}
-
-		logger.Infof("[LocalToHostCopy] Transferring local file %q (%d bytes) to %s:%s (folder=%q)",
-			localPath, fi.Size(), req.DstHostname, req.DstTitle, req.DstFolderID)
-
-		uploadRes, err := uploadTempFileToDestination(ctx, req.DstHostname, req.DstTitle, localPath, req.DstFolderID, progressCb)
-		if err != nil {
-			logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: uploadTempFileToDestination failed: %v", err)
-			return nil, fmt.Errorf("failed to upload local file to %s: %w", req.DstHostname, err)
-		}
-
-		if req.Mode == "cut" || req.Mode == "move" {
-			if err := os.Remove(localPath); err != nil {
-				logger.Warnf("[LocalToHostCopy] File uploaded to %s, but deleting local file %s failed: %v", req.DstHostname, localPath, err)
-				uploadRes = &CopyMoveWarningResult{
-					Result:              uploadRes,
-					SourceDeleteWarning: err.Error(),
-				}
-			}
-		}
-		cache.InvalidateHostAccountCache(req.DstHostname, req.DstTitle)
-		if progressCb != nil {
-			progressCb(fi.Size(), fi.Size(), 0, 100)
-		}
-		return uploadRes, nil
+		return copyLocalFileToHost(ctx, req, progressCb)
 	}
-
 	sameAccount := req.SrcHostname == req.DstHostname && strings.EqualFold(req.SrcTitle, req.DstTitle)
-
-	// 1. Try native server-side copy/move when supported
 	if sameAccount || (req.SrcHostname == "doodstream" && req.DstHostname == "doodstream") {
-		if res, handled, err := tryServerSideCopyOrMove(ctx, req, sameAccount); handled {
-			if err == nil {
-				cache.InvalidateHostAccountCache(req.DstHostname, req.DstTitle)
-				if req.Mode == "cut" || req.Mode == "move" {
-					cache.InvalidateHostAccountCache(req.SrcHostname, req.SrcTitle)
-				}
-				if progressCb != nil {
-					progressCb(100, 100, 0, 100)
-				}
-			}
+		if res, handled, err := handleServerSideCopyOrMove(ctx, req, sameAccount, progressCb); handled {
 			return res, err
 		}
 	}
-
-	// 1.5 Fail fast if the source host does not allow direct file download/copy
 	if err := checkSourceDownloadSupported(req.SrcHostname); err != nil {
 		return nil, err
 	}
-
-	// 2. Direct Streaming Cloud-to-Cloud Copy (zero disk writes via io.Pipe)
-	// Only attempt when both source and destination support direct HTTP/pipe streaming
-	// (avoids opening a wasted source download stream and false error logs for hosts like MEGA).
 	if SupportsZeroDiskStreamUpload(req.DstHostname) && !strings.EqualFold(req.SrcHostname, "mega") {
-		if res, err := StreamCrossHostCopy(ctx, req, progressCb); err == nil {
-			if progressCb != nil {
-				progressCb(100, 100, 0, 100)
-			}
-			return res, nil
-		} else {
-			if errors.Is(err, ErrHostDownloadNotSupported) || errors.Is(err, ErrHTMLOrErrorPayload) {
-				return nil, err
-			}
-			logger.Infof("[CrossHostCopy] Direct streaming bridge skipped or failed (%v); falling back to disk-buffered transfer", err)
+		if res, handled, err := handleStreamCrossHostCopy(ctx, req, progressCb); handled {
+			return res, err
 		}
 	}
+	return copyViaDiskBuffer(ctx, req, progressCb)
+}
 
-	// 3. Fallback Disk-Buffered Bridge: Download from Source Host -> Temp File -> Upload to Destination Host
+func resolveLocalSourceFile(fileID string) (string, os.FileInfo, error) {
+	localPath := fileID
+	if !filepath.IsAbs(localPath) {
+		localPath = filepath.Join(config.GetDownloadDir(), fileID)
+	}
+	fi, err := os.Stat(localPath)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: os.Stat failed: %v", err)
+		altPath := filepath.Join(config.GetDownloadDir(), filepath.Base(localPath))
+		altFi, altErr := os.Stat(altPath)
+		if altErr != nil {
+			logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: os.Stat failed: %v", altErr)
+			return "", nil, fmt.Errorf("local file not found: %s", fileID)
+		}
+		localPath, fi = altPath, altFi
+	}
+	if fi.IsDir() {
+		return "", nil, fmt.Errorf("cannot copy folder directly: %s", fileID)
+	}
+	return localPath, fi, nil
+}
+
+func copyLocalFileToHost(ctx context.Context, req CopyFileRequest, progressCb host_regiester.HostUploadProgressFunc) (any, error) {
+	localPath, fi, err := resolveLocalSourceFile(req.FileID)
+	if err != nil {
+		return nil, err
+	}
+	logger.Infof("[LocalToHostCopy] Transferring local file %q (%d bytes) to %s:%s (folder=%q)",
+		localPath, fi.Size(), req.DstHostname, req.DstTitle, req.DstFolderID)
+
+	uploadRes, err := uploadTempFileToDestination(ctx, req.DstHostname, req.DstTitle, localPath, req.DstFolderID, progressCb)
+	if err != nil {
+		logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: uploadTempFileToDestination failed: %v", err)
+		return nil, fmt.Errorf("failed to upload local file to %s: %w", req.DstHostname, err)
+	}
+	if req.Mode == "cut" || req.Mode == "move" {
+		if rmErr := os.Remove(localPath); rmErr != nil {
+			logger.Warnf("[LocalToHostCopy] File uploaded to %s, but deleting local file %s failed: %v", req.DstHostname, localPath, rmErr)
+			uploadRes = &CopyMoveWarningResult{Result: uploadRes, SourceDeleteWarning: rmErr.Error()}
+		}
+	}
+	cache.InvalidateHostAccountCache(req.DstHostname, req.DstTitle)
+	if progressCb != nil {
+		progressCb(fi.Size(), fi.Size(), 0, 100)
+	}
+	return uploadRes, nil
+}
+
+func handleServerSideCopyOrMove(ctx context.Context, req CopyFileRequest, sameAccount bool, progressCb host_regiester.HostUploadProgressFunc) (any, bool, error) {
+	res, handled, err := tryServerSideCopyOrMove(ctx, req, sameAccount)
+	if !handled {
+		return nil, false, nil
+	}
+	if err == nil {
+		cache.InvalidateHostAccountCache(req.DstHostname, req.DstTitle)
+		if req.Mode == "cut" || req.Mode == "move" {
+			cache.InvalidateHostAccountCache(req.SrcHostname, req.SrcTitle)
+		}
+		if progressCb != nil {
+			progressCb(100, 100, 0, 100)
+		}
+	}
+	return res, true, err
+}
+
+func handleStreamCrossHostCopy(ctx context.Context, req CopyFileRequest, progressCb host_regiester.HostUploadProgressFunc) (any, bool, error) {
+	res, err := StreamCrossHostCopy(ctx, req, progressCb)
+	if err == nil {
+		if progressCb != nil {
+			progressCb(100, 100, 0, 100)
+		}
+		return res, true, nil
+	}
+	if errors.Is(err, ErrHostDownloadNotSupported) || errors.Is(err, ErrHTMLOrErrorPayload) {
+		return nil, true, err
+	}
+	logger.Infof("[CrossHostCopy] Direct streaming bridge skipped or failed (%v); falling back to disk-buffered transfer", err)
+	return nil, false, nil
+}
+
+func copyViaDiskBuffer(ctx context.Context, req CopyFileRequest, progressCb host_regiester.HostUploadProgressFunc) (any, error) {
 	logger.Infof("[CrossHostCopy] Bridging %s (%s:%s) file=%q (%s) -> %s:%s (folder=%q) via disk buffer",
 		strings.ToUpper(req.Mode), req.SrcHostname, req.SrcTitle, req.FileName, req.FileID, req.DstHostname, req.DstTitle, req.DstFolderID)
 
@@ -202,28 +214,24 @@ func CopyOrMoveFileBetweenHosts(ctx context.Context, req CopyFileRequest, progre
 	}
 	defer os.RemoveAll(tmpDir)
 
-	safeName := sanitizeTempFileName(req.FileName)
-	tmpFilePath := filepath.Join(tmpDir, safeName)
-
-	// Phase 1: Download from source host (0..50% overall transfer progress)
+	tmpFilePath := filepath.Join(tmpDir, sanitizeTempFileName(req.FileName))
 	if err := DownloadHostFileToPath(ctx, req, tmpFilePath, makeDownloadProgressMapper(progressCb)); err != nil {
 		logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: DownloadHostFileToPath failed: %v", err)
 		return nil, fmt.Errorf("failed to download source file from %s: %w", req.SrcHostname, err)
 	}
-
 	fi, statErr := os.Stat(tmpFilePath)
 	if statErr != nil || fi.Size() == 0 {
 		return nil, fmt.Errorf("%w from %s", ErrDownloadedFileEmpty, req.SrcHostname)
 	}
-
-	// Phase 2: Upload to destination host (50..100% overall transfer progress)
 	uploadRes, err := uploadTempFileToDestination(ctx, req.DstHostname, req.DstTitle, tmpFilePath, req.DstFolderID, makeUploadProgressMapper(progressCb))
 	if err != nil {
 		logger.Errorf("[CrossHostCopy] CopyOrMoveFileBetweenHosts: uploadTempFileToDestination failed: %v", err)
 		return nil, fmt.Errorf("failed to upload file to %s: %w", req.DstHostname, err)
 	}
+	return finalizeDiskBufferedCopy(req, uploadRes, fi.Size(), progressCb), nil
+}
 
-	// Phase 3: If mode is "cut" / "move", delete the source file from the source host
+func finalizeDiskBufferedCopy(req CopyFileRequest, uploadRes any, fileSize int64, progressCb host_regiester.HostUploadProgressFunc) any {
 	if req.Mode == "cut" || req.Mode == "move" {
 		if delErr := deleteSourceFileAfterMove(req.SrcHostname, req.SrcTitle, req.FileID); delErr != nil {
 			logger.Warnf("[CrossHostCopy] File uploaded to %s, but deleting source file %s on %s failed: %v",
@@ -236,9 +244,8 @@ func CopyOrMoveFileBetweenHosts(ctx context.Context, req CopyFileRequest, progre
 		cache.InvalidateHostAccountCache(req.SrcHostname, req.SrcTitle)
 	}
 	cache.InvalidateHostAccountCache(req.DstHostname, req.DstTitle)
-
 	if progressCb != nil {
-		progressCb(fi.Size(), fi.Size(), 0, 100)
+		progressCb(fileSize, fileSize, 0, 100)
 	}
-	return uploadRes, nil
+	return uploadRes
 }

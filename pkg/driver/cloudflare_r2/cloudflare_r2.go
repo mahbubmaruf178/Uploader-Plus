@@ -519,53 +519,40 @@ func (r *CloudflareR2Manager) ListDirectory(folderID string) (map[string]any, er
 	return r.ListDirectoryPage(folderID, "")
 }
 
-// ListDirectoryPage lists a single page of folders and files inside a Cloudflare R2 / S3-compatible bucket/prefix.
-func (r *CloudflareR2Manager) ListDirectoryPage(folderID, pageToken string) (map[string]any, error) {
-	if err := r.validateConfig(); err != nil {
-		logger.Errorf("[CloudflareR2] CloudflareR2Manager.ListDirectoryPage: r.validateConfig failed: %v", err)
+func buildR2DirectoryResponse(folders, files []map[string]any, nextToken string, hasMore bool) map[string]any {
+	return map[string]any{
+		"status": 200,
+		"pagination": config.PaginationMeta{
+			NextToken: nextToken,
+			HasMore:   hasMore,
+			Total:     len(folders) + len(files),
+		},
+		"result": map[string]any{
+			"folders": folders,
+			"files":   files,
+		},
+	}
+}
+
+func (r *CloudflareR2Manager) listRootBucketsResponse(ctx context.Context) (map[string]any, error) {
+	bucketNames, err := r.listBuckets(ctx)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.ListDirectoryPage: r.listBuckets failed: %v", err)
 		return nil, err
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-
-	bucket, prefix := r.resolveLocation(folderID)
-	folders := make([]map[string]any, 0)
-	files := make([]map[string]any, 0)
-
-	// If no bucket is resolved yet, list all buckets in the account as top-level folders
-	if bucket == "" {
-		bucketNames, err := r.listBuckets(ctx)
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.ListDirectoryPage: r.listBuckets failed: %v", err)
-			return nil, err
-		}
-		for _, bName := range bucketNames {
-			folders = append(folders, map[string]any{
-				"id":     bName,
-				"fld_id": bName,
-				"name":   bName,
-				"code":   bName,
-			})
-		}
-		return map[string]any{
-			"status": 200,
-			"pagination": config.PaginationMeta{
-				HasMore: false,
-				Total:   len(folders),
-			},
-			"result": map[string]any{
-				"folders": folders,
-				"files":   files,
-			},
-		}, nil
+	folders := make([]map[string]any, 0, len(bucketNames))
+	for _, bName := range bucketNames {
+		folders = append(folders, map[string]any{
+			"id":     bName,
+			"fld_id": bName,
+			"name":   bName,
+			"code":   bName,
+		})
 	}
+	return buildR2DirectoryResponse(folders, make([]map[string]any, 0), "", false), nil
+}
 
-	normPrefix := strings.Trim(prefix, "/")
-	if normPrefix != "" {
-		normPrefix += "/"
-	}
-
+func (r *CloudflareR2Manager) buildR2ListObjectsURL(bucket, normPrefix, pageToken string) string {
 	q := url.Values{}
 	q.Set("list-type", "2")
 	q.Set("delimiter", "/")
@@ -576,15 +563,17 @@ func (r *CloudflareR2Manager) ListDirectoryPage(folderID, pageToken string) (map
 	if cleanToken := strings.TrimSpace(pageToken); cleanToken != "" {
 		q.Set("continuation-token", cleanToken)
 	}
+	return fmt.Sprintf("%s/%s?%s", r.Endpoint, url.PathEscape(bucket), q.Encode())
+}
 
-	listURL := fmt.Sprintf("%s/%s?%s", r.Endpoint, url.PathEscape(bucket), q.Encode())
+func (r *CloudflareR2Manager) fetchR2ListObjectsV2(ctx context.Context, bucket, normPrefix, pageToken string) (*r2ListBucketResultV2, error) {
+	listURL := r.buildR2ListObjectsURL(bucket, normPrefix, pageToken)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 	if err != nil {
 		logger.Errorf("[CloudflareR2] CloudflareR2Manager.ListDirectoryPage: http.NewRequestWithContext failed: %v", err)
 		return nil, err
 	}
 	r.signR2Request(req, sha256Hex(nil))
-
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -592,40 +581,42 @@ func (r *CloudflareR2Manager) ListDirectoryPage(folderID, pageToken string) (map
 		return nil, fmt.Errorf("cloudflare_r2 ListObjectsV2 failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("cloudflare_r2 ListObjectsV2 error (%d): %s", resp.StatusCode, string(body))
 	}
-
 	var parsed r2ListBucketResultV2
 	if err := xml.Unmarshal(body, &parsed); err != nil {
 		logger.Errorf("[CloudflareR2] CloudflareR2Manager.ListDirectoryPage: xml.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("failed to parse ListObjectsV2 XML: %w", err)
 	}
+	return &parsed, nil
+}
 
-	seenFolders := make(map[string]bool)
+func (r *CloudflareR2Manager) collectR2Folders(bucket string, parsed *r2ListBucketResultV2) []map[string]any {
+	folders := make([]map[string]any, 0)
+	seen := make(map[string]bool)
 	for _, cp := range parsed.CommonPrefixes {
 		subPrefix := strings.Trim(cp.Prefix, "/")
 		if subPrefix == "" {
 			continue
 		}
-		folderName := path.Base(subPrefix)
 		fullID := bucket + "/" + subPrefix
 		if r.DefaultBucket != "" {
 			fullID = subPrefix
 		}
-		if !seenFolders[fullID] {
-			seenFolders[fullID] = true
+		if !seen[fullID] {
+			seen[fullID] = true
 			folders = append(folders, map[string]any{
-				"id":     fullID,
-				"fld_id": fullID,
-				"name":   folderName,
-				"code":   fullID,
+				"id": fullID, "fld_id": fullID, "name": path.Base(subPrefix), "code": fullID,
 			})
 		}
 	}
+	return folders
+}
 
+func (r *CloudflareR2Manager) collectR2Files(bucket, normPrefix string, parsed *r2ListBucketResultV2) []map[string]any {
+	files := make([]map[string]any, 0)
 	for _, obj := range parsed.Contents {
 		if obj.Key == normPrefix || strings.HasSuffix(obj.Key, "/") {
 			continue
@@ -636,29 +627,38 @@ func (r *CloudflareR2Manager) ListDirectoryPage(folderID, pageToken string) (map
 			fullID = obj.Key
 		}
 		files = append(files, map[string]any{
-			"file_code":    fullID,
-			"id":           fullID,
-			"title":        fileName,
-			"name":         fileName,
-			"size":         obj.Size,
-			"uploaded":     obj.LastModified,
+			"file_code": fullID, "id": fullID, "title": fileName, "name": fileName,
+			"size": obj.Size, "uploaded": obj.LastModified,
 			"download_url": r.presignR2GetURL(bucket, obj.Key, 7*24*time.Hour),
 		})
 	}
+	return files
+}
 
+// ListDirectoryPage lists a single page of folders and files inside a Cloudflare R2 / S3-compatible bucket/prefix.
+func (r *CloudflareR2Manager) ListDirectoryPage(folderID, pageToken string) (map[string]any, error) {
+	if err := r.validateConfig(); err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.ListDirectoryPage: r.validateConfig failed: %v", err)
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	bucket, prefix := r.resolveLocation(folderID)
+	if bucket == "" {
+		return r.listRootBucketsResponse(ctx)
+	}
+	normPrefix := strings.Trim(prefix, "/")
+	if normPrefix != "" {
+		normPrefix += "/"
+	}
+	parsed, err := r.fetchR2ListObjectsV2(ctx, bucket, normPrefix, pageToken)
+	if err != nil {
+		return nil, err
+	}
+	folders := r.collectR2Folders(bucket, parsed)
+	files := r.collectR2Files(bucket, normPrefix, parsed)
 	nextTok := strings.TrimSpace(parsed.NextContinuationToken)
-	return map[string]any{
-		"status": 200,
-		"pagination": config.PaginationMeta{
-			NextToken: nextTok,
-			HasMore:   parsed.IsTruncated && nextTok != "",
-			Total:     len(folders) + len(files),
-		},
-		"result": map[string]any{
-			"folders": folders,
-			"files":   files,
-		},
-	}, nil
+	return buildR2DirectoryResponse(folders, files, nextTok, parsed.IsTruncated && nextTok != ""), nil
 }
 
 func (r *CloudflareR2Manager) GetFiles(folderID string) (any, error) {
@@ -1058,25 +1058,12 @@ func (r *CloudflareR2Manager) UploadFileFromFileWithContext(ctx context.Context,
 	fileSize := stat.Size()
 	fileName := filepath.Base(filePath)
 
-	bucket, prefix := r.resolveLocation(folderID)
-	if bucket == "" {
-		// If no bucket was specified in RootFolderID or folderID, try discovering the first bucket in the account
-		buckets, bErr := r.listBuckets(ctx)
-		if bErr == nil && len(buckets) > 0 {
-			bucket = buckets[0]
-		} else {
-			return nil, fmt.Errorf("cloudflare_r2 bucket name is required: set a Bucket Name in Host Manager (Root Folder / Bucket) or select a bucket folder")
-		}
-	}
-
-	objectKey := fileName
-	if prefix != "" {
-		objectKey = strings.Trim(prefix, "/") + "/" + fileName
+	bucket, objectKey, baseObjectURL, err := r.resolveR2UploadTarget(ctx, folderID, fileName)
+	if err != nil {
+		return nil, err
 	}
 
 	mimeType := RcloneMimeType(fileName)
-
-	baseObjectURL := fmt.Sprintf("%s/%s/%s", r.Endpoint, url.PathEscape(bucket), escapeS3KeyPath(objectKey))
 	startTime := time.Now()
 	progressTracker := &progress.HostProgressReader{
 		HostName:   "CloudflareR2",
@@ -1087,144 +1074,12 @@ func (r *CloudflareR2Manager) UploadFileFromFileWithContext(ctx context.Context,
 	}
 
 	if fileSize <= r2SinglePartMaxSize {
-		progressTracker.Reader = file
-		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, baseObjectURL, progressTracker)
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-			return nil, err
-		}
-		putReq.ContentLength = fileSize
-		putReq.Header.Set("Content-Type", mimeType)
-		r.signR2Request(putReq, r2UnsignedPayloadHash)
-
-		putResp, err := r.Client.Do(putReq)
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
-			return nil, fmt.Errorf("cloudflare_r2 PutObject failed: %w", err)
-		}
-		putBody, _ := io.ReadAll(putResp.Body)
-		putResp.Body.Close()
-
-		if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
-			return nil, fmt.Errorf("cloudflare_r2 PutObject error (%d): %s", putResp.StatusCode, string(putBody))
-		}
+		err = r.uploadSinglePart(ctx, baseObjectURL, mimeType, file, fileSize, progressTracker)
 	} else {
-		// Step 1: CreateMultipartUpload
-		initReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseObjectURL+"?uploads=", nil)
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-			return nil, err
-		}
-		initReq.Header.Set("Content-Type", mimeType)
-		r.signR2Request(initReq, sha256Hex(nil))
-
-		initResp, err := r.Client.Do(initReq)
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
-			return nil, fmt.Errorf("cloudflare_r2 CreateMultipartUpload failed: %w", err)
-		}
-		initBody, _ := io.ReadAll(initResp.Body)
-		initResp.Body.Close()
-
-		if initResp.StatusCode < 200 || initResp.StatusCode >= 300 {
-			return nil, fmt.Errorf("cloudflare_r2 CreateMultipartUpload error (%d): %s", initResp.StatusCode, string(initBody))
-		}
-
-		var initMP r2InitiateMultipartResult
-		if err := xml.Unmarshal(initBody, &initMP); err != nil || initMP.UploadID == "" {
-			return nil, fmt.Errorf("cloudflare_r2 failed to parse UploadId: %s", string(initBody))
-		}
-
-		multipartCompleted := false
-		defer func(uploadID string) {
-			if multipartCompleted || uploadID == "" {
-				return
-			}
-			abortCtx, abortCancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer abortCancel()
-			abortURL := fmt.Sprintf("%s?uploadId=%s", baseObjectURL, url.QueryEscape(uploadID))
-			if abortReq, aErr := http.NewRequestWithContext(abortCtx, http.MethodDelete, abortURL, nil); aErr == nil {
-				r.signR2Request(abortReq, sha256Hex(nil))
-				if abortResp, dErr := r.Client.Do(abortReq); dErr == nil {
-					_, _ = io.Copy(io.Discard, abortResp.Body)
-					abortResp.Body.Close()
-				}
-			}
-		}(initMP.UploadID)
-
-		var completedParts []r2CompletePart
-		var offset int64 = 0
-		partNum := 1
-
-		for offset < fileSize {
-			chunkLen := int64(r2MultipartChunkSize)
-			if offset+chunkLen > fileSize {
-				chunkLen = fileSize - offset
-			}
-
-			section := io.NewSectionReader(file, offset, chunkLen)
-			progressTracker.Reader = section
-
-			partURL := fmt.Sprintf("%s?partNumber=%d&uploadId=%s", baseObjectURL, partNum, url.QueryEscape(initMP.UploadID))
-			partReq, err := http.NewRequestWithContext(ctx, http.MethodPut, partURL, progressTracker)
-			if err != nil {
-				logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-				return nil, err
-			}
-			partReq.ContentLength = chunkLen
-			partReq.Header.Set("Content-Type", "application/octet-stream")
-			r.signR2Request(partReq, r2UnsignedPayloadHash)
-
-			partResp, err := r.Client.Do(partReq)
-			if err != nil {
-				logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
-				return nil, fmt.Errorf("cloudflare_r2 UploadPart %d failed: %w", partNum, err)
-			}
-			partBody, _ := io.ReadAll(partResp.Body)
-			partResp.Body.Close()
-
-			if partResp.StatusCode < 200 || partResp.StatusCode >= 300 {
-				return nil, fmt.Errorf("cloudflare_r2 UploadPart %d error (%d): %s", partNum, partResp.StatusCode, string(partBody))
-			}
-
-			etag := strings.TrimSpace(partResp.Header.Get("ETag"))
-			completedParts = append(completedParts, r2CompletePart{
-				PartNumber: partNum,
-				ETag:       etag,
-			})
-
-			offset += chunkLen
-			partNum++
-		}
-
-		// Step 3: CompleteMultipartUpload
-		completeXML, err := xml.Marshal(r2CompleteMultipartUpload{Parts: completedParts})
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: xml.Marshal failed: %v", err)
-			return nil, err
-		}
-		completeURL := fmt.Sprintf("%s?uploadId=%s", baseObjectURL, url.QueryEscape(initMP.UploadID))
-		compReq, err := http.NewRequestWithContext(ctx, http.MethodPost, completeURL, bytes.NewReader(completeXML))
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-			return nil, err
-		}
-		compReq.ContentLength = int64(len(completeXML))
-		compReq.Header.Set("Content-Type", "application/xml")
-		r.signR2Request(compReq, sha256Hex(completeXML))
-
-		compResp, err := r.Client.Do(compReq)
-		if err != nil {
-			logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
-			return nil, fmt.Errorf("cloudflare_r2 CompleteMultipartUpload failed: %w", err)
-		}
-		compBody, _ := io.ReadAll(compResp.Body)
-		compResp.Body.Close()
-
-		if compResp.StatusCode < 200 || compResp.StatusCode >= 300 {
-			return nil, fmt.Errorf("cloudflare_r2 CompleteMultipartUpload error (%d): %s", compResp.StatusCode, string(compBody))
-		}
-		multipartCompleted = true
+		err = r.uploadMultipart(ctx, baseObjectURL, mimeType, file, fileSize, progressTracker)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	fileCode := bucket + "/" + objectKey
@@ -1240,6 +1095,202 @@ func (r *CloudflareR2Manager) UploadFileFromFileWithContext(ctx context.Context,
 		"filename": fileName,
 		"url":      shareURL,
 	}, nil
+}
+
+func (r *CloudflareR2Manager) resolveR2UploadTarget(ctx context.Context, folderID, fileName string) (string, string, string, error) {
+	bucket, prefix := r.resolveLocation(folderID)
+	if bucket == "" {
+		// If no bucket was specified in RootFolderID or folderID, try discovering the first bucket in the account
+		buckets, bErr := r.listBuckets(ctx)
+		if bErr == nil && len(buckets) > 0 {
+			bucket = buckets[0]
+		} else {
+			return "", "", "", fmt.Errorf("cloudflare_r2 bucket name is required: set a Bucket Name in Host Manager (Root Folder / Bucket) or select a bucket folder")
+		}
+	}
+
+	objectKey := fileName
+	if prefix != "" {
+		objectKey = strings.Trim(prefix, "/") + "/" + fileName
+	}
+	baseObjectURL := fmt.Sprintf("%s/%s/%s", r.Endpoint, url.PathEscape(bucket), escapeS3KeyPath(objectKey))
+	return bucket, objectKey, baseObjectURL, nil
+}
+
+func (r *CloudflareR2Manager) uploadSinglePart(ctx context.Context, baseObjectURL, mimeType string, file *os.File, fileSize int64, tracker *progress.HostProgressReader) error {
+	tracker.Reader = file
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, baseObjectURL, tracker)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+		return err
+	}
+	putReq.ContentLength = fileSize
+	putReq.Header.Set("Content-Type", mimeType)
+	r.signR2Request(putReq, r2UnsignedPayloadHash)
+
+	putResp, err := r.Client.Do(putReq)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
+		return fmt.Errorf("cloudflare_r2 PutObject failed: %w", err)
+	}
+	putBody, _ := io.ReadAll(putResp.Body)
+	putResp.Body.Close()
+
+	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
+		return fmt.Errorf("cloudflare_r2 PutObject error (%d): %s", putResp.StatusCode, string(putBody))
+	}
+	return nil
+}
+
+func (r *CloudflareR2Manager) uploadMultipart(ctx context.Context, baseObjectURL, mimeType string, file *os.File, fileSize int64, tracker *progress.HostProgressReader) error {
+	uploadID, err := r.initiateMultipartUpload(ctx, baseObjectURL, mimeType)
+	if err != nil {
+		return err
+	}
+
+	multipartCompleted := false
+	defer func() {
+		if !multipartCompleted && uploadID != "" {
+			r.abortMultipartUpload(baseObjectURL, uploadID)
+		}
+	}()
+
+	completedParts, err := r.uploadMultipartParts(ctx, baseObjectURL, uploadID, file, fileSize, tracker)
+	if err != nil {
+		return err
+	}
+
+	if err := r.completeMultipartUpload(ctx, baseObjectURL, uploadID, completedParts); err != nil {
+		return err
+	}
+	multipartCompleted = true
+	return nil
+}
+
+func (r *CloudflareR2Manager) initiateMultipartUpload(ctx context.Context, baseObjectURL, mimeType string) (string, error) {
+	initReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseObjectURL+"?uploads=", nil)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+		return "", err
+	}
+	initReq.Header.Set("Content-Type", mimeType)
+	r.signR2Request(initReq, sha256Hex(nil))
+
+	initResp, err := r.Client.Do(initReq)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
+		return "", fmt.Errorf("cloudflare_r2 CreateMultipartUpload failed: %w", err)
+	}
+	initBody, _ := io.ReadAll(initResp.Body)
+	initResp.Body.Close()
+
+	if initResp.StatusCode < 200 || initResp.StatusCode >= 300 {
+		return "", fmt.Errorf("cloudflare_r2 CreateMultipartUpload error (%d): %s", initResp.StatusCode, string(initBody))
+	}
+
+	var initMP r2InitiateMultipartResult
+	if err := xml.Unmarshal(initBody, &initMP); err != nil || initMP.UploadID == "" {
+		return "", fmt.Errorf("cloudflare_r2 failed to parse UploadId: %s", string(initBody))
+	}
+	return initMP.UploadID, nil
+}
+
+func (r *CloudflareR2Manager) abortMultipartUpload(baseObjectURL, uploadID string) {
+	abortCtx, abortCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer abortCancel()
+
+	abortURL := fmt.Sprintf("%s?uploadId=%s", baseObjectURL, url.QueryEscape(uploadID))
+	if abortReq, aErr := http.NewRequestWithContext(abortCtx, http.MethodDelete, abortURL, nil); aErr == nil {
+		r.signR2Request(abortReq, sha256Hex(nil))
+		if abortResp, dErr := r.Client.Do(abortReq); dErr == nil {
+			_, _ = io.Copy(io.Discard, abortResp.Body)
+			abortResp.Body.Close()
+		}
+	}
+}
+
+func (r *CloudflareR2Manager) uploadMultipartParts(ctx context.Context, baseObjectURL, uploadID string, file *os.File, fileSize int64, tracker *progress.HostProgressReader) ([]r2CompletePart, error) {
+	var completedParts []r2CompletePart
+	var offset int64
+	partNum := 1
+
+	for offset < fileSize {
+		chunkLen := int64(r2MultipartChunkSize)
+		if offset+chunkLen > fileSize {
+			chunkLen = fileSize - offset
+		}
+
+		part, err := r.uploadMultipartPart(ctx, baseObjectURL, uploadID, partNum, file, offset, chunkLen, tracker)
+		if err != nil {
+			return nil, err
+		}
+		completedParts = append(completedParts, part)
+
+		offset += chunkLen
+		partNum++
+	}
+	return completedParts, nil
+}
+
+func (r *CloudflareR2Manager) uploadMultipartPart(ctx context.Context, baseObjectURL, uploadID string, partNum int, file *os.File, offset, chunkLen int64, tracker *progress.HostProgressReader) (r2CompletePart, error) {
+	tracker.Reader = io.NewSectionReader(file, offset, chunkLen)
+
+	partURL := fmt.Sprintf("%s?partNumber=%d&uploadId=%s", baseObjectURL, partNum, url.QueryEscape(uploadID))
+	partReq, err := http.NewRequestWithContext(ctx, http.MethodPut, partURL, tracker)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+		return r2CompletePart{}, err
+	}
+	partReq.ContentLength = chunkLen
+	partReq.Header.Set("Content-Type", "application/octet-stream")
+	r.signR2Request(partReq, r2UnsignedPayloadHash)
+
+	partResp, err := r.Client.Do(partReq)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
+		return r2CompletePart{}, fmt.Errorf("cloudflare_r2 UploadPart %d failed: %w", partNum, err)
+	}
+	partBody, _ := io.ReadAll(partResp.Body)
+	partResp.Body.Close()
+
+	if partResp.StatusCode < 200 || partResp.StatusCode >= 300 {
+		return r2CompletePart{}, fmt.Errorf("cloudflare_r2 UploadPart %d error (%d): %s", partNum, partResp.StatusCode, string(partBody))
+	}
+
+	return r2CompletePart{
+		PartNumber: partNum,
+		ETag:       strings.TrimSpace(partResp.Header.Get("ETag")),
+	}, nil
+}
+
+func (r *CloudflareR2Manager) completeMultipartUpload(ctx context.Context, baseObjectURL, uploadID string, completedParts []r2CompletePart) error {
+	completeXML, err := xml.Marshal(r2CompleteMultipartUpload{Parts: completedParts})
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: xml.Marshal failed: %v", err)
+		return err
+	}
+	completeURL := fmt.Sprintf("%s?uploadId=%s", baseObjectURL, url.QueryEscape(uploadID))
+	compReq, err := http.NewRequestWithContext(ctx, http.MethodPost, completeURL, bytes.NewReader(completeXML))
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+		return err
+	}
+	compReq.ContentLength = int64(len(completeXML))
+	compReq.Header.Set("Content-Type", "application/xml")
+	r.signR2Request(compReq, sha256Hex(completeXML))
+
+	compResp, err := r.Client.Do(compReq)
+	if err != nil {
+		logger.Errorf("[CloudflareR2] CloudflareR2Manager.UploadFileFromFileWithContext: r.Client.Do failed: %v", err)
+		return fmt.Errorf("cloudflare_r2 CompleteMultipartUpload failed: %w", err)
+	}
+	compBody, _ := io.ReadAll(compResp.Body)
+	compResp.Body.Close()
+
+	if compResp.StatusCode < 200 || compResp.StatusCode >= 300 {
+		return fmt.Errorf("cloudflare_r2 CompleteMultipartUpload error (%d): %s", compResp.StatusCode, string(compBody))
+	}
+	return nil
 }
 
 // Unused helper guard if hmac/sha256 are needed directly in this file.

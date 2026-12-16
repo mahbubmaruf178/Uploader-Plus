@@ -453,24 +453,10 @@ func (d *DoodstreamManager) UploadFileFromFileWithContext(ctx context.Context, f
 }
 
 func (d *DoodstreamManager) uploadStreamOnce(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
-	baseURL := "https://doodapi.co/api/upload/server"
-	resp, err := requests.Get(baseURL, requests.Params{
-		Params: map[string]string{
-			"key": d.APIKey,
-		},
-		Timeout: 20 * time.Second,
-	})
+	uploadURL, err := d.fetchUploadServerURL()
 	if err != nil {
-		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: requests.Get failed: %v", err)
-		return nil, fmt.Errorf("failed to fetch upload server URL: %w", err)
-	}
-
-	uploadURL, err := parseDoodstreamUploadServerResponse([]byte(resp.Text()))
-	if err != nil {
-		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: %v", err)
 		return nil, err
 	}
-
 	file, err := os.Open(filePath)
 	if err != nil {
 		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: os.Open failed: %v", err)
@@ -483,12 +469,38 @@ func (d *DoodstreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: file.Stat failed: %v", err)
 		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
 	}
-	fileSize := stat.Size()
 	filename := filepath.Base(filePath)
+	progressReader, contentType, totalSize := buildDoodstreamMultipartReader(file, stat.Size(), d.APIKey, folderID, filename, progressFn)
+	logger.Infof("[Doodstream] Starting streaming upload for %s (%.2f MB)...", filename, float64(stat.Size())/1024/1024)
+	respBody, err := executeDoodstreamUploadRequest(ctx, uploadURL, contentType, totalSize, progressReader)
+	if err != nil {
+		return nil, err
+	}
+	return parseDoodstreamUploadResult(respBody)
+}
 
+func (d *DoodstreamManager) fetchUploadServerURL() (string, error) {
+	baseURL := "https://doodapi.co/api/upload/server"
+	resp, err := requests.Get(baseURL, requests.Params{
+		Params:  map[string]string{"key": d.APIKey},
+		Timeout: 20 * time.Second,
+	})
+	if err != nil {
+		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: requests.Get failed: %v", err)
+		return "", fmt.Errorf("failed to fetch upload server URL: %w", err)
+	}
+	uploadURL, err := parseDoodstreamUploadServerResponse([]byte(resp.Text()))
+	if err != nil {
+		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: %v", err)
+		return "", err
+	}
+	return uploadURL, nil
+}
+
+func buildDoodstreamMultipartReader(file *os.File, fileSize int64, apiKey, folderID, filename string, progressFn config.HostUploadProgressFunc) (io.Reader, string, int64) {
 	var tempBuffer bytes.Buffer
 	tempWriter := multipart.NewWriter(&tempBuffer)
-	_ = tempWriter.WriteField("api_key", d.APIKey)
+	_ = tempWriter.WriteField("api_key", apiKey)
 	if folderID != "" {
 		_ = tempWriter.WriteField("fld_id", folderID)
 	}
@@ -496,41 +508,25 @@ func (d *DoodstreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 	headerSize := tempBuffer.Len()
 	_ = tempWriter.Close()
 	bufBytes := tempBuffer.Bytes()
-	headerBytes := bufBytes[:headerSize]
-	footerBytes := bufBytes[headerSize:]
+	headerBytes, footerBytes := bufBytes[:headerSize], bufBytes[headerSize:]
 	totalSize := int64(len(headerBytes)) + fileSize + int64(len(footerBytes))
-	contentType := tempWriter.FormDataContentType()
+	bodyReader := io.MultiReader(bytes.NewReader(headerBytes), file, bytes.NewReader(footerBytes))
+	return &progress.HostProgressReader{
+		HostName: "Doodstream", Reader: bodyReader, Total: totalSize,
+		StartTime: time.Now(), LastReport: time.Now(), ProgressFn: progressFn,
+	}, tempWriter.FormDataContentType(), totalSize
+}
 
-	bodyReader := io.MultiReader(
-		bytes.NewReader(headerBytes),
-		file,
-		bytes.NewReader(footerBytes),
-	)
-
-	progress := &progress.HostProgressReader{
-		HostName:   "Doodstream",
-		Reader:     bodyReader,
-		Total:      totalSize,
-		StartTime:  time.Now(),
-		LastReport: time.Now(),
-		ProgressFn: progressFn,
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, progress)
+func executeDoodstreamUploadRequest(ctx context.Context, uploadURL, contentType string, totalSize int64, body io.Reader) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, body)
 	if err != nil {
 		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
 		return nil, fmt.Errorf("failed to create upload request: %w", err)
 	}
-
 	req.Header.Set("Content-Type", contentType)
 	req.ContentLength = totalSize
 
-	client := &http.Client{
-		Timeout: 0,
-	}
-
-	logger.Infof("[Doodstream] Starting streaming upload for %s (%.2f MB)...", filename, float64(fileSize)/1024/1024)
-
+	client := &http.Client{Timeout: 0}
 	uploadResp, err := client.Do(req)
 	if err != nil {
 		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: client.Do failed: %v", err)
@@ -543,7 +539,10 @@ func (d *DoodstreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: io.ReadAll failed: %v", err)
 		return nil, fmt.Errorf("failed to read doodstream upload response: %w", err)
 	}
+	return respBody, nil
+}
 
+func parseDoodstreamUploadResult(respBody []byte) (map[string]any, error) {
 	var doodResult struct {
 		Status int    `json:"status"`
 		Msg    string `json:"msg"`
@@ -556,17 +555,11 @@ func (d *DoodstreamManager) uploadStreamOnce(ctx context.Context, filePath strin
 		logger.Errorf("[Doodstream] DoodstreamManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("failed to parse doodstream upload response: %s", string(respBody))
 	}
-
 	if doodResult.Status != 200 || len(doodResult.Result) == 0 {
 		return nil, fmt.Errorf("doodstream upload failed: %s", doodResult.Msg)
 	}
-
 	item := doodResult.Result[0]
 	videoURL := "https://doodstream.com/d/" + item.Filecode
 	logger.Infof("[Doodstream] Upload complete! Filecode=%s URL=%s", item.Filecode, videoURL)
-
-	return map[string]any{
-		"filecode": item.Filecode,
-		"url":      videoURL,
-	}, nil
+	return map[string]any{"filecode": item.Filecode, "url": videoURL}, nil
 }

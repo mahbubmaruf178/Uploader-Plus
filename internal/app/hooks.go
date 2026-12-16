@@ -20,129 +20,113 @@ import (
 func registerDownloadHooks() {
 	if engine.Instance != nil {
 		bus := engine.Instance.EventBus()
-
-		bus.Subscribe(events.EventTaskCreated, func(evt events.Event) {
-			if evt.Task != nil && isValidTaskName(evt.Task.Name) {
-				notifications.PublishAndLog(notifications.Notification{
-					Type:        notifications.EventDownloadStarted,
-					Category:    notifications.CategoryDownload,
-					Severity:    notifications.SeverityInfo,
-					Title:       evt.Task.Name,
-					Message:     fmt.Sprintf("Started downloading %s.", evt.Task.Name),
-					TaskID:      evt.Task.ID,
-					Host:        taskNotificationHost(evt.Task),
-					FileName:    evt.Task.Name,
-					FileSize:    evt.Task.Size,
-					ActionLabel: "Download Manager",
-					ActionHref:  "/download",
-				})
-			}
-		})
-
-		bus.Subscribe(events.EventTaskPaused, func(evt events.Event) {
-			if evt.Task != nil && evt.Task.Name != "" {
-				notifications.PublishAndLog(notifications.Notification{
-					Type:        notifications.EventDownloadPaused,
-					Category:    notifications.CategoryDownload,
-					Severity:    notifications.SeverityWarning,
-					Title:       evt.Task.Name,
-					Message:     fmt.Sprintf("Download paused for %s.", evt.Task.Name),
-					TaskID:      evt.Task.ID,
-					Host:        taskNotificationHost(evt.Task),
-					FileName:    evt.Task.Name,
-					FileSize:    evt.Task.Size,
-					ActionLabel: "Download Manager",
-					ActionHref:  "/download",
-				})
-			}
-		})
-
-		bus.Subscribe(events.EventTaskResumed, func(evt events.Event) {
-			if evt.Task != nil && evt.Task.Name != "" {
-				notifications.PublishAndLog(notifications.Notification{
-					Type:        notifications.EventDownloadResumed,
-					Category:    notifications.CategoryDownload,
-					Severity:    notifications.SeverityInfo,
-					Title:       evt.Task.Name,
-					Message:     fmt.Sprintf("Resumed downloading %s.", evt.Task.Name),
-					TaskID:      evt.Task.ID,
-					Host:        taskNotificationHost(evt.Task),
-					FileName:    evt.Task.Name,
-					FileSize:    evt.Task.Size,
-					ActionLabel: "Download Manager",
-					ActionHref:  "/download",
-				})
-			}
-		})
-
-		bus.Subscribe(events.EventTaskFailed, func(evt events.Event) {
-			if evt.Task != nil && evt.Task.Name != "" {
-				errMsg := evt.Error
-				if errMsg == "" && evt.Task.Error != "" {
-					errMsg = evt.Task.Error
-				}
-				notifications.PublishAndLog(notifications.Notification{
-					Type:        notifications.EventDownloadFailed,
-					Category:    notifications.CategoryDownload,
-					Severity:    notifications.SeverityError,
-					Title:       evt.Task.Name,
-					Message:     errMsg,
-					TaskID:      evt.Task.ID,
-					Host:        taskNotificationHost(evt.Task),
-					FileName:    evt.Task.Name,
-					FileSize:    evt.Task.Size,
-					ActionLabel: "Download Manager",
-					ActionHref:  "/download",
-				})
-			}
-		})
-
-		bus.Subscribe(events.EventTaskCompleted, func(evt events.Event) {
-			if evt.Task == nil {
-				return
-			}
-			target := resolveCompletedTargetPath(evt.Task)
-			if isValidTaskName(evt.Task.Name) {
-				notifications.PublishAndLog(notifications.Notification{
-					Type:        notifications.EventDownloadCompleted,
-					Category:    notifications.CategoryDownload,
-					Severity:    notifications.SeveritySuccess,
-					Title:       evt.Task.Name,
-					Message:     fmt.Sprintf("Finished downloading %s. Saved to %s.", evt.Task.Name, filepath.Dir(target)),
-					TaskID:      evt.Task.ID,
-					Host:        taskNotificationHost(evt.Task),
-					FileName:    evt.Task.Name,
-					FileSize:    evt.Task.Size,
-					SavedPath:   target,
-					ActionLabel: "View in Files",
-					ActionHref:  "/files",
-				})
-			}
-			if shouldTriggerAutoMotion(evt.Task) {
-				triggerAutoMotionAsync(target, "")
-			} else {
-				logger.Infof("[AutoMotion] Skipping auto-upload for host-to-local download %s (%s)", evt.Task.ID, evt.Task.Name)
-			}
-		})
-
-		bus.Subscribe(events.EventFileCompleted, func(evt events.Event) {
-			if isValidTaskName(evt.FilePath) {
-				logger.Debugf("[AutoMotion] Triggering instant upload for completed single torrent file: %s", evt.FilePath)
-				triggerAutoMotionAsync(evt.FilePath, "single file")
-			}
-		})
+		registerDownloadStatusHooks(bus)
+		registerDownloadCompletionHooks(bus)
 	}
+	registerTorrentDownloadHooks()
+}
 
+func registerDownloadStatusHooks(bus *events.Bus) {
+	bus.Subscribe(events.EventTaskCreated, handleTaskCreatedEvent)
+	bus.Subscribe(events.EventTaskPaused, handleTaskPausedEvent)
+	bus.Subscribe(events.EventTaskResumed, handleTaskResumedEvent)
+	bus.Subscribe(events.EventTaskFailed, handleTaskFailedEvent)
+}
+
+func registerDownloadCompletionHooks(bus *events.Bus) {
+	bus.Subscribe(events.EventTaskCompleted, handleTaskCompletedEvent)
+	bus.Subscribe(events.EventFileCompleted, handleFileCompletedEvent)
+}
+
+func registerTorrentDownloadHooks() {
 	torrentpkg.SetOnTorrentComplete(func(targetPath string) {
 		triggerAutoMotionAsync(targetPath, "")
 	})
-
 	torrentpkg.SetOnTorrentFileComplete(func(filePath string) {
 		if isValidTaskName(filePath) {
 			logger.Infof("[AutoMotion] Triggering instant upload for completed single torrent file (TorrentManager): %s", filePath)
 			triggerAutoMotionAsync(filePath, "single file")
 		}
 	})
+}
+
+func publishDownloadNotification(task *events.Task, evtType notifications.EventType, severity notifications.Severity, msg string) {
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        evtType,
+		Category:    notifications.CategoryDownload,
+		Severity:    severity,
+		Title:       task.Name,
+		Message:     msg,
+		TaskID:      task.ID,
+		Host:        taskNotificationHost(task),
+		FileName:    task.Name,
+		FileSize:    task.Size,
+		ActionLabel: "Download Manager",
+		ActionHref:  "/download",
+	})
+}
+
+func handleTaskCreatedEvent(evt events.Event) {
+	if evt.Task != nil && isValidTaskName(evt.Task.Name) {
+		publishDownloadNotification(evt.Task, notifications.EventDownloadStarted, notifications.SeverityInfo, fmt.Sprintf("Started downloading %s.", evt.Task.Name))
+	}
+}
+
+func handleTaskPausedEvent(evt events.Event) {
+	if evt.Task != nil && evt.Task.Name != "" {
+		publishDownloadNotification(evt.Task, notifications.EventDownloadPaused, notifications.SeverityWarning, fmt.Sprintf("Download paused for %s.", evt.Task.Name))
+	}
+}
+
+func handleTaskResumedEvent(evt events.Event) {
+	if evt.Task != nil && evt.Task.Name != "" {
+		publishDownloadNotification(evt.Task, notifications.EventDownloadResumed, notifications.SeverityInfo, fmt.Sprintf("Resumed downloading %s.", evt.Task.Name))
+	}
+}
+
+func handleTaskFailedEvent(evt events.Event) {
+	if evt.Task != nil && evt.Task.Name != "" {
+		errMsg := evt.Error
+		if errMsg == "" && evt.Task.Error != "" {
+			errMsg = evt.Task.Error
+		}
+		publishDownloadNotification(evt.Task, notifications.EventDownloadFailed, notifications.SeverityError, errMsg)
+	}
+}
+
+func handleTaskCompletedEvent(evt events.Event) {
+	if evt.Task == nil {
+		return
+	}
+	target := resolveCompletedTargetPath(evt.Task)
+	if isValidTaskName(evt.Task.Name) {
+		notifications.PublishAndLog(notifications.Notification{
+			Type:        notifications.EventDownloadCompleted,
+			Category:    notifications.CategoryDownload,
+			Severity:    notifications.SeveritySuccess,
+			Title:       evt.Task.Name,
+			Message:     fmt.Sprintf("Finished downloading %s. Saved to %s.", evt.Task.Name, filepath.Dir(target)),
+			TaskID:      evt.Task.ID,
+			Host:        taskNotificationHost(evt.Task),
+			FileName:    evt.Task.Name,
+			FileSize:    evt.Task.Size,
+			SavedPath:   target,
+			ActionLabel: "View in Files",
+			ActionHref:  "/files",
+		})
+	}
+	if shouldTriggerAutoMotion(evt.Task) {
+		triggerAutoMotionAsync(target, "")
+	} else {
+		logger.Infof("[AutoMotion] Skipping auto-upload for host-to-local download %s (%s)", evt.Task.ID, evt.Task.Name)
+	}
+}
+
+func handleFileCompletedEvent(evt events.Event) {
+	if isValidTaskName(evt.FilePath) {
+		logger.Debugf("[AutoMotion] Triggering instant upload for completed single torrent file: %s", evt.FilePath)
+		triggerAutoMotionAsync(evt.FilePath, "single file")
+	}
 }
 
 func taskNotificationHost(task *events.Task) string {

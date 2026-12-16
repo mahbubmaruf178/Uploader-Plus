@@ -29,10 +29,6 @@ var (
 	// Twitter / X status ID (modeled after yt_dlp/extractor/twitter.py)
 	reTwitterStatusID = regexp.MustCompile(`(?i)(?:twitter\.com|x\.com)/[^/]+/status/(\d+)`)
 
-	// Instagram Reel / Post / TV (modeled after yt_dlp/extractor/instagram.py)
-	reInstagramShortcode = regexp.MustCompile(`(?i)instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)`)
-	reInstagramVideoURL  = regexp.MustCompile(`(?i)["']video_url["']\s*:\s*["'](https?:[^"']+)["']`)
-
 	// Facebook HD/SD video URLs (modeled after yt_dlp/extractor/facebook.py)
 	reFacebookHD = regexp.MustCompile(`(?i)["'](?:playable_url_quality_hd|browser_native_hd_url|hd_src(?:_no_ratelimit)?)["']\s*:\s*["'](https?:[^"']+)["']`)
 	reFacebookSD = regexp.MustCompile(`(?i)["'](?:playable_url|browser_native_sd_url|sd_src(?:_no_ratelimit)?)["']\s*:\s*["'](https?:[^"']+)["']`)
@@ -129,35 +125,55 @@ type ytFormat struct {
 	AudioQuality  string `json:"audioQuality"`
 }
 
-func extractYouTube(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
-	videoID := ""
-	if m := reYouTubeID.FindStringSubmatch(rawURL); len(m) == 2 {
-		videoID = m[1]
-	} else if u, err := url.Parse(rawURL); err == nil {
-		videoID = u.Query().Get("v")
-	}
-	if videoID == "" {
-		return nil, fmt.Errorf("could not extract YouTube video ID from %s", rawURL)
-	}
+type ytInnerTubeClientSpec struct {
+	Name        string
+	Version     string
+	UserAgent   string
+	DeviceMake  string
+	DeviceModel string
+	OSName      string
+	OSVersion   string
+	SDKVersion  int
+}
 
+func extractYouTube(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
+	videoID, err := extractYouTubeVideoID(rawURL)
+	if err != nil {
+		return nil, err
+	}
 	var formats []ExtractedFormat
 	seenURLs := make(map[string]bool)
 	var title, thumb, author string
 	var duration int
 
-	// Try YouTube InnerTube Player API clients (IOS & ANDROID return direct pre-signed MP4 + HLS URLs without ciphering)
-	type innerTubeClientSpec struct {
-		Name        string
-		Version     string
-		UserAgent   string
-		DeviceMake  string
-		DeviceModel string
-		OSName      string
-		OSVersion   string
-		SDKVersion  int
+	httpClient := &http.Client{}
+	for _, spec := range ytInnerTubeClientSpecs() {
+		if pr := fetchInnerTubePlayerResponse(ctx, httpClient, spec, videoID); pr != nil {
+			collectYouTubePlayerFormats(pr, spec.UserAgent, &title, &thumb, &author, &duration, &formats, seenURLs)
+		}
 	}
+	if len(formats) == 0 {
+		if pr := fetchYouTubeWatchPlayerResponse(ctx, videoID, customHeaders); pr != nil {
+			collectYouTubePlayerFormats(pr, DefaultUserAgent, &title, &thumb, &author, &duration, &formats, seenURLs)
+		}
+	}
+	return buildYouTubeExtractResult(videoID, title, thumb, author, duration, formats)
+}
 
-	clients := []innerTubeClientSpec{
+func extractYouTubeVideoID(rawURL string) (string, error) {
+	if m := reYouTubeID.FindStringSubmatch(rawURL); len(m) == 2 {
+		return m[1], nil
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		if v := u.Query().Get("v"); v != "" {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("could not extract YouTube video ID from %s", rawURL)
+}
+
+func ytInnerTubeClientSpecs() []ytInnerTubeClientSpec {
+	return []ytInnerTubeClientSpec{
 		{
 			Name:        "IOS",
 			Version:     "19.29.1",
@@ -176,79 +192,76 @@ func extractYouTube(ctx context.Context, rawURL string, customHeaders map[string
 			SDKVersion: 34,
 		},
 	}
+}
 
-	httpClient := &http.Client{}
-	for _, spec := range clients {
-		clientCtx := map[string]any{
-			"clientName":    spec.Name,
-			"clientVersion": spec.Version,
-			"hl":            "en",
-			"gl":            "US",
-		}
-		if spec.DeviceMake != "" {
-			clientCtx["deviceMake"] = spec.DeviceMake
-			clientCtx["deviceModel"] = spec.DeviceModel
-		}
-		if spec.OSName != "" {
-			clientCtx["osName"] = spec.OSName
-			clientCtx["osVersion"] = spec.OSVersion
-		}
-		if spec.SDKVersion > 0 {
-			clientCtx["androidSdkVersion"] = spec.SDKVersion
-		}
-
-		payload := map[string]any{
-			"videoId": videoID,
-			"context": map[string]any{
-				"client": clientCtx,
-			},
-			"contentCheckOk": true,
-			"racyCheckOk":    true,
-		}
-		bodyBytes, _ := json.Marshal(payload)
-
-		apiURL := "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(bodyBytes))
-		if err != nil {
-			logger.Errorf("[Downloader] extractYouTube: http.NewRequestWithContext failed: %v", err)
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", spec.UserAgent)
-		req.Header.Set("X-YouTube-Client-Name", spec.Name)
-		req.Header.Set("X-YouTube-Client-Version", spec.Version)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			logger.Errorf("[Downloader] extractYouTube: httpClient.Do failed: %v", err)
-			continue
-		}
-		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-		resp.Body.Close()
-
-		var pr ytPlayerResponse
-		if json.Unmarshal(respBytes, &pr) == nil {
-			collectYouTubePlayerFormats(&pr, spec.UserAgent, &title, &thumb, &author, &duration, &formats, seenURLs)
-		}
+func buildInnerTubePayload(spec ytInnerTubeClientSpec, videoID string) []byte {
+	clientCtx := map[string]any{
+		"clientName": spec.Name, "clientVersion": spec.Version, "hl": "en", "gl": "US",
 	}
-
-	// Also parse standard watch webpage ytInitialPlayerResponse as fallback
-	if len(formats) == 0 {
-		watchURL := "https://www.youtube.com/watch?v=" + videoID
-		if pageHTML, err := fetchSimpleWebpage(ctx, watchURL, customHeaders); err == nil {
-			if m := reYouTubeInitialPlayer.FindStringSubmatch(pageHTML); len(m) == 2 {
-				var pr ytPlayerResponse
-				if json.Unmarshal([]byte(m[1]), &pr) == nil {
-					collectYouTubePlayerFormats(&pr, DefaultUserAgent, &title, &thumb, &author, &duration, &formats, seenURLs)
-				}
-			}
-		}
+	if spec.DeviceMake != "" {
+		clientCtx["deviceMake"] = spec.DeviceMake
+		clientCtx["deviceModel"] = spec.DeviceModel
 	}
+	if spec.OSName != "" {
+		clientCtx["osName"] = spec.OSName
+		clientCtx["osVersion"] = spec.OSVersion
+	}
+	if spec.SDKVersion > 0 {
+		clientCtx["androidSdkVersion"] = spec.SDKVersion
+	}
+	body, _ := json.Marshal(map[string]any{
+		"videoId": videoID, "context": map[string]any{"client": clientCtx},
+		"contentCheckOk": true, "racyCheckOk": true,
+	})
+	return body
+}
 
+func fetchInnerTubePlayerResponse(ctx context.Context, client *http.Client, spec ytInnerTubeClientSpec, videoID string) *ytPlayerResponse {
+	apiURL := "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(buildInnerTubePayload(spec, videoID)))
+	if err != nil {
+		logger.Errorf("[Downloader] extractYouTube: http.NewRequestWithContext failed: %v", err)
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", spec.UserAgent)
+	req.Header.Set("X-YouTube-Client-Name", spec.Name)
+	req.Header.Set("X-YouTube-Client-Version", spec.Version)
+	resp, err := client.Do(req)
+	if err != nil {
+		logger.Errorf("[Downloader] extractYouTube: httpClient.Do failed: %v", err)
+		return nil
+	}
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	resp.Body.Close()
+	var pr ytPlayerResponse
+	if json.Unmarshal(respBytes, &pr) != nil {
+		return nil
+	}
+	return &pr
+}
+
+func fetchYouTubeWatchPlayerResponse(ctx context.Context, videoID string, customHeaders map[string]string) *ytPlayerResponse {
+	watchURL := "https://www.youtube.com/watch?v=" + videoID
+	pageHTML, err := fetchSimpleWebpage(ctx, watchURL, customHeaders)
+	if err != nil {
+		return nil
+	}
+	m := reYouTubeInitialPlayer.FindStringSubmatch(pageHTML)
+	if len(m) != 2 {
+		return nil
+	}
+	var pr ytPlayerResponse
+	if json.Unmarshal([]byte(m[1]), &pr) != nil {
+		return nil
+	}
+	return &pr
+}
+
+func buildYouTubeExtractResult(videoID, title, thumb, author string, duration int, formats []ExtractedFormat) (*VideoExtractResult, error) {
 	if len(formats) == 0 {
 		return nil, fmt.Errorf("no direct YouTube streams extracted for %s", videoID)
 	}
-
 	if title == "" {
 		title = "youtube_" + videoID
 	}
@@ -256,7 +269,6 @@ func extractYouTube(ctx context.Context, rawURL string, customHeaders map[string
 	sortExtractedFormats(formats)
 	best := formats[0]
 	best.IsDefault = true
-
 	return &VideoExtractResult{
 		Extractor:  "YouTube",
 		VideoID:    videoID,
@@ -575,131 +587,156 @@ func computeTwitterSyndicationToken(idStr string) string {
 	return s
 }
 
+type twitterSyndicationVariant struct {
+	Bitrate     int    `json:"bitrate"`
+	ContentType string `json:"content_type"`
+	URL         string `json:"url"`
+}
+
+type twitterSyndicationResponse struct {
+	Text         string `json:"text"`
+	MediaDetails []struct {
+		Type          string `json:"type"`
+		MediaURLHTTPS string `json:"media_url_https"`
+		VideoInfo     struct {
+			DurationMillis int                         `json:"duration_millis"`
+			Variants       []twitterSyndicationVariant `json:"variants"`
+		} `json:"video_info"`
+	} `json:"mediaDetails"`
+}
+
+type twitterVxResponse struct {
+	Text          string `json:"text"`
+	MediaExtended []struct {
+		Type           string `json:"type"`
+		URL            string `json:"url"`
+		ThumbnailURL   string `json:"thumbnail_url"`
+		DurationMillis int    `json:"duration_millis"`
+		Size           struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"size"`
+	} `json:"media_extended"`
+}
+
+type twitterExtractMeta struct {
+	title    string
+	thumb    string
+	duration int
+}
+
 func extractTwitter(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
 	m := reTwitterStatusID.FindStringSubmatch(rawURL)
 	if len(m) < 2 {
 		return nil, fmt.Errorf("invalid Twitter/X status URL: %s", rawURL)
 	}
 	statusID := m[1]
+	meta := &twitterExtractMeta{}
+	formats := extractTwitterSyndication(ctx, statusID, customHeaders, meta)
+	if len(formats) == 0 {
+		formats = extractTwitterVxFallback(ctx, statusID, meta)
+	}
+	return buildTwitterExtractResult(statusID, rawURL, meta, formats)
+}
 
-	var formats []ExtractedFormat
-	var title, thumb string
-	var duration int
-
-	// 1. Try Twitter Syndication JSON endpoint (modeled after yt-dlp TwitterIE)
+func extractTwitterSyndication(ctx context.Context, statusID string, customHeaders map[string]string, meta *twitterExtractMeta) []ExtractedFormat {
 	token := computeTwitterSyndicationToken(statusID)
 	syndURL := fmt.Sprintf("https://cdn.syndication.twimg.com/tweet-result?id=%s&token=%s&lang=en", statusID, token)
-	if syndJSON, err := fetchSimpleWebpage(ctx, syndURL, customHeaders); err == nil {
-		var tweet struct {
-			Text         string `json:"text"`
-			MediaDetails []struct {
-				Type          string `json:"type"`
-				MediaURLHTTPS string `json:"media_url_https"`
-				VideoInfo     struct {
-					DurationMillis int `json:"duration_millis"`
-					Variants       []struct {
-						Bitrate     int    `json:"bitrate"`
-						ContentType string `json:"content_type"`
-						URL         string `json:"url"`
-					} `json:"variants"`
-				} `json:"video_info"`
-			} `json:"mediaDetails"`
+	syndJSON, err := fetchSimpleWebpage(ctx, syndURL, customHeaders)
+	if err != nil {
+		return nil
+	}
+	var tweet twitterSyndicationResponse
+	if json.Unmarshal([]byte(syndJSON), &tweet) != nil {
+		return nil
+	}
+	meta.title = cleanVideoTitle(tweet.Text)
+	var formats []ExtractedFormat
+	for _, md := range tweet.MediaDetails {
+		if meta.thumb == "" && md.MediaURLHTTPS != "" {
+			meta.thumb = md.MediaURLHTTPS
 		}
-		if json.Unmarshal([]byte(syndJSON), &tweet) == nil {
-			title = cleanVideoTitle(tweet.Text)
-			for _, md := range tweet.MediaDetails {
-				if thumb == "" && md.MediaURLHTTPS != "" {
-					thumb = md.MediaURLHTTPS
-				}
-				if md.VideoInfo.DurationMillis > 0 {
-					duration = md.VideoInfo.DurationMillis / 1000
-				}
-				for _, v := range md.VideoInfo.Variants {
-					if v.URL == "" {
-						continue
-					}
-					if strings.Contains(v.ContentType, "mp4") {
-						h := inferHeightFromURL(v.URL)
-						if h == 0 {
-							h = 720
-						}
-						formats = append(formats, ExtractedFormat{
-							FormatID: fmt.Sprintf("mp4-%d", v.Bitrate/1000),
-							URL:      v.URL,
-							Ext:      "mp4",
-							Protocol: "https",
-							Quality:  fmt.Sprintf("%dp", h),
-							Height:   h,
-						})
-					} else if strings.Contains(v.ContentType, "mpegURL") || strings.Contains(v.URL, ".m3u8") {
-						formats = append(formats, ExtractedFormat{
-							FormatID: "hls-master",
-							URL:      v.URL,
-							Ext:      "mp4",
-							Protocol: "m3u8_native",
-							Quality:  "HLS",
-							Height:   720,
-						})
-					}
-				}
-			}
+		if md.VideoInfo.DurationMillis > 0 {
+			meta.duration = md.VideoInfo.DurationMillis / 1000
+		}
+		formats = appendTwitterVariantFormats(formats, md.VideoInfo.Variants)
+	}
+	return formats
+}
+
+func appendTwitterVariantFormats(formats []ExtractedFormat, variants []twitterSyndicationVariant) []ExtractedFormat {
+	for _, v := range variants {
+		if v.URL == "" {
+			continue
+		}
+		if strings.Contains(v.ContentType, "mp4") {
+			h := inferTwitterVideoHeight(0, v.URL)
+			formats = append(formats, ExtractedFormat{
+				FormatID: fmt.Sprintf("mp4-%d", v.Bitrate/1000), URL: v.URL,
+				Ext: "mp4", Protocol: "https", Quality: fmt.Sprintf("%dp", h), Height: h,
+			})
+		} else if strings.Contains(v.ContentType, "mpegURL") || strings.Contains(v.URL, ".m3u8") {
+			formats = append(formats, ExtractedFormat{
+				FormatID: "hls-master", URL: v.URL,
+				Ext: "mp4", Protocol: "m3u8_native", Quality: "HLS", Height: 720,
+			})
 		}
 	}
+	return formats
+}
 
-	// 2. Fallback: api.vxtwitter.com JSON endpoint
-	if len(formats) == 0 {
-		vxURL := fmt.Sprintf("https://api.vxtwitter.com/Twitter/status/%s", statusID)
-		if vxJSON, err := fetchSimpleWebpage(ctx, vxURL, nil); err == nil {
-			var vx struct {
-				Text          string `json:"text"`
-				MediaExtended []struct {
-					Type           string `json:"type"`
-					URL            string `json:"url"`
-					ThumbnailURL   string `json:"thumbnail_url"`
-					DurationMillis int    `json:"duration_millis"`
-					Size           struct {
-						Width  int `json:"width"`
-						Height int `json:"height"`
-					} `json:"size"`
-				} `json:"media_extended"`
-			}
-			if json.Unmarshal([]byte(vxJSON), &vx) == nil {
-				if title == "" {
-					title = cleanVideoTitle(vx.Text)
-				}
-				for i, me := range vx.MediaExtended {
-					if (me.Type == "video" || me.Type == "gif") && me.URL != "" {
-						if thumb == "" {
-							thumb = me.ThumbnailURL
-						}
-						if duration == 0 && me.DurationMillis > 0 {
-							duration = me.DurationMillis / 1000
-						}
-						h := me.Size.Height
-						if h == 0 {
-							h = inferHeightFromURL(me.URL)
-						}
-						if h == 0 {
-							h = 720
-						}
-						formats = append(formats, ExtractedFormat{
-							FormatID: fmt.Sprintf("mp4-%d", i),
-							URL:      me.URL,
-							Ext:      "mp4",
-							Protocol: "https",
-							Quality:  fmt.Sprintf("%dp", h),
-							Height:   h,
-						})
-					}
-				}
-			}
-		}
+func extractTwitterVxFallback(ctx context.Context, statusID string, meta *twitterExtractMeta) []ExtractedFormat {
+	vxURL := fmt.Sprintf("https://api.vxtwitter.com/Twitter/status/%s", statusID)
+	vxJSON, err := fetchSimpleWebpage(ctx, vxURL, nil)
+	if err != nil {
+		return nil
 	}
+	var vx twitterVxResponse
+	if json.Unmarshal([]byte(vxJSON), &vx) != nil {
+		return nil
+	}
+	return collectTwitterVxFormats(&vx, meta)
+}
 
+func collectTwitterVxFormats(vx *twitterVxResponse, meta *twitterExtractMeta) []ExtractedFormat {
+	if meta.title == "" {
+		meta.title = cleanVideoTitle(vx.Text)
+	}
+	var formats []ExtractedFormat
+	for i, me := range vx.MediaExtended {
+		if (me.Type != "video" && me.Type != "gif") || me.URL == "" {
+			continue
+		}
+		if meta.thumb == "" {
+			meta.thumb = me.ThumbnailURL
+		}
+		if meta.duration == 0 && me.DurationMillis > 0 {
+			meta.duration = me.DurationMillis / 1000
+		}
+		h := inferTwitterVideoHeight(me.Size.Height, me.URL)
+		formats = append(formats, ExtractedFormat{
+			FormatID: fmt.Sprintf("mp4-%d", i), URL: me.URL,
+			Ext: "mp4", Protocol: "https", Quality: fmt.Sprintf("%dp", h), Height: h,
+		})
+	}
+	return formats
+}
+
+func inferTwitterVideoHeight(height int, rawURL string) int {
+	if height > 0 {
+		return height
+	}
+	if h := inferHeightFromURL(rawURL); h > 0 {
+		return h
+	}
+	return 720
+}
+
+func buildTwitterExtractResult(statusID, rawURL string, meta *twitterExtractMeta, formats []ExtractedFormat) (*VideoExtractResult, error) {
 	if len(formats) == 0 {
 		return nil, fmt.Errorf("no video streams found in Tweet %s", statusID)
 	}
-
+	title := meta.title
 	if title == "" {
 		title = "twitter_" + statusID
 	}
@@ -710,8 +747,8 @@ func extractTwitter(ctx context.Context, rawURL string, customHeaders map[string
 		VideoID:    statusID,
 		Title:      title,
 		Filename:   sanitizeVideoFilename(title, best.Quality, "mp4"),
-		Thumbnail:  thumb,
-		Duration:   duration,
+		Thumbnail:  meta.thumb,
+		Duration:   meta.duration,
 		WebpageURL: rawURL,
 		BestFormat: best,
 		Formats:    formats,
@@ -719,76 +756,8 @@ func extractTwitter(ctx context.Context, rawURL string, customHeaders map[string
 }
 
 // ---------------------------------------------------------------------------
-// 4. INSTAGRAM & FACEBOOK EXTRACTOR (Modeled after instagram.py & facebook.py)
+// 4. FACEBOOK EXTRACTOR (Modeled after facebook.py)
 // ---------------------------------------------------------------------------
-
-func extractInstagram(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
-	shortcode := ""
-	if m := reInstagramShortcode.FindStringSubmatch(rawURL); len(m) == 2 {
-		shortcode = m[1]
-	}
-
-	var formats []ExtractedFormat
-	seen := make(map[string]bool)
-	var title, thumb string
-
-	urlsToTry := []string{rawURL}
-	if shortcode != "" {
-		urlsToTry = append([]string{fmt.Sprintf("https://www.instagram.com/p/%s/embed/captioned/", shortcode)}, urlsToTry...)
-	}
-
-	for _, u := range urlsToTry {
-		pageHTML, err := fetchSimpleWebpage(ctx, u, customHeaders)
-		if err != nil || pageHTML == "" {
-			continue
-		}
-		if title == "" {
-			title = cleanVideoTitle(extractPageTitle(pageHTML))
-		}
-		if thumb == "" {
-			if m := reOGImage.FindStringSubmatch(pageHTML); len(m) == 2 {
-				thumb = html.UnescapeString(m[1])
-			}
-		}
-		for _, m := range reInstagramVideoURL.FindAllStringSubmatch(pageHTML, -1) {
-			if len(m) == 2 {
-				vURL := unescapeJSONStringURL(m[1])
-				if vURL != "" && !seen[vURL] {
-					seen[vURL] = true
-					formats = append(formats, ExtractedFormat{
-						FormatID: fmt.Sprintf("mp4-%d", len(formats)),
-						URL:      vURL,
-						Ext:      "mp4",
-						Protocol: "https",
-						Quality:  "1080p",
-						Height:   1080,
-						Headers:  map[string]string{"Referer": "https://www.instagram.com/"},
-					})
-				}
-			}
-		}
-		if len(formats) > 0 {
-			break
-		}
-	}
-
-	if len(formats) == 0 {
-		return nil, fmt.Errorf("no Instagram video streams found")
-	}
-	if title == "" {
-		title = "instagram_" + shortcode
-	}
-	return &VideoExtractResult{
-		Extractor:  "Instagram",
-		VideoID:    shortcode,
-		Title:      title,
-		Filename:   sanitizeVideoFilename(title, "1080p", "mp4"),
-		Thumbnail:  thumb,
-		WebpageURL: rawURL,
-		BestFormat: formats[0],
-		Formats:    formats,
-	}, nil
-}
 
 func extractFacebook(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
 	hdrs := map[string]string{
@@ -864,118 +833,50 @@ func extractFacebook(ctx context.Context, rawURL string, customHeaders map[strin
 // 5. REDDIT EXTRACTOR (Modeled after yt_dlp/extractor/reddit.py)
 // ---------------------------------------------------------------------------
 
+type redditVideoData struct {
+	FallbackURL string `json:"fallback_url"`
+	HLSURL      string `json:"hls_url"`
+	Height      int    `json:"height"`
+	Duration    int    `json:"duration"`
+}
+
+type redditPostData struct {
+	Title       string `json:"title"`
+	Thumbnail   string `json:"thumbnail"`
+	URL         string `json:"url_overridden_by_dest"`
+	SecureMedia struct {
+		RedditVideo redditVideoData `json:"reddit_video"`
+	} `json:"secure_media"`
+}
+
+type redditListingResponse struct {
+	Data struct {
+		Children []struct {
+			Data redditPostData `json:"data"`
+		} `json:"children"`
+	} `json:"data"`
+}
+
 func extractReddit(ctx context.Context, rawURL string, customHeaders map[string]string) (*VideoExtractResult, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		logger.Errorf("[Downloader] extractReddit: url.Parse failed: %v", err)
 		return nil, err
 	}
-
-	var formats []ExtractedFormat
-	var title, thumb string
-	var duration int
-
-	// If v.redd.it/<id> direct link, construct DASH/HLS URLs directly or follow redirect
-	if strings.EqualFold(u.Hostname(), "v.redd.it") {
-		vidID := strings.Trim(u.Path, "/")
-		if vidID != "" && !strings.Contains(vidID, "/") {
-			for _, h := range []int{1080, 720, 480, 360} {
-				formats = append(formats, ExtractedFormat{
-					FormatID: fmt.Sprintf("mp4-%dp", h),
-					URL:      fmt.Sprintf("https://v.redd.it/%s/DASH_%d.mp4", vidID, h),
-					Ext:      "mp4",
-					Protocol: "https",
-					Quality:  fmt.Sprintf("%dp", h),
-					Height:   h,
-				})
-			}
-			formats = append(formats, ExtractedFormat{
-				FormatID: "hls-master",
-				URL:      fmt.Sprintf("https://v.redd.it/%s/HLSPlaylist.m3u8", vidID),
-				Ext:      "mp4",
-				Protocol: "m3u8_native",
-				Quality:  "1080p (HLS+Audio)",
-				Height:   1080,
-			})
-			return &VideoExtractResult{
-				Extractor:  "Reddit",
-				VideoID:    vidID,
-				Title:      "reddit_" + vidID,
-				Filename:   fmt.Sprintf("reddit_%s.mp4", vidID),
-				WebpageURL: rawURL,
-				BestFormat: formats[0],
-				Formats:    formats,
-			}, nil
-		}
+	if res := extractRedditDirectVReddIt(rawURL, u); res != nil {
+		return res, nil
 	}
-
-	jsonURL := strings.TrimSuffix(u.Scheme+"://"+u.Host+u.Path, "/") + ".json"
-	body, err := fetchSimpleWebpage(ctx, jsonURL, customHeaders)
+	title, thumb, duration, formats, err := fetchRedditPostMedia(ctx, u, customHeaders)
 	if err != nil {
-		logger.Errorf("[Downloader] extractReddit: fetchSimpleWebpage failed: %v", err)
 		return nil, err
 	}
-
-	var listings []struct {
-		Data struct {
-			Children []struct {
-				Data struct {
-					Title       string `json:"title"`
-					Thumbnail   string `json:"thumbnail"`
-					URL         string `json:"url_overridden_by_dest"`
-					SecureMedia struct {
-						RedditVideo struct {
-							FallbackURL string `json:"fallback_url"`
-							HLSURL      string `json:"hls_url"`
-							Height      int    `json:"height"`
-							Duration    int    `json:"duration"`
-						} `json:"reddit_video"`
-					} `json:"secure_media"`
-				} `json:"data"`
-			} `json:"children"`
-		} `json:"data"`
-	}
-
-	if json.Unmarshal([]byte(body), &listings) == nil && len(listings) > 0 && len(listings[0].Data.Children) > 0 {
-		post := listings[0].Data.Children[0].Data
-		title = cleanVideoTitle(post.Title)
-		if strings.HasPrefix(post.Thumbnail, "http") {
-			thumb = post.Thumbnail
-		}
-		rv := post.SecureMedia.RedditVideo
-		duration = rv.Duration
-		if rv.FallbackURL != "" {
-			h := rv.Height
-			if h == 0 {
-				h = inferHeightFromURL(rv.FallbackURL)
-			}
-			if h == 0 {
-				h = 720
-			}
-			formats = append(formats, ExtractedFormat{
-				FormatID: fmt.Sprintf("mp4-%dp", h),
-				URL:      html.UnescapeString(rv.FallbackURL),
-				Ext:      "mp4",
-				Protocol: "https",
-				Quality:  fmt.Sprintf("%dp", h),
-				Height:   h,
-			})
-		}
-		if rv.HLSURL != "" {
-			formats = append(formats, ExtractedFormat{
-				FormatID: "hls-audio",
-				URL:      html.UnescapeString(rv.HLSURL),
-				Ext:      "mp4",
-				Protocol: "m3u8_native",
-				Quality:  "HLS (With Audio)",
-				Height:   rv.Height,
-			})
-		}
-	}
-
 	if len(formats) == 0 {
 		return nil, fmt.Errorf("no Reddit video stream found")
 	}
+	return buildRedditExtractResult(rawURL, title, thumb, duration, formats), nil
+}
+
+func buildRedditExtractResult(rawURL, title, thumb string, duration int, formats []ExtractedFormat) *VideoExtractResult {
 	sortExtractedFormats(formats)
 	if title == "" {
 		title = "reddit_video"
@@ -989,7 +890,112 @@ func extractReddit(ctx context.Context, rawURL string, customHeaders map[string]
 		WebpageURL: rawURL,
 		BestFormat: formats[0],
 		Formats:    formats,
-	}, nil
+	}
+}
+
+func extractRedditDirectVReddIt(rawURL string, u *url.URL) *VideoExtractResult {
+	if !strings.EqualFold(u.Hostname(), "v.redd.it") {
+		return nil
+	}
+	vidID := strings.Trim(u.Path, "/")
+	if vidID == "" || strings.Contains(vidID, "/") {
+		return nil
+	}
+	formats := buildVReddItFormats(vidID)
+	return &VideoExtractResult{
+		Extractor:  "Reddit",
+		VideoID:    vidID,
+		Title:      "reddit_" + vidID,
+		Filename:   fmt.Sprintf("reddit_%s.mp4", vidID),
+		WebpageURL: rawURL,
+		BestFormat: formats[0],
+		Formats:    formats,
+	}
+}
+
+func buildVReddItFormats(vidID string) []ExtractedFormat {
+	var formats []ExtractedFormat
+	for _, h := range []int{1080, 720, 480, 360} {
+		formats = append(formats, ExtractedFormat{
+			FormatID: fmt.Sprintf("mp4-%dp", h),
+			URL:      fmt.Sprintf("https://v.redd.it/%s/DASH_%d.mp4", vidID, h),
+			Ext:      "mp4",
+			Protocol: "https",
+			Quality:  fmt.Sprintf("%dp", h),
+			Height:   h,
+		})
+	}
+	formats = append(formats, ExtractedFormat{
+		FormatID: "hls-master",
+		URL:      fmt.Sprintf("https://v.redd.it/%s/HLSPlaylist.m3u8", vidID),
+		Ext:      "mp4",
+		Protocol: "m3u8_native",
+		Quality:  "1080p (HLS+Audio)",
+		Height:   1080,
+	})
+	return formats
+}
+
+func fetchRedditPostMedia(ctx context.Context, u *url.URL, customHeaders map[string]string) (string, string, int, []ExtractedFormat, error) {
+	jsonURL := strings.TrimSuffix(u.Scheme+"://"+u.Host+u.Path, "/") + ".json"
+	body, err := fetchSimpleWebpage(ctx, jsonURL, customHeaders)
+	if err != nil {
+		logger.Errorf("[Downloader] extractReddit: fetchSimpleWebpage failed: %v", err)
+		return "", "", 0, nil, err
+	}
+	title, thumb, duration, formats := parseRedditPostJSON(body)
+	return title, thumb, duration, formats, nil
+}
+
+func parseRedditPostJSON(body string) (string, string, int, []ExtractedFormat) {
+	var listings []redditListingResponse
+	if json.Unmarshal([]byte(body), &listings) != nil || len(listings) == 0 || len(listings[0].Data.Children) == 0 {
+		return "", "", 0, nil
+	}
+	post := listings[0].Data.Children[0].Data
+	title := cleanVideoTitle(post.Title)
+	var thumb string
+	if strings.HasPrefix(post.Thumbnail, "http") {
+		thumb = post.Thumbnail
+	}
+	rv := post.SecureMedia.RedditVideo
+	return title, thumb, rv.Duration, buildRedditFormats(rv)
+}
+
+func resolveRedditFallbackHeight(rv redditVideoData) int {
+	if rv.Height != 0 {
+		return rv.Height
+	}
+	if h := inferHeightFromURL(rv.FallbackURL); h != 0 {
+		return h
+	}
+	return 720
+}
+
+func buildRedditFormats(rv redditVideoData) []ExtractedFormat {
+	var formats []ExtractedFormat
+	if rv.FallbackURL != "" {
+		h := resolveRedditFallbackHeight(rv)
+		formats = append(formats, ExtractedFormat{
+			FormatID: fmt.Sprintf("mp4-%dp", h),
+			URL:      html.UnescapeString(rv.FallbackURL),
+			Ext:      "mp4",
+			Protocol: "https",
+			Quality:  fmt.Sprintf("%dp", h),
+			Height:   h,
+		})
+	}
+	if rv.HLSURL != "" {
+		formats = append(formats, ExtractedFormat{
+			FormatID: "hls-audio",
+			URL:      html.UnescapeString(rv.HLSURL),
+			Ext:      "mp4",
+			Protocol: "m3u8_native",
+			Quality:  "HLS (With Audio)",
+			Height:   rv.Height,
+		})
+	}
+	return formats
 }
 
 // ---------------------------------------------------------------------------

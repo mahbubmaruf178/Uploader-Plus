@@ -281,137 +281,145 @@ func (p *ProtonDriveManager) invalidateCache() {
 	cache.InvalidateHostConfigCache("protondrive", &p.RawConfig)
 }
 
-func (p *ProtonDriveManager) acquireDrive(ctx context.Context) (*protonbridge.ProtonDrive, error) {
-	key := p.sessionKey()
-	sessPath := p.sessionFilePath()
-
+func lookupPooledProtonDrive(key string) (*protonbridge.ProtonDrive, bool) {
 	protonPoolMu.Lock()
-	if pc, ok := protonPool[key]; ok && pc != nil && pc.drive != nil {
-		pc.mu.Lock()
-		fresh := time.Since(pc.lastUsed) < protonClientIdleTTL
-		if fresh {
-			pc.lastUsed = time.Now()
+	defer protonPoolMu.Unlock()
+	pc, ok := protonPool[key]
+	if !ok || pc == nil || pc.drive == nil {
+		return nil, false
+	}
+	pc.mu.Lock()
+	fresh := time.Since(pc.lastUsed) < protonClientIdleTTL
+	if fresh {
+		pc.lastUsed = time.Now()
+	}
+	pc.mu.Unlock()
+	if fresh {
+		return pc.drive, true
+	}
+	delete(protonPool, key)
+	return nil, false
+}
+
+func buildProtonBridgeConfig() *common.Config {
+	cfg := common.NewConfigWithDefaultValues()
+	appVer := strings.TrimSpace(os.Getenv("PROTONDRIVE_APP_VERSION"))
+	if appVer == "" {
+		appVer = protonAppVersion
+	}
+	cfg.AppVersion = appVer
+	cfg.ReplaceExistingDraft = true
+	cfg.EnableCaching = true
+	cfg.ConcurrentBlockUploadCount = 4
+	cfg.ConcurrentFileCryptoCount = 4
+	return cfg
+}
+
+func applyProtonReusableCreds(cfg *common.Config, reusable *common.ReusableCredentialData) *common.ProtonDriveCredential {
+	cfg.UseReusableLogin = true
+	cfg.ReusableCredential = reusable
+	return &common.ProtonDriveCredential{
+		UID:           reusable.UID,
+		AccessToken:   reusable.AccessToken,
+		RefreshToken:  reusable.RefreshToken,
+		SaltedKeyPass: reusable.SaltedKeyPass,
+	}
+}
+
+func (p *ProtonDriveManager) applyProtonFirstLoginCreds(cfg *common.Config) error {
+	if p.Username == "" || p.Password == "" {
+		return fmt.Errorf("Proton Drive requires both Email/Username and Password")
+	}
+	cfg.UseReusableLogin = false
+	cfg.FirstLoginCredential = &common.FirstLoginCredentialData{
+		Username:        p.Username,
+		Password:        p.Password,
+		MailboxPassword: p.MailboxPassword,
+		TwoFA:           ResolveTwoFACode(p.TwoFA, time.Now()),
+	}
+	return nil
+}
+
+func makeProtonAuthHandler(sessPath, username string, activeCred **common.ProtonDriveCredential, credMu *sync.Mutex) func(proton.Auth) {
+	return func(auth proton.Auth) {
+		credMu.Lock()
+		if *activeCred == nil {
+			*activeCred = &common.ProtonDriveCredential{}
 		}
-		pc.mu.Unlock()
-		if fresh {
-			protonPoolMu.Unlock()
-			return pc.drive, nil
+		if auth.UID != "" {
+			(*activeCred).UID = auth.UID
 		}
+		if auth.AccessToken != "" {
+			(*activeCred).AccessToken = auth.AccessToken
+		}
+		if auth.RefreshToken != "" {
+			(*activeCred).RefreshToken = auth.RefreshToken
+		}
+		snap := **activeCred
+		credMu.Unlock()
+		savePersistedSession(sessPath, username, &snap)
+	}
+}
+
+func makeProtonDeAuthHandler(key, sessPath string) func() {
+	return func() {
+		protonPoolMu.Lock()
 		delete(protonPool, key)
+		protonPoolMu.Unlock()
+		_ = os.Remove(sessPath)
 	}
-	protonPoolMu.Unlock()
+}
 
-	if p.Username == "" && p.ClientUID == "" {
-		return nil, fmt.Errorf("Proton Drive username/email and password are required in Host Manager")
+func (p *ProtonDriveManager) tryProtonLogin(ctx context.Context, key, sessPath string, reusable *common.ReusableCredentialData) (*protonbridge.ProtonDrive, *common.ProtonDriveCredential, error) {
+	cfg := buildProtonBridgeConfig()
+	var activeCred *common.ProtonDriveCredential
+	var credMu sync.Mutex
+	if reusable != nil {
+		activeCred = applyProtonReusableCreds(cfg, reusable)
+	} else if err := p.applyProtonFirstLoginCreds(cfg); err != nil {
+		return nil, nil, err
 	}
-
-	connectCtx, cancel := context.WithTimeout(ctx, protonConnectTimeout)
-	defer cancel()
-
-	// Helper to build a bridge config and attempt login
-	tryLogin := func(reusable *common.ReusableCredentialData) (*protonbridge.ProtonDrive, *common.ProtonDriveCredential, error) {
-		cfg := common.NewConfigWithDefaultValues()
-		appVer := strings.TrimSpace(os.Getenv("PROTONDRIVE_APP_VERSION"))
-		if appVer == "" {
-			appVer = protonAppVersion
-		}
-		cfg.AppVersion = appVer
-		cfg.ReplaceExistingDraft = true
-		cfg.EnableCaching = true
-		cfg.ConcurrentBlockUploadCount = 4
-		cfg.ConcurrentFileCryptoCount = 4
-
-		var activeCred *common.ProtonDriveCredential
-		var credMu sync.Mutex
-
-		authHandler := func(auth proton.Auth) {
-			credMu.Lock()
-			if activeCred == nil {
-				activeCred = &common.ProtonDriveCredential{}
-			}
-			if auth.UID != "" {
-				activeCred.UID = auth.UID
-			}
-			if auth.AccessToken != "" {
-				activeCred.AccessToken = auth.AccessToken
-			}
-			if auth.RefreshToken != "" {
-				activeCred.RefreshToken = auth.RefreshToken
-			}
-			snap := *activeCred
-			credMu.Unlock()
-			savePersistedSession(sessPath, p.Username, &snap)
-		}
-
-		deAuthHandler := func() {
-			protonPoolMu.Lock()
-			delete(protonPool, key)
-			protonPoolMu.Unlock()
-			_ = os.Remove(sessPath)
-		}
-
-		if reusable != nil {
-			cfg.UseReusableLogin = true
-			cfg.ReusableCredential = reusable
-			activeCred = &common.ProtonDriveCredential{
-				UID:           reusable.UID,
-				AccessToken:   reusable.AccessToken,
-				RefreshToken:  reusable.RefreshToken,
-				SaltedKeyPass: reusable.SaltedKeyPass,
-			}
-		} else {
-			if p.Username == "" || p.Password == "" {
-				return nil, nil, fmt.Errorf("Proton Drive requires both Email/Username and Password")
-			}
-			cfg.UseReusableLogin = false
-			cfg.FirstLoginCredential = &common.FirstLoginCredentialData{
-				Username:        p.Username,
-				Password:        p.Password,
-				MailboxPassword: p.MailboxPassword,
-				TwoFA:           ResolveTwoFACode(p.TwoFA, time.Now()),
-			}
-		}
-
-		drive, cred, err := protonbridge.NewProtonDrive(connectCtx, cfg, authHandler, deAuthHandler)
-		if err != nil {
-			return nil, nil, err
-		}
-		if cred != nil {
-			credMu.Lock()
-			activeCred = cred
-			credMu.Unlock()
-			savePersistedSession(sessPath, p.Username, cred)
-		}
-		return drive, cred, nil
+	authHandler := makeProtonAuthHandler(sessPath, p.Username, &activeCred, &credMu)
+	deAuthHandler := makeProtonDeAuthHandler(key, sessPath)
+	drive, cred, err := protonbridge.NewProtonDrive(ctx, cfg, authHandler, deAuthHandler)
+	if err != nil {
+		return nil, nil, err
 	}
+	if cred != nil {
+		credMu.Lock()
+		activeCred = cred
+		credMu.Unlock()
+		savePersistedSession(sessPath, p.Username, cred)
+	}
+	return drive, cred, nil
+}
 
-	// 1. Try persisted reusable session first (avoids re-entering 2FA on every launch)
+func (p *ProtonDriveManager) loginWithSavedOrFresh(ctx context.Context, key, sessPath string) (*protonbridge.ProtonDrive, *common.ProtonDriveCredential, error) {
 	var drive *protonbridge.ProtonDrive
 	var cred *common.ProtonDriveCredential
 	var err error
-
 	if saved := loadPersistedSession(sessPath); saved != nil {
-		drive, cred, err = tryLogin(&common.ReusableCredentialData{
-			UID:           saved.UID,
-			AccessToken:   saved.AccessToken,
-			RefreshToken:  saved.RefreshToken,
-			SaltedKeyPass: saved.SaltedKeyPass,
-		})
+		reusable := &common.ReusableCredentialData{
+			UID: saved.UID, AccessToken: saved.AccessToken,
+			RefreshToken: saved.RefreshToken, SaltedKeyPass: saved.SaltedKeyPass,
+		}
+		drive, cred, err = p.tryProtonLogin(ctx, key, sessPath, reusable)
 		if err != nil {
 			logger.Warnf("[ProtonDrive] Persisted session expired/rejected (%v); signing in fresh with credentials", err)
 			_ = os.Remove(sessPath)
 			drive = nil
 		}
 	}
-
-	// 2. If no persisted session worked, perform full Proton SRP login with Username + Password (+ optional 2FA)
 	if drive == nil {
-		drive, cred, err = tryLogin(nil)
+		drive, cred, err = p.tryProtonLogin(ctx, key, sessPath, nil)
 		if err != nil {
-			return nil, formatProtonAuthError(err)
+			return nil, nil, formatProtonAuthError(err)
 		}
 	}
+	return drive, cred, nil
+}
 
+func storePooledProtonDrive(key, sessPath string, drive *protonbridge.ProtonDrive, cred *common.ProtonDriveCredential) {
 	pc := &pooledProtonClient{
 		key:         key,
 		sessionPath: sessPath,
@@ -419,11 +427,27 @@ func (p *ProtonDriveManager) acquireDrive(ctx context.Context) (*protonbridge.Pr
 		cred:        cred,
 		lastUsed:    time.Now(),
 	}
-
 	protonPoolMu.Lock()
 	protonPool[key] = pc
 	protonPoolMu.Unlock()
+}
 
+func (p *ProtonDriveManager) acquireDrive(ctx context.Context) (*protonbridge.ProtonDrive, error) {
+	key := p.sessionKey()
+	if drive, ok := lookupPooledProtonDrive(key); ok {
+		return drive, nil
+	}
+	if p.Username == "" && p.ClientUID == "" {
+		return nil, fmt.Errorf("Proton Drive username/email and password are required in Host Manager")
+	}
+	connectCtx, cancel := context.WithTimeout(ctx, protonConnectTimeout)
+	defer cancel()
+	sessPath := p.sessionFilePath()
+	drive, cred, err := p.loginWithSavedOrFresh(connectCtx, key, sessPath)
+	if err != nil {
+		return nil, err
+	}
+	storePooledProtonDrive(key, sessPath, drive, cred)
 	return drive, nil
 }
 

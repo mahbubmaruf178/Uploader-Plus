@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/md5"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -196,199 +195,30 @@ func (p *PikPakManager) GetAccessToken(ctx context.Context) (string, string, err
 	return p.getAccessToken(ctx)
 }
 func (p *PikPakManager) getAccessToken(ctx context.Context) (string, string, error) {
-	refreshToken := strings.TrimSpace(p.Config.RefreshToken)
-	username := strings.TrimSpace(p.Config.Username)
-	rawPass := strings.TrimSpace(p.Config.Pass)
+	refreshToken, directBearer := parsePikPakTokenInputs(strings.TrimSpace(p.Config.RefreshToken), strings.TrimSpace(p.Config.APIKey))
 	apiKey := strings.TrimSpace(p.Config.APIKey)
-	devID := p.deviceID()
-	directBearer := ""
-
-	// Support pasting token JSON ({"access_token":"...","refresh_token":"..."}) in refresh_token or api_key
-	for _, candidate := range []string{refreshToken, apiKey} {
-		if strings.HasPrefix(candidate, "{") && (strings.Contains(candidate, "refresh_token") || strings.Contains(candidate, "access_token")) {
-			var tokObj struct {
-				AccessToken  string `json:"access_token"`
-				RefreshToken string `json:"refresh_token"`
-			}
-			if json.Unmarshal([]byte(candidate), &tokObj) == nil {
-				if tokObj.RefreshToken != "" {
-					refreshToken = strings.TrimSpace(tokObj.RefreshToken)
-				}
-				if tokObj.AccessToken != "" {
-					directBearer = cleanBearerToken(tokObj.AccessToken)
-				}
-			}
-		}
+	if tok, ok := resolvePikPakDirectBearer(apiKey, refreshToken, directBearer); ok {
+		return tok, "", nil
 	}
-
-	// 0. PikPak Personal Access Token (PAT) / Direct JWT Bearer Token (eyJ...)
-	// Personal Access Tokens from PikPak Settings -> Connected Apps are ready-to-use RS256 JWTs
-	// and must be sent directly as `Authorization: Bearer <token>` without calling /v1/auth/token or /v1/auth/signin.
-	for _, candidate := range []string{apiKey, refreshToken} {
-		if candidate == "" {
-			continue
-		}
-		if isPikPakJWT(candidate) || (len(candidate) >= 7 && strings.EqualFold(candidate[:7], "bearer ")) {
-			return cleanBearerToken(candidate), "", nil
-		}
-	}
-	// If a JSON payload only supplied access_token without a refresh_token, use it directly.
-	if directBearer != "" && (refreshToken == "" || strings.HasPrefix(refreshToken, "{")) {
-		return directBearer, "", nil
-	}
-
+	devID, username, rawPass := p.deviceID(), strings.TrimSpace(p.Config.Username), strings.TrimSpace(p.Config.Pass)
 	cacheKey := fmt.Sprintf("rclone_pikpak|%s|%s|%s|%s", devID, username, refreshToken, apiKey)
-	rclonePikPakSessionCacheMu.Lock()
-	if entry, ok := rclonePikPakSessionCache[cacheKey]; ok {
-		if entry.accessToken != "" && time.Now().Before(entry.expiresAt) {
-			rclonePikPakSessionCacheMu.Unlock()
-			return entry.accessToken, entry.captchaToken, nil
-		}
-		if entry.refreshToken != "" {
-			refreshToken = entry.refreshToken
-		}
+	var hit bool
+	var acc, capTok string
+	if acc, capTok, refreshToken, hit = lookupPikPakSessionCache(cacheKey, refreshToken); hit {
+		return acc, capTok, nil
 	}
-	rclonePikPakSessionCacheMu.Unlock()
-
 	httpClient := &http.Client{Timeout: 30 * time.Second}
-
-	// 1. OAuth Refresh Token flow (user.mypikpak.com/v1/auth/token)
-	var refreshErr error
-	if refreshToken != "" && !strings.HasPrefix(refreshToken, "{") {
-		payload := map[string]string{
-			"client_id":     rclonePikPakClientID,
-			"client_secret": rclonePikPakClientSecret,
-			"grant_type":    "refresh_token",
-			"refresh_token": refreshToken,
-		}
-		b, _ := json.Marshal(payload)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://user.mypikpak.com/v1/auth/token", bytes.NewReader(b))
-		if err == nil {
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("User-Agent", p.userAgent())
-			req.Header.Set("X-Device-Id", devID)
-			if resp, rErr := httpClient.Do(req); rErr == nil {
-				body, _ := io.ReadAll(resp.Body)
-				resp.Body.Close()
-				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-					var tok struct {
-						AccessToken  string `json:"access_token"`
-						RefreshToken string `json:"refresh_token"`
-						Sub          string `json:"sub"`
-						ExpiresIn    int    `json:"expires_in"`
-					}
-					if json.Unmarshal(body, &tok) == nil && tok.AccessToken != "" {
-						capTok := p.fetchCaptchaToken(ctx, "GET:/drive/v1/files", tok.Sub, "")
-						rclonePikPakSessionCacheMu.Lock()
-						rclonePikPakSessionCache[cacheKey] = pikpakSessionCacheEntry{
-							accessToken:  tok.AccessToken,
-							refreshToken: tok.RefreshToken,
-							userID:       tok.Sub,
-							captchaToken: capTok,
-							expiresAt:    time.Now().Add(45 * time.Minute),
-						}
-						rclonePikPakSessionCacheMu.Unlock()
-						return tok.AccessToken, capTok, nil
-					}
-				} else {
-					refreshErr = fmt.Errorf("PikPak token refresh failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
-				}
-			} else {
-				refreshErr = fmt.Errorf("PikPak token refresh request failed: %w", rErr)
-			}
-		}
+	acc, capTok, refreshErr := p.tryPikPakRefreshFlow(ctx, httpClient, cacheKey, devID, refreshToken)
+	if acc != "" {
+		return acc, capTok, nil
 	}
-
-	// 2. Direct bearer access token in api_key (preferred over password login)
 	if apiKey != "" && !strings.HasPrefix(apiKey, "{") {
 		return cleanBearerToken(apiKey), "", nil
 	}
 	if directBearer != "" {
 		return directBearer, "", nil
 	}
-
-	// 3. Username + Password flow with shield captcha/init
-	if username != "" && rawPass != "" {
-		passwordsToTry := []string{rawPass}
-		if revealed := revealRcloneSecret(rawPass); revealed != "" && revealed != rawPass {
-			passwordsToTry = []string{revealed, rawPass}
-		}
-
-		var lastErr error
-		for _, password := range passwordsToTry {
-			captchaToken := p.fetchCaptchaToken(ctx, "POST:/v1/auth/signin", "", username)
-			payload := map[string]string{
-				"client_id":     rclonePikPakClientID,
-				"client_secret": rclonePikPakClientSecret,
-				"username":      username,
-				"password":      password,
-				"captcha_token": captchaToken,
-			}
-			b, _ := json.Marshal(payload)
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://user.mypikpak.com/v1/auth/signin", bytes.NewReader(b))
-			if err != nil {
-				logger.Errorf("[PikPak] PikPakManager.getAccessToken: http.NewRequestWithContext failed: %v", err)
-				lastErr = err
-				continue
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("User-Agent", p.userAgent())
-			req.Header.Set("X-Device-Id", devID)
-			if captchaToken != "" {
-				req.Header.Set("X-Captcha-Token", captchaToken)
-			}
-
-			resp, err := httpClient.Do(req)
-			if err != nil {
-				logger.Errorf("[PikPak] PikPakManager.getAccessToken: httpClient.Do failed: %v", err)
-				lastErr = fmt.Errorf("pikpak signin request failed: %w", err)
-				continue
-			}
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				var tok struct {
-					AccessToken  string `json:"access_token"`
-					RefreshToken string `json:"refresh_token"`
-					Sub          string `json:"sub"`
-				}
-				if err := json.Unmarshal(body, &tok); err == nil && tok.AccessToken != "" {
-					apiCapTok := p.fetchCaptchaToken(ctx, "GET:/drive/v1/files", tok.Sub, username)
-					if apiCapTok == "" {
-						apiCapTok = captchaToken
-					}
-					rclonePikPakSessionCacheMu.Lock()
-					rclonePikPakSessionCache[cacheKey] = pikpakSessionCacheEntry{
-						accessToken:  tok.AccessToken,
-						refreshToken: tok.RefreshToken,
-						userID:       tok.Sub,
-						captchaToken: apiCapTok,
-						expiresAt:    time.Now().Add(45 * time.Minute),
-					}
-					rclonePikPakSessionCacheMu.Unlock()
-					return tok.AccessToken, apiCapTok, nil
-				}
-			}
-			bodyStr := string(body)
-			if resp.StatusCode == http.StatusBadRequest && (strings.Contains(bodyStr, "captcha_required") || strings.Contains(bodyStr, `"error_code":4001`)) {
-				lastErr = fmt.Errorf("PikPak requires interactive safety verification for password sign-in (error 4001). Generate a Personal Access Token in PikPak Settings -> Connected Apps and paste it in Host Manager -> Edit PikPak Account")
-				break
-			}
-			if strings.Contains(strings.ToLower(bodyStr), "too frequent") || resp.StatusCode == http.StatusTooManyRequests {
-				lastErr = fmt.Errorf("PikPak rate-limited this request (%d): reduce concurrent uploads or wait a moment before retrying", resp.StatusCode)
-				break
-			}
-			lastErr = fmt.Errorf("pikpak signin failed (%d): %s", resp.StatusCode, bodyStr)
-		}
-		return "", "", lastErr
-	}
-
-	if refreshErr != nil {
-		return "", "", refreshErr
-	}
-
-	return "", "", fmt.Errorf("pikpak credentials required (Personal Access Token, refresh_token, or username + password)")
+	return p.finishPikPakAuth(ctx, httpClient, cacheKey, devID, username, rawPass, refreshErr)
 }
 
 func (p *PikPakManager) setHeaders(req *http.Request, token, captchaToken string) {
@@ -775,288 +605,164 @@ func signPikPakS3Request(req *http.Request, params pikpakResumableParams, payloa
 	req.Header.Set("Authorization", authHeader)
 }
 
+type pikpakUploadInitResponse struct {
+	UploadType string `json:"upload_type"`
+	File       struct {
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Phase string `json:"phase"`
+	} `json:"file"`
+	Resumable *struct {
+		Kind   string                `json:"kind"`
+		Params pikpakResumableParams `json:"params"`
+	} `json:"resumable"`
+}
+
 // UploadFileFromFileWithContext uploads a file to PikPak using rclone's GCID deduplication + S3 multipart upload.
 func (p *PikPakManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
-	stat, err := os.Stat(filePath)
+	fileSize, fileName, gcid, err := preparePikPakUploadMeta(filePath)
 	if err != nil {
-		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: os.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
+		return nil, err
 	}
-	fileSize := stat.Size()
-	fileName := filepath.Base(filePath)
-
 	token, captchaToken, err := p.getAccessToken(ctx)
 	if err != nil {
 		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: p.getAccessToken failed: %v", err)
 		return nil, err
 	}
+	mimeType := RcloneMimeType(fileName)
+	initRes, err := p.initPikPakUpload(ctx, token, captchaToken, fileName, fileSize, gcid, p.resolveRootFolder(folderID), mimeType)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.completePikPakUpload(ctx, filePath, fileName, fileSize, gcid, mimeType, initRes, progressFn); err != nil {
+		return nil, err
+	}
+	fileID := initRes.File.ID
+	shareURL := p.createPikPakShareLink(ctx, token, captchaToken, fileID)
+	logger.Infof("[PikPak] Upload completed: %s (ID=%s, URL=%s)", fileName, fileID, shareURL)
+	return map[string]any{
+		"status": 200, "filecode": fileID, "filename": fileName, "url": shareURL,
+	}, nil
+}
 
-	// Calculate PikPak GCID hash (rclone backend/pikpak/gcid.go)
+func preparePikPakUploadMeta(filePath string) (int64, string, string, error) {
+	stat, err := os.Stat(filePath)
+	if err != nil {
+		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: os.Stat failed: %v", err)
+		return 0, "", "", fmt.Errorf("failed to stat file %s: %w", filePath, err)
+	}
+	fileSize := stat.Size()
 	gcid, err := calcPikPakGCID(filePath, fileSize)
 	if err != nil {
 		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: calcPikPakGCID failed: %v", err)
-		return nil, fmt.Errorf("failed to calculate pikpak GCID: %w", err)
+		return 0, "", "", fmt.Errorf("failed to calculate pikpak GCID: %w", err)
 	}
+	return fileSize, filepath.Base(filePath), gcid, nil
+}
 
-	parentID := p.resolveRootFolder(folderID)
-	mimeType := RcloneMimeType(fileName)
-
+func (p *PikPakManager) initPikPakUpload(ctx context.Context, token, captchaToken, fileName string, fileSize int64, gcid, parentID, mimeType string) (*pikpakUploadInitResponse, error) {
 	initPayload := map[string]any{
-		"kind":        "drive#file",
-		"name":        fileName,
-		"size":        strconv.FormatInt(fileSize, 10),
-		"hash":        gcid,
-		"parent_id":   parentID,
-		"upload_type": "UPLOAD_TYPE_RESUMABLE",
-		"mime_type":   mimeType,
-		"objProvider": map[string]string{
-			"provider": "UPLOAD_TYPE_UNKNOWN",
-		},
+		"kind": "drive#file", "name": fileName, "size": strconv.FormatInt(fileSize, 10),
+		"hash": gcid, "parent_id": parentID, "upload_type": "UPLOAD_TYPE_RESUMABLE",
+		"mime_type": mimeType, "objProvider": map[string]string{"provider": "UPLOAD_TYPE_UNKNOWN"},
 	}
 	initBytes, _ := json.Marshal(initPayload)
-
-	initReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api-drive.mypikpak.com/drive/v1/files", bytes.NewReader(initBytes))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api-drive.mypikpak.com/drive/v1/files", bytes.NewReader(initBytes))
 	if err != nil {
 		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
 		return nil, err
 	}
-	p.setHeaders(initReq, token, captchaToken)
-	initReq.Header.Set("Content-Type", "application/json")
+	p.setHeaders(req, token, captchaToken)
+	req.Header.Set("Content-Type", "application/json")
+	return p.doInitPikPakUpload(req)
+}
 
-	initResp, err := p.Client.Do(initReq)
+func (p *PikPakManager) doInitPikPakUpload(req *http.Request) (*pikpakUploadInitResponse, error) {
+	resp, err := p.Client.Do(req)
 	if err != nil {
 		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: p.Client.Do failed: %v", err)
 		return nil, fmt.Errorf("pikpak upload init failed: %w", err)
 	}
-	defer initResp.Body.Close()
-
-	initBody, _ := io.ReadAll(initResp.Body)
-	if initResp.StatusCode < 200 || initResp.StatusCode >= 300 {
-		return nil, fmt.Errorf("pikpak upload init error (%d): %s", initResp.StatusCode, string(initBody))
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("pikpak upload init error (%d): %s", resp.StatusCode, string(body))
 	}
-
-	var initRes struct {
-		UploadType string `json:"upload_type"`
-		File       struct {
-			ID    string `json:"id"`
-			Name  string `json:"name"`
-			Phase string `json:"phase"`
-		} `json:"file"`
-		Resumable *struct {
-			Kind   string                `json:"kind"`
-			Params pikpakResumableParams `json:"params"`
-		} `json:"resumable"`
-	}
-	if err := json.Unmarshal(initBody, &initRes); err != nil {
+	var initRes pikpakUploadInitResponse
+	if err := json.Unmarshal(body, &initRes); err != nil {
 		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: json.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("failed to parse pikpak upload init response: %w", err)
 	}
+	return &initRes, nil
+}
 
-	fileID := initRes.File.ID
-
-	// Check if GCID hit instant server-side deduplication (PHASE_TYPE_COMPLETE or nil resumable params)
+func (p *PikPakManager) completePikPakUpload(ctx context.Context, filePath, fileName string, fileSize int64, gcid, mimeType string, initRes *pikpakUploadInitResponse, progressFn config.HostUploadProgressFunc) error {
 	if initRes.File.Phase == "PHASE_TYPE_COMPLETE" || initRes.Resumable == nil || initRes.Resumable.Params.Endpoint == "" {
 		if progressFn != nil {
 			progressFn(fileSize, fileSize, 0, 100.0)
 		}
-		logger.Infof("[PikPak] Instant GCID deduplication upload completed for %s (ID=%s, GCID=%s)", fileName, fileID, gcid)
-	} else {
-		if err := p.uploadS3Multipart(ctx, filePath, fileSize, mimeType, initRes.Resumable.Params, progressFn); err != nil {
-			logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: p.uploadS3Multipart failed: %v", err)
-			return nil, err
-		}
+		logger.Infof("[PikPak] Instant GCID deduplication upload completed for %s (ID=%s, GCID=%s)", fileName, initRes.File.ID, gcid)
+		return nil
 	}
+	if err := p.uploadS3Multipart(ctx, filePath, fileSize, mimeType, initRes.Resumable.Params, progressFn); err != nil {
+		logger.Errorf("[PikPak] PikPakManager.UploadFileFromFileWithContext: p.uploadS3Multipart failed: %v", err)
+		return err
+	}
+	return nil
+}
 
+func (p *PikPakManager) createPikPakShareLink(ctx context.Context, token, captchaToken, fileID string) string {
 	shareURL := fmt.Sprintf("https://mypikpak.com/drive/all/%s", fileID)
-	if fileID != "" {
-		shareReqBody, _ := json.Marshal(map[string]any{
-			"file_ids":         []string{fileID},
-			"share_to":         "publiclink",
-			"expiration_days":  -1,
-			"pass_code_option": "NOT_REQUIRED",
-		})
-		sReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api-drive.mypikpak.com/drive/v1/share", bytes.NewReader(shareReqBody))
-		if err == nil {
-			p.setHeaders(sReq, token, captchaToken)
-			sReq.Header.Set("Content-Type", "application/json")
-			if sResp, sErr := p.Client.Do(sReq); sErr == nil {
-				sBody, _ := io.ReadAll(sResp.Body)
-				sResp.Body.Close()
-				var sParsed struct {
-					ShareURL string `json:"share_url"`
-				}
-				if json.Unmarshal(sBody, &sParsed) == nil && sParsed.ShareURL != "" {
-					shareURL = sParsed.ShareURL
-				}
-			}
+	if fileID == "" {
+		return shareURL
+	}
+	body, _ := json.Marshal(map[string]any{
+		"file_ids": []string{fileID}, "share_to": "publiclink",
+		"expiration_days": -1, "pass_code_option": "NOT_REQUIRED",
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api-drive.mypikpak.com/drive/v1/share", bytes.NewReader(body))
+	if err != nil {
+		return shareURL
+	}
+	p.setHeaders(req, token, captchaToken)
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := p.Client.Do(req); err == nil {
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var parsed struct {
+			ShareURL string `json:"share_url"`
+		}
+		if json.Unmarshal(respBody, &parsed) == nil && parsed.ShareURL != "" {
+			return parsed.ShareURL
 		}
 	}
-
-	logger.Infof("[PikPak] Upload completed: %s (ID=%s, URL=%s)", fileName, fileID, shareURL)
-	return map[string]any{
-		"status":   200,
-		"filecode": fileID,
-		"filename": fileName,
-		"url":      shareURL,
-	}, nil
+	return shareURL
 }
 
 func (p *PikPakManager) uploadS3Multipart(ctx context.Context, filePath string, fileSize int64, mimeType string, params pikpakResumableParams, progressFn config.HostUploadProgressFunc) error {
-	endpoint := strings.TrimSpace(params.Endpoint)
-	if !strings.HasPrefix(endpoint, "http") {
-		if strings.HasPrefix(endpoint, params.Bucket+".") {
-			endpoint = "https://" + endpoint
-		} else {
-			endpoint = "https://" + params.Bucket + "." + endpoint
-		}
-	}
-	baseURL := strings.TrimRight(endpoint, "/") + "/" + strings.TrimLeft(params.Key, "/")
-
-	// Step 1: CreateMultipartUpload (POST ?uploads)
-	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"?uploads=", nil)
+	baseURL := resolvePikPakS3BaseURL(params)
+	uploadID, err := p.createPikPakS3Multipart(ctx, baseURL, mimeType, params)
 	if err != nil {
-		logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: http.NewRequestWithContext failed: %v", err)
 		return err
 	}
-	createReq.Header.Set("Content-Type", mimeType)
-	createReq.Header.Set("User-Agent", p.userAgent())
-	signPikPakS3Request(createReq, params, sha256Hex(nil))
-
-	createResp, err := p.Client.Do(createReq)
-	if err != nil {
-		logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: p.Client.Do failed: %v", err)
-		return fmt.Errorf("pikpak S3 CreateMultipartUpload failed: %w", err)
-	}
-	createBody, _ := io.ReadAll(createResp.Body)
-	createResp.Body.Close()
-
-	if createResp.StatusCode < 200 || createResp.StatusCode >= 300 {
-		return fmt.Errorf("pikpak S3 CreateMultipartUpload error (%d): %s", createResp.StatusCode, string(createBody))
-	}
-
-	var initMP struct {
-		UploadID string `xml:"UploadId"`
-	}
-	if err := xml.Unmarshal(createBody, &initMP); err != nil || initMP.UploadID == "" {
-		return fmt.Errorf("failed to parse S3 UploadId: %s", string(createBody))
-	}
-
 	f, err := os.Open(filePath)
 	if err != nil {
 		logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: os.Open failed: %v", err)
 		return err
 	}
 	defer f.Close()
-
 	startTime := time.Now()
-	progressTracker := &progress.HostProgressReader{
-		HostName:   "PikPak",
-		Total:      fileSize,
-		StartTime:  startTime,
-		LastReport: startTime,
-		ProgressFn: progressFn,
+	tracker := &progress.HostProgressReader{
+		HostName: "PikPak", Total: fileSize, StartTime: startTime, LastReport: startTime, ProgressFn: progressFn,
 	}
-	var uploadedTotal int64
-	var completedParts []pikpakCompletePart
-
-	smallBuf := make([]byte, 32*1024)
-	partNum := 1
-	var offset int64
-
-	for {
-		chunkLen := int64(pikpakDefaultChunkSize)
-		if offset+chunkLen > fileSize {
-			chunkLen = fileSize - offset
-		}
-		if chunkLen < 0 {
-			chunkLen = 0
-		}
-
-		h := sha256.New()
-		if chunkLen > 0 {
-			if _, copyErr := io.CopyBuffer(h, io.NewSectionReader(f, offset, chunkLen), smallBuf); copyErr != nil {
-				logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: io.CopyBuffer failed: %v", copyErr)
-				return copyErr
-			}
-		}
-		payloadHash := hex.EncodeToString(h.Sum(nil))
-
-		partURL := fmt.Sprintf("%s?partNumber=%d&uploadId=%s", baseURL, partNum, url.QueryEscape(initMP.UploadID))
-		progressTracker.Reader = io.NewSectionReader(f, offset, chunkLen)
-
-		partReq, err := http.NewRequestWithContext(ctx, http.MethodPut, partURL, progressTracker)
-		if err != nil {
-			logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: http.NewRequestWithContext failed: %v", err)
-			return err
-		}
-		partReq.ContentLength = chunkLen
-		partReq.Header.Set("Content-Type", "application/octet-stream")
-		partReq.Header.Set("User-Agent", p.userAgent())
-		signPikPakS3Request(partReq, params, payloadHash)
-
-		partResp, err := p.Client.Do(partReq)
-		if err != nil {
-			logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: p.Client.Do failed: %v", err)
-			return fmt.Errorf("pikpak S3 UploadPart %d failed: %w", partNum, err)
-		}
-		partBody, _ := io.ReadAll(partResp.Body)
-		partResp.Body.Close()
-
-		if partResp.StatusCode < 200 || partResp.StatusCode >= 300 {
-			return fmt.Errorf("pikpak S3 UploadPart %d error (%d): %s", partNum, partResp.StatusCode, string(partBody))
-		}
-
-		etag := strings.TrimSpace(partResp.Header.Get("ETag"))
-		completedParts = append(completedParts, pikpakCompletePart{
-			PartNumber: partNum,
-			ETag:       etag,
-		})
-
-		offset += chunkLen
-		uploadedTotal += chunkLen
-		partNum++
-
-		if uploadedTotal >= fileSize {
-			break
-		}
-	}
-
-	// Step 3: CompleteMultipartUpload
-	completeXML, err := xml.Marshal(pikpakCompleteMultipartUpload{Parts: completedParts})
+	completedParts, err := p.uploadPikPakS3Parts(ctx, f, fileSize, baseURL, uploadID, params, tracker)
 	if err != nil {
-		logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: xml.Marshal failed: %v", err)
 		return err
 	}
-	completeURL := fmt.Sprintf("%s?uploadId=%s", baseURL, url.QueryEscape(initMP.UploadID))
-	compReq, err := http.NewRequestWithContext(ctx, http.MethodPost, completeURL, bytes.NewReader(completeXML))
-	if err != nil {
-		logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: http.NewRequestWithContext failed: %v", err)
+	if err := p.completePikPakS3Multipart(ctx, baseURL, uploadID, params, completedParts); err != nil {
 		return err
 	}
-	compReq.Header.Set("Content-Type", "application/xml")
-	compReq.Header.Set("User-Agent", p.userAgent())
-	signPikPakS3Request(compReq, params, sha256Hex(completeXML))
-
-	compResp, err := p.Client.Do(compReq)
-	if err != nil {
-		logger.Errorf("[PikPak] PikPakManager.uploadS3Multipart: p.Client.Do failed: %v", err)
-		return fmt.Errorf("pikpak S3 CompleteMultipartUpload failed: %w", err)
-	}
-	compBody, _ := io.ReadAll(compResp.Body)
-	compResp.Body.Close()
-
-	if compResp.StatusCode < 200 || compResp.StatusCode >= 300 {
-		return fmt.Errorf("pikpak S3 CompleteMultipartUpload error (%d): %s", compResp.StatusCode, string(compBody))
-	}
-
-	if progressFn != nil {
-		elapsed := time.Since(startTime).Seconds()
-		var speed float64
-		if elapsed > 0 {
-			speed = float64(fileSize) / elapsed
-		}
-		progressFn(fileSize, fileSize, speed, 100.0)
-	}
+	reportPikPakMultipartDone(progressFn, startTime, fileSize)
 	return nil
 }
 

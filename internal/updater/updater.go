@@ -176,11 +176,39 @@ func Apply(ctx context.Context, info *ReleaseInfo, onProgress ProgressCallback) 
 		return "", errors.New("an update is already in progress")
 	}
 	defer applyMu.Unlock()
-
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	exePath, expectedHash, err := prepareUpdateApply(ctx, info)
+	if err != nil {
+		return "", err
+	}
+	tmpPath, downloaded, err := downloadUpdateToTemp(ctx, info, filepath.Dir(exePath), expectedHash, onProgress)
+	if err != nil {
+		return "", err
+	}
+	if err := installVerifiedUpdate(exePath, tmpPath, info.LatestVersion); err != nil {
+		return "", err
+	}
+	if onProgress != nil {
+		onProgress(downloaded, downloaded, 100.0)
+	}
+	return exePath, nil
+}
 
+func prepareUpdateApply(ctx context.Context, info *ReleaseInfo) (string, string, error) {
+	exePath, err := resolveCurrentExecutable()
+	if err != nil {
+		return "", "", err
+	}
+	expectedHash, err := resolveExpectedUpdateHash(ctx, info)
+	if err != nil {
+		return "", "", err
+	}
+	return exePath, expectedHash, nil
+}
+
+func resolveCurrentExecutable() (string, error) {
 	exePath, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve current executable: %w", err)
@@ -188,23 +216,25 @@ func Apply(ctx context.Context, info *ReleaseInfo, onProgress ProgressCallback) 
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 		exePath = resolved
 	}
-	exeDir := filepath.Dir(exePath)
+	return exePath, nil
+}
 
-	// 1. Fetch expected SHA-256 checksum if the release published checksums.txt or <asset>.sha256
-	expectedHash := ""
-	if info.ChecksumURL != "" {
-		h, cErr := fetchExpectedSHA256(ctx, info.ChecksumURL, info.AssetName)
-		if cErr != nil {
-			logger.Warnf("[Updater] Could not fetch checksum (%v); aborting for safety", cErr)
-			return "", fmt.Errorf("checksum verification failed: %w", cErr)
-		}
-		expectedHash = h
+func resolveExpectedUpdateHash(ctx context.Context, info *ReleaseInfo) (string, error) {
+	if info.ChecksumURL == "" {
+		return "", nil
 	}
+	h, err := fetchExpectedSHA256(ctx, info.ChecksumURL, info.AssetName)
+	if err != nil {
+		logger.Warnf("[Updater] Could not fetch checksum (%v); aborting for safety", err)
+		return "", fmt.Errorf("checksum verification failed: %w", err)
+	}
+	return h, nil
+}
 
-	// 2. Download new binary to a temporary sibling file (same filesystem for atomic rename)
+func downloadUpdateToTemp(ctx context.Context, info *ReleaseInfo, exeDir, expectedHash string, onProgress ProgressCallback) (string, int64, error) {
 	tmpFile, err := os.CreateTemp(exeDir, ".uploaderplus-update-*.tmp")
 	if err != nil {
-		return "", fmt.Errorf("failed to create temp file in %s (check write permissions): %w", exeDir, err)
+		return "", 0, fmt.Errorf("failed to create temp file in %s (check write permissions): %w", exeDir, err)
 	}
 	tmpPath := tmpFile.Name()
 	cleanupTmp := true
@@ -215,104 +245,116 @@ func Apply(ctx context.Context, info *ReleaseInfo, onProgress ProgressCallback) 
 		}
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, info.AssetURL, nil)
+	resp, err := openUpdateDownloadResp(ctx, info.AssetURL)
 	if err != nil {
-		return "", err
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+
+	downloaded, actualHash, err := streamUpdateToFile(resp, tmpFile, info, onProgress)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := finalizeVerifiedTempFile(tmpFile, actualHash, expectedHash, info.AssetName, downloaded); err != nil {
+		return "", 0, err
+	}
+	cleanupTmp = false
+	return tmpPath, downloaded, nil
+}
+
+func openUpdateDownloadResp(ctx context.Context, assetURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "UploaderPlus/"+version.Current)
 	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-
-	client := &http.Client{Timeout: 0} // streaming download controlled by ctx
-	resp, err := client.Do(req)
+	resp, err := (&http.Client{Timeout: 0}).Do(req)
 	if err != nil {
-		return "", fmt.Errorf("failed downloading update binary: %w", err)
+		return nil, fmt.Errorf("failed downloading update binary: %w", err)
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("update download returned HTTP %d", resp.StatusCode)
+		resp.Body.Close()
+		return nil, fmt.Errorf("update download returned HTTP %d", resp.StatusCode)
 	}
+	return resp, nil
+}
 
+func streamUpdateToFile(resp *http.Response, tmpFile *os.File, info *ReleaseInfo, onProgress ProgressCallback) (int64, string, error) {
 	total := resp.ContentLength
 	if total <= 0 {
 		total = info.AssetSize
 	}
-
 	hasher := sha256.New()
 	limited := io.LimitReader(resp.Body, maxDownloadSize)
 	buf := make([]byte, 64*1024)
 	var downloaded int64
-	lastEmit := time.Time{}
-
+	var lastEmit time.Time
 	for {
 		n, readErr := limited.Read(buf)
 		if n > 0 {
 			if _, wErr := tmpFile.Write(buf[:n]); wErr != nil {
-				return "", fmt.Errorf("failed writing update binary: %w", wErr)
+				return 0, "", fmt.Errorf("failed writing update binary: %w", wErr)
 			}
 			_, _ = hasher.Write(buf[:n])
 			downloaded += int64(n)
-
-			if onProgress != nil && (time.Since(lastEmit) >= 150*time.Millisecond || (total > 0 && downloaded >= total)) {
-				lastEmit = time.Now()
-				pct := 0.0
-				if total > 0 {
-					pct = float64(downloaded) / float64(total) * 100.0
-					if pct > 100 {
-						pct = 100
-					}
-				}
-				onProgress(downloaded, total, pct)
-			}
+			emitUpdateProgress(onProgress, downloaded, total, &lastEmit)
 		}
 		if readErr == io.EOF {
-			break
+			return downloaded, hex.EncodeToString(hasher.Sum(nil)), nil
 		}
 		if readErr != nil {
-			return "", fmt.Errorf("interrupted while downloading update: %w", readErr)
+			return 0, "", fmt.Errorf("interrupted while downloading update: %w", readErr)
 		}
 	}
+}
 
-	if downloaded == 0 {
-		return "", errors.New("downloaded update binary is empty")
+func emitUpdateProgress(onProgress ProgressCallback, downloaded, total int64, lastEmit *time.Time) {
+	if onProgress == nil || (time.Since(*lastEmit) < 150*time.Millisecond && (total <= 0 || downloaded < total)) {
+		return
 	}
+	*lastEmit = time.Now()
+	pct := 0.0
+	if total > 0 {
+		pct = min(float64(downloaded)/float64(total)*100.0, 100.0)
+	}
+	onProgress(downloaded, total, pct)
+}
 
+func finalizeVerifiedTempFile(tmpFile *os.File, actualHash, expectedHash, assetName string, downloaded int64) error {
+	if downloaded == 0 {
+		return errors.New("downloaded update binary is empty")
+	}
 	if err := tmpFile.Sync(); err != nil {
-		return "", fmt.Errorf("failed syncing update file: %w", err)
+		return fmt.Errorf("failed syncing update file: %w", err)
 	}
 	if err := tmpFile.Close(); err != nil {
-		return "", fmt.Errorf("failed closing update file: %w", err)
+		return fmt.Errorf("failed closing update file: %w", err)
 	}
-
-	// 3. Verify SHA-256 hash when present
 	if expectedHash != "" {
-		actualHash := hex.EncodeToString(hasher.Sum(nil))
 		if !strings.EqualFold(actualHash, expectedHash) {
-			return "", fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expectedHash, actualHash)
+			return fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expectedHash, actualHash)
 		}
-		logger.Infof("[Updater] SHA-256 verified for %s (%s)", info.AssetName, actualHash[:12])
+		logger.Infof("[Updater] SHA-256 verified for %s (%s)", assetName, actualHash[:12])
 	}
+	return nil
+}
 
-	// 4. Preserve executable permissions on Unix
+func installVerifiedUpdate(exePath, tmpPath, latestVersion string) error {
 	if runtime.GOOS != "windows" {
 		if err := os.Chmod(tmpPath, 0o755); err != nil {
-			return "", fmt.Errorf("failed to chmod updated binary: %w", err)
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("failed to chmod updated binary: %w", err)
 		}
 	}
-
-	// 5. Atomic swap (Windows requires renaming running .exe out of the way first)
 	if err := replaceBinary(exePath, tmpPath); err != nil {
-		return "", err
+		_ = os.Remove(tmpPath)
+		return err
 	}
-	cleanupTmp = false
-
-	if onProgress != nil {
-		onProgress(downloaded, downloaded, 100.0)
-	}
-	logger.Infof("[Updater] Successfully updated %s to v%s", exePath, info.LatestVersion)
-	return exePath, nil
+	logger.Infof("[Updater] Successfully updated %s to v%s", exePath, latestVersion)
+	return nil
 }
 
 func replaceBinary(exePath, tmpPath string) error {

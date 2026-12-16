@@ -140,7 +140,7 @@ var hostDownloadHandlers = map[string]hostDownloadHandler{
 			logger.Errorf("[CrossHostCopy] init: mgr.Client.Do failed: %v", err)
 			return err
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
 		resp.Body.Close()
 		var flRes struct {
 			Result int      `json:"result"`
@@ -233,7 +233,9 @@ func streamHTTPToFile(ctx context.Context, method, targetURL string, headers map
 				return ctx.Err()
 			}
 			if body == nil && attempt+1 < maxAttempts {
-				time.Sleep(time.Duration(1<<attempt) * 200 * time.Millisecond)
+				if sleepErr := sleepWithContext(ctx, time.Duration(1<<attempt)*200*time.Millisecond); sleepErr != nil {
+					return sleepErr
+				}
 				continue
 			}
 			return err
@@ -242,7 +244,9 @@ func streamHTTPToFile(ctx context.Context, method, targetURL string, headers map
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			if body == nil && (resp.StatusCode == 429 || resp.StatusCode >= 500) && attempt+1 < maxAttempts {
-				time.Sleep(time.Duration(1<<attempt) * 200 * time.Millisecond)
+				if sleepErr := sleepWithContext(ctx, time.Duration(1<<attempt)*200*time.Millisecond); sleepErr != nil {
+					return sleepErr
+				}
 				continue
 			}
 			return fmt.Errorf("%s download HTTP %d: %s", hostLabel, resp.StatusCode, strings.TrimSpace(string(errBody)))
@@ -250,6 +254,15 @@ func streamHTTPToFile(ctx context.Context, method, targetURL string, headers map
 		return saveResponseToFile(resp, dstFilePath, fileName, hostLabel, progressCb)
 	}
 	return fmt.Errorf("%s download exhausted retries", hostLabel)
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 func executeRequestToFile(client *http.Client, httpReq *http.Request, dstFilePath, fileName, hostLabel string, progressCb host_regiester.HostUploadProgressFunc) error {

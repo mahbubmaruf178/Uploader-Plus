@@ -152,9 +152,7 @@ func NewRepositoryWithDB(db *sql.DB) (*Repository, error) {
 	return repo, nil
 }
 
-// migrate creates required database tables and indices.
-func (r *Repository) migrate() error {
-	schema := `
+const schemaDDL = `
 	CREATE TABLE IF NOT EXISTS downloads (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
@@ -365,45 +363,28 @@ func (r *Repository) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_audit_logs_component ON audit_logs(component);
 	CREATE INDEX IF NOT EXISTS idx_audit_logs_task_id ON audit_logs(task_id);
 	CREATE INDEX IF NOT EXISTS idx_audit_logs_level ON audit_logs(level);
-	`
-	if _, err := r.db.Exec(schema); err != nil {
+`
+
+// migrate creates required database tables and indices.
+func (r *Repository) migrate() error {
+	if err := r.applySchemaDDL(); err != nil {
+		return err
+	}
+	r.migrateLegacyDBConfigs()
+	return r.migrateIncrementalColumns()
+}
+
+func (r *Repository) applySchemaDDL() error {
+	if _, err := r.db.Exec(schemaDDL); err != nil {
 		logger.Errorf("[Persistence] Repository.migrate: r.db.Exec failed: %v", err)
 		return err
 	}
+	return nil
+}
 
-	// Migrate legacy host configs from settings or host_configs table into upload_hosts & upload_accounts
-	hostMigratedOK := true
-	var hostCount int
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM upload_hosts`).Scan(&hostCount); err == nil && hostCount == 0 {
-		var legacyHostData string
-		_ = r.db.QueryRow(`SELECT data FROM host_configs WHERE id = 'default'`).Scan(&legacyHostData)
-		if legacyHostData == "" {
-			_ = r.db.QueryRow(`SELECT value FROM settings WHERE key = 'config:hosts'`).Scan(&legacyHostData)
-		}
-		if legacyHostData != "" {
-			if err := saveHostConfigDB(r.db, legacyHostData); err != nil {
-				logger.Errorf("[Persistence] Legacy host config migration failed (preserving legacy table): %v", err)
-				hostMigratedOK = false
-			}
-		}
-	}
-
-	// Migrate legacy automotion configs from settings or automotion_configs table into automation_targets & automation_extensions
-	autoMigratedOK := true
-	var autoCount int
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM automation_targets`).Scan(&autoCount); err == nil && autoCount == 0 {
-		var legacyAutoData string
-		_ = r.db.QueryRow(`SELECT data FROM automotion_configs WHERE id = 'default'`).Scan(&legacyAutoData)
-		if legacyAutoData == "" {
-			_ = r.db.QueryRow(`SELECT value FROM settings WHERE key = 'config:automotion'`).Scan(&legacyAutoData)
-		}
-		if legacyAutoData != "" {
-			if err := saveAutoMotionConfigDB(r.db, legacyAutoData); err != nil {
-				logger.Errorf("[Persistence] Legacy automotion config migration failed (preserving legacy table): %v", err)
-				autoMigratedOK = false
-			}
-		}
-	}
+func (r *Repository) migrateLegacyDBConfigs() {
+	hostMigratedOK := r.migrateLegacyHostConfigs()
+	autoMigratedOK := r.migrateLegacyAutomotionConfigs()
 
 	// Only drop legacy single-row tables/keys after their respective migration succeeded
 	if hostMigratedOK {
@@ -412,7 +393,49 @@ func (r *Repository) migrate() error {
 	if autoMigratedOK {
 		_, _ = r.db.Exec(`DROP TABLE IF EXISTS automotion_configs; DELETE FROM settings WHERE key = 'config:automotion';`)
 	}
+}
 
+func (r *Repository) migrateLegacyHostConfigs() bool {
+	var hostCount int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM upload_hosts`).Scan(&hostCount); err != nil || hostCount != 0 {
+		return true
+	}
+	var legacyHostData string
+	_ = r.db.QueryRow(`SELECT data FROM host_configs WHERE id = 'default'`).Scan(&legacyHostData)
+	if legacyHostData == "" {
+		_ = r.db.QueryRow(`SELECT value FROM settings WHERE key = 'config:hosts'`).Scan(&legacyHostData)
+	}
+	if legacyHostData == "" {
+		return true
+	}
+	if err := saveHostConfigDB(r.db, legacyHostData); err != nil {
+		logger.Errorf("[Persistence] Legacy host config migration failed (preserving legacy table): %v", err)
+		return false
+	}
+	return true
+}
+
+func (r *Repository) migrateLegacyAutomotionConfigs() bool {
+	var autoCount int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM automation_targets`).Scan(&autoCount); err != nil || autoCount != 0 {
+		return true
+	}
+	var legacyAutoData string
+	_ = r.db.QueryRow(`SELECT data FROM automotion_configs WHERE id = 'default'`).Scan(&legacyAutoData)
+	if legacyAutoData == "" {
+		_ = r.db.QueryRow(`SELECT value FROM settings WHERE key = 'config:automotion'`).Scan(&legacyAutoData)
+	}
+	if legacyAutoData == "" {
+		return true
+	}
+	if err := saveAutoMotionConfigDB(r.db, legacyAutoData); err != nil {
+		logger.Errorf("[Persistence] Legacy automotion config migration failed (preserving legacy table): %v", err)
+		return false
+	}
+	return true
+}
+
+func (r *Repository) migrateIncrementalColumns() error {
 	// Safe idempotent column migrations verified via PRAGMA table_info
 	type colMigration struct {
 		table string

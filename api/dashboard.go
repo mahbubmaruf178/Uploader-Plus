@@ -20,279 +20,335 @@ import (
 )
 
 func handleDashboardStats(c *sockr.Ctx) {
-	// 1. Download Stats (SQLite DownloadManager + Standalone TorrentManager)
-	dlTotal := 0
-	dlDownloading := 0
-	dlQueued := 0
-	dlPaused := 0
-	dlCompleted := 0
-	dlFailed := 0
-	dlHTTPCount := 0
-	dlTorrentCount := 0
-	var dlSpeed int64 = 0
-	var ulTorrentSpeed int64 = 0
-	var totalDownloadedBytes int64 = 0
-	var totalDownloadSizeBytes int64 = 0
-
-	seenHashes := make(map[string]bool)
-	var recentDownloads []map[string]any
-
-	if engine.Instance != nil {
-		if tasks, err := engine.Instance.GetAllTasks(); err == nil {
-			for _, t := range tasks {
-				dlTotal++
-				if t.Engine == events.EngineTypeTorrent {
-					dlTorrentCount++
-					if t.InfoHash != "" {
-						seenHashes[strings.ToLower(t.InfoHash)] = true
-					}
-				} else {
-					dlHTTPCount++
-				}
-
-				statusUpper := strings.ToUpper(string(t.Status))
-				switch statusUpper {
-				case "DOWNLOADING", "STARTING", "RESUMING":
-					dlDownloading++
-					dlSpeed += t.SpeedDL
-					ulTorrentSpeed += t.SpeedUL
-				case "QUEUED":
-					dlQueued++
-				case "PAUSED", "PAUSING", "CANCELLED":
-					dlPaused++
-				case "COMPLETED":
-					dlCompleted++
-				case "FAILED":
-					dlFailed++
-				default:
-					dlQueued++
-				}
-
-				totalDownloadedBytes += t.Downloaded
-				totalDownloadSizeBytes += t.Size
-
-				if len(recentDownloads) < 8 {
-					recentDownloads = append(recentDownloads, map[string]any{
-						"id":         t.ID,
-						"name":       t.Name,
-						"engine":     string(t.Engine),
-						"status":     string(t.Status),
-						"size":       t.Size,
-						"downloaded": t.Downloaded,
-						"progress":   t.Progress * 100,
-						"speed_dl":   t.SpeedDL,
-						"error":      t.Error,
-						"updated_at": t.UpdatedAt,
-					})
-				}
-			}
-		}
-	}
-
 	dlDir := config.GetDownloadDir()
 	sys := sysinfo.GetSystemInfo(dlDir)
-	diskFreeBytes := sys.Disk.FreeBytes
-	diskTotalBytes := sys.Disk.TotalBytes
 
-	if torrentpkg.Manager != nil {
+	downloadsStats, diskFreeBytes, diskTotalBytes := collectDownloadDashboardStats(sys.Disk.FreeBytes, sys.Disk.TotalBytes)
+	uploadsStats, upAutoActive := collectUploadDashboardStats()
+	automotionStats := collectAutoMotionDashboardStats(upAutoActive)
+	hostsStats := collectHostAccountDashboardStats()
+
+	// 5. Local Video Storage Stats (30s TTL cache using WalkDir to avoid repeated filesystem walks)
+	localVideoCount, localVideoBytes := getCachedLocalVideoStats(dlDir)
+
+	appCfg, _ := config.GetAppConfig()
+	var safeAppCfg *config.AppSettings
+	if appCfg != nil {
+		s := sanitizeSettingsForUI(*appCfg)
+		safeAppCfg = &s
+	}
+
+	c.Write(sockr.Msg{
+		"status":     "ok",
+		"timestamp":  time.Now().Format("2006-01-02 15:04:05"),
+		"downloads":  downloadsStats,
+		"uploads":    uploadsStats,
+		"automotion": automotionStats,
+		"hosts":      hostsStats,
+		"storage": map[string]any{
+			"local_video_count": localVideoCount,
+			"local_video_bytes": localVideoBytes,
+			"disk_free_bytes":   diskFreeBytes,
+			"disk_total_bytes":  diskTotalBytes,
+			"disk_used_percent": sys.Disk.UsedPercent,
+			"cpu_percent":       sys.CPU.UsedPercent,
+			"cpu_count":         sys.CPU.NumCPU,
+			"ram_total_bytes":   sys.RAM.TotalBytes,
+			"ram_used_bytes":    sys.RAM.UsedBytes,
+			"ram_free_bytes":    sys.RAM.FreeBytes,
+			"ram_used_percent":  sys.RAM.UsedPercent,
+			"download_dir":      dlDir,
+			"db_path":           "./data/uploaderplus.db",
+		},
+		"config": safeAppCfg,
+	})
+}
+
+type downloadDashboardAccum struct {
+	total, downloading, queued, paused, completed, failed int
+	httpCount, torrentCount                               int
+	dlSpeed, ulTorrentSpeed                               int64
+	downloadedBytes, sizeBytes                            int64
+	recent                                                []map[string]any
+}
+
+func collectDownloadDashboardStats(diskFreeBytes, diskTotalBytes int64) (map[string]any, int64, int64) {
+	var acc downloadDashboardAccum
+	seenHashes := make(map[string]bool)
+	acc.collectEngineTasks(seenHashes)
+	diskFreeBytes, diskTotalBytes = acc.collectTorrentStats(seenHashes, diskFreeBytes, diskTotalBytes)
+	return acc.toMap(), diskFreeBytes, diskTotalBytes
+}
+
+func (a *downloadDashboardAccum) collectEngineTasks(seenHashes map[string]bool) {
+	if engine.Instance == nil {
+		return
+	}
+	tasks, err := engine.Instance.GetAllTasks()
+	if err != nil {
+		return
+	}
+	for _, t := range tasks {
+		a.addEngineTask(t, seenHashes)
+	}
+}
+
+func (a *downloadDashboardAccum) addEngineTask(t *events.Task, seenHashes map[string]bool) {
+	a.total++
+	if t.Engine == events.EngineTypeTorrent {
+		a.torrentCount++
+		if t.InfoHash != "" {
+			seenHashes[strings.ToLower(t.InfoHash)] = true
+		}
+	} else {
+		a.httpCount++
+	}
+	a.recordEngineStatus(t)
+	a.downloadedBytes += t.Downloaded
+	a.sizeBytes += t.Size
+	if len(a.recent) < 8 {
+		a.recent = append(a.recent, map[string]any{
+			"id": t.ID, "name": t.Name, "engine": string(t.Engine), "status": string(t.Status),
+			"size": t.Size, "downloaded": t.Downloaded, "progress": t.Progress * 100,
+			"speed_dl": t.SpeedDL, "error": t.Error, "updated_at": t.UpdatedAt,
+		})
+	}
+}
+
+func (a *downloadDashboardAccum) recordEngineStatus(t *events.Task) {
+	switch strings.ToUpper(string(t.Status)) {
+	case "DOWNLOADING", "STARTING", "RESUMING":
+		a.downloading++
+		a.dlSpeed += t.SpeedDL
+		a.ulTorrentSpeed += t.SpeedUL
+	case "QUEUED":
+		a.queued++
+	case "PAUSED", "PAUSING", "CANCELLED":
+		a.paused++
+	case "COMPLETED":
+		a.completed++
+	case "FAILED":
+		a.failed++
+	default:
+		a.queued++
+	}
+}
+
+func (a *downloadDashboardAccum) collectTorrentStats(seenHashes map[string]bool, diskFreeBytes, diskTotalBytes int64) (int64, int64) {
+	if torrentpkg.Manager == nil {
+		return diskFreeBytes, diskTotalBytes
+	}
+	if diskTotalBytes == 0 {
 		gStats := torrentpkg.Manager.GetGlobalStats()
-		if diskTotalBytes == 0 {
-			diskFreeBytes = gStats.DiskFree
-			diskTotalBytes = gStats.DiskTotal
-		}
-
-		for _, ts := range torrentpkg.Manager.GetTorrentStats() {
-			if seenHashes[strings.ToLower(ts.Hash)] {
-				continue
-			}
-			dlTotal++
-			dlTorrentCount++
-
-			stUpper := strings.ToUpper(ts.Status)
-			completedBytes := int64(float64(ts.Size) * ts.Progress)
-			totalDownloadedBytes += completedBytes
-			totalDownloadSizeBytes += ts.Size
-
-			switch stUpper {
-			case "DOWNLOADING", "METADATA":
-				dlDownloading++
-				dlSpeed += ts.DownloadSpeed
-				ulTorrentSpeed += ts.UploadSpeed
-			case "PAUSED", "CANCELLED":
-				dlPaused++
-			case "COMPLETED":
-				dlCompleted++
-			case "QUEUED":
-				dlQueued++
-			default:
-				dlFailed++
-			}
-
-			if len(recentDownloads) < 8 {
-				recentDownloads = append(recentDownloads, map[string]any{
-					"id":         ts.Hash,
-					"name":       ts.Name,
-					"engine":     "TORRENT",
-					"status":     strings.ToUpper(ts.Status),
-					"size":       ts.Size,
-					"downloaded": completedBytes,
-					"progress":   ts.Progress * 100,
-					"speed_dl":   ts.DownloadSpeed,
-					"error":      "",
-					"updated_at": time.Now(),
-				})
-			}
+		diskFreeBytes, diskTotalBytes = gStats.DiskFree, gStats.DiskTotal
+	}
+	for _, ts := range torrentpkg.Manager.GetTorrentStats() {
+		if !seenHashes[strings.ToLower(ts.Hash)] {
+			a.addTorrentStat(ts)
 		}
 	}
+	return diskFreeBytes, diskTotalBytes
+}
 
-	// 2. Upload Stats (AutoMotion + Manual Host Uploads persisted in SQLite)
-	upTotal := 0
-	upAutoTotal := 0
-	upAutoActive := 0
-	upManualTotal := 0
-	upUploading := 0
-	upQueued := 0
-	upPaused := 0
-	upCompleted := 0
-	upFailed := 0
-	var upSpeed float64 = 0
-	var totalUploadedBytes int64 = 0
-
-	type unifiedUploadItem struct {
-		ID           string    `json:"id"`
-		Name         string    `json:"name"`
-		Host         string    `json:"host"`
-		AccountTitle string    `json:"account_title"`
-		Source       string    `json:"source"` // "AutoMotion" or "Manual"
-		Status       string    `json:"status"`
-		Uploaded     int64     `json:"uploaded"`
-		Total        int64     `json:"total"`
-		Percent      float64   `json:"percent"`
-		Speed        float64   `json:"speed"`
-		VideoURL     string    `json:"video_url,omitempty"`
-		Error        string    `json:"error,omitempty"`
-		CreatedAt    time.Time `json:"created_at"`
+func (a *downloadDashboardAccum) addTorrentStat(ts torrentpkg.Stats) {
+	a.total++
+	a.torrentCount++
+	completedBytes := int64(float64(ts.Size) * ts.Progress)
+	a.downloadedBytes += completedBytes
+	a.sizeBytes += ts.Size
+	a.recordTorrentStatus(ts)
+	if len(a.recent) < 8 {
+		a.recent = append(a.recent, map[string]any{
+			"id": ts.Hash, "name": ts.Name, "engine": "TORRENT", "status": strings.ToUpper(ts.Status),
+			"size": ts.Size, "downloaded": completedBytes, "progress": ts.Progress * 100,
+			"speed_dl": ts.DownloadSpeed, "error": "", "updated_at": time.Now(),
+		})
 	}
-	var allUploads []unifiedUploadItem
+}
 
-	autoTasks := automotion.Instance.GetTasks()
-	seenUploadIDs := make(map[string]bool)
-	for _, at := range autoTasks {
-		seenUploadIDs[at.ID] = true
-		upTotal++
-		upAutoTotal++
+func (a *downloadDashboardAccum) recordTorrentStatus(ts torrentpkg.Stats) {
+	switch strings.ToUpper(ts.Status) {
+	case "DOWNLOADING", "METADATA":
+		a.downloading++
+		a.dlSpeed += ts.DownloadSpeed
+		a.ulTorrentSpeed += ts.UploadSpeed
+	case "PAUSED", "CANCELLED":
+		a.paused++
+	case "COMPLETED":
+		a.completed++
+	case "QUEUED":
+		a.queued++
+	default:
+		a.failed++
+	}
+}
+
+func (a *downloadDashboardAccum) toMap() map[string]any {
+	return map[string]any{
+		"total": a.total, "downloading": a.downloading, "queued": a.queued, "paused": a.paused,
+		"completed": a.completed, "failed": a.failed, "http_count": a.httpCount, "torrent_count": a.torrentCount,
+		"download_speed": a.dlSpeed, "upload_speed": a.ulTorrentSpeed,
+		"total_downloaded_bytes": a.downloadedBytes, "total_size_bytes": a.sizeBytes, "recent": a.recent,
+	}
+}
+
+type unifiedUploadItem struct {
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	Host         string    `json:"host"`
+	AccountTitle string    `json:"account_title"`
+	Source       string    `json:"source"` // "AutoMotion" or "Manual"
+	Status       string    `json:"status"`
+	Uploaded     int64     `json:"uploaded"`
+	Total        int64     `json:"total"`
+	Percent      float64   `json:"percent"`
+	Speed        float64   `json:"speed"`
+	VideoURL     string    `json:"video_url,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type uploadDashboardSummary struct {
+	total         int
+	autoTotal     int
+	autoActive    int
+	manualTotal   int
+	uploading     int
+	queued        int
+	paused        int
+	completed     int
+	failed        int
+	speed         float64
+	uploadedBytes int64
+	seenIDs       map[string]bool
+	allUploads    []unifiedUploadItem
+}
+
+func collectUploadDashboardStats() (map[string]any, int) {
+	s := &uploadDashboardSummary{seenIDs: make(map[string]bool)}
+	s.collectAutoTasks()
+	s.collectManualTasks()
+	return s.buildResponse()
+}
+
+func (s *uploadDashboardSummary) collectAutoTasks() {
+	for _, at := range automotion.Instance.GetTasks() {
+		s.seenIDs[at.ID] = true
+		s.total++
+		s.autoTotal++
 		st := strings.ToUpper(at.Status)
-		switch st {
-		case "UPLOADING":
-			upUploading++
-			upAutoActive++
-			upSpeed += at.Speed
-		case "QUEUED":
-			upQueued++
-			upAutoActive++
-		case "PAUSED", "CANCELLED":
-			upPaused++
-		case "COMPLETED":
-			upCompleted++
-		case "FAILED":
-			upFailed++
-		default:
-			upQueued++
-		}
+		s.tallyStatus(st, at.Speed, true)
 		if at.Uploaded > 0 {
-			totalUploadedBytes += at.Uploaded
+			s.uploadedBytes += at.Uploaded
 		} else if st == "COMPLETED" {
-			totalUploadedBytes += at.FileSize
+			s.uploadedBytes += at.FileSize
 		}
-
-		totalSz := at.Total
-		if totalSz <= 0 {
-			totalSz = at.FileSize
-		}
-		allUploads = append(allUploads, unifiedUploadItem{
-			ID:           at.ID,
-			Name:         at.FileName,
-			Host:         at.Host,
-			AccountTitle: at.AccountTitle,
-			Source:       "AutoMotion",
-			Status:       st,
-			Uploaded:     at.Uploaded,
-			Total:        totalSz,
-			Percent:      at.Percent,
-			Speed:        at.Speed,
-			VideoURL:     at.VideoURL,
-			Error:        at.Error,
-			CreatedAt:    at.CreatedAt,
-		})
+		s.allUploads = append(s.allUploads, autoTaskToUnifiedItem(at, st))
 	}
+}
 
-	activeUploads.Range(func(key, value any) bool {
+func autoTaskToUnifiedItem(at *automotion.AutoUploadTask, st string) unifiedUploadItem {
+	totalSz := at.Total
+	if totalSz <= 0 {
+		totalSz = at.FileSize
+	}
+	return unifiedUploadItem{
+		ID: at.ID, Name: at.FileName, Host: at.Host, AccountTitle: at.AccountTitle,
+		Source: "AutoMotion", Status: st, Uploaded: at.Uploaded, Total: totalSz,
+		Percent: at.Percent, Speed: at.Speed, VideoURL: at.VideoURL, Error: at.Error, CreatedAt: at.CreatedAt,
+	}
+}
+
+func (s *uploadDashboardSummary) collectManualTasks() {
+	activeUploads.Range(func(_, value any) bool {
 		rawTask, ok := value.(*HostUploadTask)
-		if !ok || rawTask == nil {
-			return true
+		if ok && rawTask != nil {
+			s.addManualTask(rawTask)
 		}
-		ht := rawTask.SnapshotPtr()
-		if ht == nil || seenUploadIDs[ht.ID] {
-			return true
-		}
-		seenUploadIDs[ht.ID] = true
-		upTotal++
-		upManualTotal++
-		st := strings.ToUpper(ht.Status)
-		switch st {
-		case "UPLOADING":
-			upUploading++
-			upSpeed += ht.Speed
-		case "QUEUED":
-			upQueued++
-		case "PAUSED", "CANCELLED":
-			upPaused++
-		case "COMPLETED":
-			upCompleted++
-		case "FAILED":
-			upFailed++
-		default:
-			upQueued++
-		}
-		if ht.Uploaded > 0 {
-			totalUploadedBytes += ht.Uploaded
-		} else if st == "COMPLETED" {
-			totalUploadedBytes += ht.Total
-		}
-
-		videoURL := ""
-		if resMap, ok := ht.Result.(map[string]any); ok {
-			if u, ok := resMap["url"].(string); ok {
-				videoURL = u
-			}
-		}
-
-		allUploads = append(allUploads, unifiedUploadItem{
-			ID:           ht.ID,
-			Name:         ht.Name,
-			Host:         ht.Hostname,
-			AccountTitle: ht.AccountTitle,
-			Source:       "Manual",
-			Status:       st,
-			Uploaded:     ht.Uploaded,
-			Total:        ht.Total,
-			Percent:      ht.Percent,
-			Speed:        ht.Speed,
-			VideoURL:     videoURL,
-			Error:        ht.Error,
-			CreatedAt:    ht.CreatedAt,
-		})
 		return true
 	})
+}
 
-	sort.Slice(allUploads, func(i, j int) bool {
-		return allUploads[i].CreatedAt.After(allUploads[j].CreatedAt)
+func (s *uploadDashboardSummary) addManualTask(rawTask *HostUploadTask) {
+	ht := rawTask.SnapshotPtr()
+	if ht == nil || s.seenIDs[ht.ID] {
+		return
+	}
+	s.seenIDs[ht.ID] = true
+	s.total++
+	s.manualTotal++
+	st := strings.ToUpper(ht.Status)
+	s.tallyStatus(st, ht.Speed, false)
+	if ht.Uploaded > 0 {
+		s.uploadedBytes += ht.Uploaded
+	} else if st == "COMPLETED" {
+		s.uploadedBytes += ht.Total
+	}
+	s.allUploads = append(s.allUploads, unifiedUploadItem{
+		ID: ht.ID, Name: ht.Name, Host: ht.Hostname, AccountTitle: ht.AccountTitle,
+		Source: "Manual", Status: st, Uploaded: ht.Uploaded, Total: ht.Total,
+		Percent: ht.Percent, Speed: ht.Speed, VideoURL: extractResultVideoURL(ht.Result),
+		Error: ht.Error, CreatedAt: ht.CreatedAt,
 	})
-	recentUploads := allUploads
+}
+
+func (s *uploadDashboardSummary) tallyStatus(st string, speed float64, isAuto bool) {
+	switch st {
+	case "UPLOADING":
+		s.uploading++
+		s.speed += speed
+		if isAuto {
+			s.autoActive++
+		}
+	case "QUEUED":
+		s.queued++
+		if isAuto {
+			s.autoActive++
+		}
+	case "PAUSED", "CANCELLED":
+		s.paused++
+	case "COMPLETED":
+		s.completed++
+	case "FAILED":
+		s.failed++
+	default:
+		s.queued++
+	}
+}
+
+func extractResultVideoURL(res any) string {
+	if resMap, ok := res.(map[string]any); ok {
+		if u, ok := resMap["url"].(string); ok {
+			return u
+		}
+	}
+	return ""
+}
+
+func (s *uploadDashboardSummary) buildResponse() (map[string]any, int) {
+	sort.Slice(s.allUploads, func(i, j int) bool {
+		return s.allUploads[i].CreatedAt.After(s.allUploads[j].CreatedAt)
+	})
+	recentUploads := s.allUploads
 	if len(recentUploads) > 8 {
 		recentUploads = recentUploads[:8]
 	}
+	return map[string]any{
+		"total":                s.total,
+		"auto_total":           s.autoTotal,
+		"manual_total":         s.manualTotal,
+		"uploading":            s.uploading,
+		"queued":               s.queued,
+		"paused":               s.paused,
+		"completed":            s.completed,
+		"failed":               s.failed,
+		"upload_speed":         s.speed,
+		"total_uploaded_bytes": s.uploadedBytes,
+		"recent":               recentUploads,
+	}, s.autoActive
+}
 
+func collectAutoMotionDashboardStats(upAutoActive int) map[string]any {
 	// 3. AutoMotion Config Stats
 	autoConfigCount := 0
 	autoActiveConfigCount := 0
@@ -310,6 +366,16 @@ func handleDashboardStats(c *sockr.Ctx) {
 		}
 	}
 
+	return map[string]any{
+		"config_count":   autoConfigCount,
+		"active_count":   autoActiveConfigCount,
+		"disabled_count": autoDisabledConfigCount,
+		"active_uploads": upAutoActive,
+		"targets":        autoTargets,
+	}
+}
+
+func collectHostAccountDashboardStats() map[string]any {
 	// 4. Host Manager Stats (driven by central host_regiester.ListDrivers)
 	registeredDrivers := host_regiester.ListDrivers()
 	hostCounts := make(map[string]int, len(registeredDrivers))
@@ -331,87 +397,21 @@ func handleDashboardStats(c *sockr.Ctx) {
 		}
 	}
 
-	// 5. Local Video Storage Stats (30s TTL cache using WalkDir to avoid repeated filesystem walks)
-	dlRoot := config.GetDownloadDir()
-	localVideoCount, localVideoBytes := getCachedLocalVideoStats(dlRoot)
-
-	appCfg, _ := config.GetAppConfig()
-	var safeAppCfg *config.AppSettings
-	if appCfg != nil {
-		s := sanitizeSettingsForUI(*appCfg)
-		safeAppCfg = &s
+	return map[string]any{
+		"total_accounts":     totalHostAccounts,
+		"doodstream_count":   hostCounts["doodstream"],
+		"streamtape_count":   hostCounts["streamtape"],
+		"google_drive_count": hostCounts["google_drive"],
+		"onedrive_count":     hostCounts["onedrive"],
+		"pikpak_share_count": hostCounts["pikpak_share"],
+		"terabox_count":      hostCounts["terabox"],
+		"mixdrop_count":      hostCounts["mixdrop"],
+		"lulustream_count":   hostCounts["lulustream"],
+		"ftp_count":          hostCounts["ftp"],
+		"counts":             hostCounts,
+		"providers_count":    len(registeredDrivers),
+		"accounts":           hostAccountSummaries,
 	}
-
-	c.Write(sockr.Msg{
-		"status":    "ok",
-		"timestamp": time.Now().Format("2006-01-02 15:04:05"),
-		"downloads": map[string]any{
-			"total":                  dlTotal,
-			"downloading":            dlDownloading,
-			"queued":                 dlQueued,
-			"paused":                 dlPaused,
-			"completed":              dlCompleted,
-			"failed":                 dlFailed,
-			"http_count":             dlHTTPCount,
-			"torrent_count":          dlTorrentCount,
-			"download_speed":         dlSpeed,
-			"upload_speed":           ulTorrentSpeed,
-			"total_downloaded_bytes": totalDownloadedBytes,
-			"total_size_bytes":       totalDownloadSizeBytes,
-			"recent":                 recentDownloads,
-		},
-		"uploads": map[string]any{
-			"total":                upTotal,
-			"auto_total":           upAutoTotal,
-			"manual_total":         upManualTotal,
-			"uploading":            upUploading,
-			"queued":               upQueued,
-			"paused":               upPaused,
-			"completed":            upCompleted,
-			"failed":               upFailed,
-			"upload_speed":         upSpeed,
-			"total_uploaded_bytes": totalUploadedBytes,
-			"recent":               recentUploads,
-		},
-		"automotion": map[string]any{
-			"config_count":   autoConfigCount,
-			"active_count":   autoActiveConfigCount,
-			"disabled_count": autoDisabledConfigCount,
-			"active_uploads": upAutoActive,
-			"targets":        autoTargets,
-		},
-		"hosts": map[string]any{
-			"total_accounts":     totalHostAccounts,
-			"doodstream_count":   hostCounts["doodstream"],
-			"streamtape_count":   hostCounts["streamtape"],
-			"google_drive_count": hostCounts["google_drive"],
-			"onedrive_count":     hostCounts["onedrive"],
-			"pikpak_share_count": hostCounts["pikpak_share"],
-			"terabox_count":      hostCounts["terabox"],
-			"mixdrop_count":      hostCounts["mixdrop"],
-			"lulustream_count":   hostCounts["lulustream"],
-			"ftp_count":          hostCounts["ftp"],
-			"counts":             hostCounts,
-			"providers_count":    len(registeredDrivers),
-			"accounts":           hostAccountSummaries,
-		},
-		"storage": map[string]any{
-			"local_video_count": localVideoCount,
-			"local_video_bytes": localVideoBytes,
-			"disk_free_bytes":   diskFreeBytes,
-			"disk_total_bytes":  diskTotalBytes,
-			"disk_used_percent": sys.Disk.UsedPercent,
-			"cpu_percent":       sys.CPU.UsedPercent,
-			"cpu_count":         sys.CPU.NumCPU,
-			"ram_total_bytes":   sys.RAM.TotalBytes,
-			"ram_used_bytes":    sys.RAM.UsedBytes,
-			"ram_free_bytes":    sys.RAM.FreeBytes,
-			"ram_used_percent":  sys.RAM.UsedPercent,
-			"download_dir":      dlRoot,
-			"db_path":           "./data/uploaderplus.db",
-		},
-		"config": safeAppCfg,
-	})
 }
 
 var (

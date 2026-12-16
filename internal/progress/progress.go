@@ -38,12 +38,25 @@ type HostProgressReader struct {
 	ProgressFn      config.HostUploadProgressFunc
 	Mu              sync.Mutex
 	readsSinceCheck int
+	isDownloadOnce  sync.Once
+	isDownload      bool
+}
+
+func computeIsDownload(hostName string) bool {
+	return strings.HasSuffix(strings.ToLower(hostName), "download")
+}
+
+func (p *HostProgressReader) checkIsDownload() bool {
+	p.isDownloadOnce.Do(func() {
+		p.isDownload = computeIsDownload(p.HostName)
+	})
+	return p.isDownload
 }
 
 // New creates and initializes a new HostProgressReader.
 func New(hostName string, r io.Reader, total int64, fn config.HostUploadProgressFunc) *HostProgressReader {
 	now := time.Now()
-	return &HostProgressReader{
+	p := &HostProgressReader{
 		HostName:    hostName,
 		Reader:      r,
 		Total:       total,
@@ -51,13 +64,16 @@ func New(hostName string, r io.Reader, total int64, fn config.HostUploadProgress
 		LastReport:  now,
 		LastLogTime: now,
 		ProgressFn:  fn,
+		isDownload:  computeIsDownload(hostName),
 	}
+	p.isDownloadOnce.Do(func() {})
+	return p
 }
 
 func (p *HostProgressReader) Read(b []byte) (int, error) {
 	n, err := p.Reader.Read(b)
 	if n > 0 {
-		if !strings.HasSuffix(strings.ToLower(p.HostName), "download") {
+		if !p.checkIsDownload() {
 			_ = globalUploadLimiter.WaitUpload(context.Background(), "", n)
 		}
 		var (

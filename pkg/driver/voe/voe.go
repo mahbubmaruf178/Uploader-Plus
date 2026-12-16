@@ -1,13 +1,9 @@
 package voe
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime/multipart"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,7 +14,6 @@ import (
 	"uploaderplus/internal/cache"
 	"uploaderplus/internal/config"
 	"uploaderplus/internal/pacer"
-	"uploaderplus/internal/progress"
 	"uploaderplus/pkg/logger"
 	"uploaderplus/pkg/requests"
 )
@@ -26,6 +21,8 @@ import (
 const (
 	defaultVOEBaseURL = "https://voe.sx/api"
 )
+
+var reVOEFileCode = regexp.MustCompile(`"(?:file_code|filecode)"\s*:\s*"([^"]+)"`)
 
 // VOEFolder represents a remote directory in VOE.
 type VOEFolder struct {
@@ -647,160 +644,26 @@ func (v *VOEManager) uploadStreamOnce(ctx context.Context, filePath string, fold
 		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: v.GetUploadURL failed: %v", err)
 		return nil, err
 	}
-
-	file, err := os.Open(filePath)
+	file, fileSize, filename, err := openVOEUploadFile(filePath)
 	if err != nil {
-		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: os.Open failed: %v", err)
-		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
+		return nil, err
 	}
 	defer file.Close()
-
-	stat, err := file.Stat()
+	bodyReader, contentType, totalSize := buildVOEMultipartStream(file, fileSize, v.APIKey, folderID, filename)
+	req, err := newVOEUploadRequest(ctx, targetUploadURL, contentType, totalSize, bodyReader, progressFn)
 	if err != nil {
-		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: file.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
+		return nil, err
 	}
-	fileSize := stat.Size()
-	filename := filepath.Base(filePath)
-
-	cleanFolder := strings.TrimSpace(folderID)
-	if cleanFolder == "/" || cleanFolder == "0" || cleanFolder == "root" {
-		cleanFolder = ""
-	}
-
-	var tempBuffer bytes.Buffer
-	tempWriter := multipart.NewWriter(&tempBuffer)
-	_ = tempWriter.WriteField("key", v.APIKey)
-	if cleanFolder != "" {
-		_ = tempWriter.WriteField("fld_id", cleanFolder)
-	}
-	_, _ = tempWriter.CreateFormFile("file", filename)
-	headerSize := tempBuffer.Len()
-	_ = tempWriter.Close()
-	bufBytes := tempBuffer.Bytes()
-	headerBytes := bufBytes[:headerSize]
-	footerBytes := bufBytes[headerSize:]
-	totalSize := int64(len(headerBytes)) + fileSize + int64(len(footerBytes))
-	contentType := tempWriter.FormDataContentType()
-
-	bodyReader := io.MultiReader(
-		bytes.NewReader(headerBytes),
-		file,
-		bytes.NewReader(footerBytes),
-	)
-
-	progressReader := &progress.HostProgressReader{
-		HostName:   "VOE",
-		Reader:     bodyReader,
-		Total:      totalSize,
-		StartTime:  time.Now(),
-		LastReport: time.Now(),
-		ProgressFn: progressFn,
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", targetUploadURL, progressReader)
-	if err != nil {
-		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
-		return nil, fmt.Errorf("failed to create upload request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", contentType)
-	req.ContentLength = totalSize
-
-	client := &http.Client{Timeout: 0}
 	logger.Infof("[VOE] Starting streaming upload for %s (%.2f MB)...", filename, float64(fileSize)/1024/1024)
-
-	uploadResp, err := client.Do(req)
+	respBody, err := execVOEUploadRequest(req)
 	if err != nil {
-		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: client.Do failed: %v", err)
-		return nil, fmt.Errorf("voe upload request error: %w", err)
+		return nil, err
 	}
-	defer uploadResp.Body.Close()
-
-	respBody, err := io.ReadAll(uploadResp.Body)
+	fileCode, err := parseVOEUploadFileCode(respBody)
 	if err != nil {
-		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: io.ReadAll failed: %v", err)
-		return nil, fmt.Errorf("failed to read voe upload response: %w", err)
+		return nil, err
 	}
-
-	if pacer.IsTransientHTTPStatus(uploadResp.StatusCode) {
-		return nil, fmt.Errorf("voe transient HTTP %d: %s", uploadResp.StatusCode, string(respBody))
-	}
-
-	var rawMap map[string]any
-	if err := json.Unmarshal(respBody, &rawMap); err != nil {
-		logger.Errorf("[VOE] VOEManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
-		return nil, fmt.Errorf("failed to parse voe upload json: %s", string(respBody))
-	}
-
-	var fileCode string
-	extractCode := func(obj any) string {
-		if m, ok := obj.(map[string]any); ok {
-			for _, k := range []string{"file_code", "filecode", "file_id", "fileid", "code", "id"} {
-				if v, ok := m[k]; ok && v != nil {
-					switch s := v.(type) {
-					case string:
-						if s != "" {
-							return s
-						}
-					case float64:
-						if s > 0 {
-							return fmt.Sprintf("%.0f", s)
-						}
-					}
-				}
-			}
-		}
-		return ""
-	}
-
-	// 1. Check "file" object (e.g. {"file": {"file_code": "h1iuznhcx3tp", "id": 94636038}})
-	if fObj, ok := rawMap["file"]; ok && fObj != nil {
-		fileCode = extractCode(fObj)
-	}
-
-	// 2. Check "result" object or slice (e.g. {"result": [{"filecode": "..."}]})
-	if fileCode == "" {
-		if rObj, ok := rawMap["result"]; ok && rObj != nil {
-			switch r := rObj.(type) {
-			case []any:
-				if len(r) > 0 {
-					fileCode = extractCode(r[0])
-				}
-			case map[string]any:
-				fileCode = extractCode(r)
-			case string:
-				fileCode = r
-			}
-		}
-	}
-
-	// 3. Check root keys (e.g. {"file_code": "...", "filecode": "..."})
-	if fileCode == "" {
-		fileCode = extractCode(rawMap)
-	}
-
-	// 4. Regex fallback on raw response
-	if fileCode == "" {
-		re := regexp.MustCompile(`"(?:file_code|filecode)"\s*:\s*"([^"]+)"`)
-		matches := re.FindSubmatch(respBody)
-		if len(matches) > 1 {
-			fileCode = string(matches[1])
-		}
-	}
-
-	if fileCode == "" {
-		return nil, fmt.Errorf("voe upload completed but no file code in response: %s", string(respBody))
-	}
-
 	finalURL := fmt.Sprintf("https://voe.sx/%s", fileCode)
-	embedURL := fmt.Sprintf("https://voe.sx/e/%s", fileCode)
-
 	logger.Infof("[VOE] Upload complete! FileCode=%s URL=%s", fileCode, finalURL)
-
-	return map[string]any{
-		"filecode": fileCode,
-		"url":      finalURL,
-		"embedurl": embedURL,
-	}, nil
+	return map[string]any{"filecode": fileCode, "url": finalURL, "embedurl": fmt.Sprintf("https://voe.sx/e/%s", fileCode)}, nil
 }

@@ -340,7 +340,6 @@ func (m *MixdropManager) uploadStreamOnce(ctx context.Context, filePath string, 
 	if uploadURL == "" {
 		uploadURL = defaultMixdropUploadURL
 	}
-
 	file, err := os.Open(filePath)
 	if err != nil {
 		logger.Errorf("[MixDrop] MixdropManager.uploadStreamOnce: os.Open failed: %v", err)
@@ -353,74 +352,74 @@ func (m *MixdropManager) uploadStreamOnce(ctx context.Context, filePath string, 
 		logger.Errorf("[MixDrop] MixdropManager.uploadStreamOnce: file.Stat failed: %v", err)
 		return nil, fmt.Errorf("failed to stat file %s: %w", filePath, err)
 	}
-	fileSize := stat.Size()
 	filename := filepath.Base(filePath)
+	progressReader, contentType, totalSize := buildMixdropMultipartReader(file, stat.Size(), m.Email, m.APIKey, folderID, filename, progressFn)
+	logger.Infof("[Mixdrop] Starting streaming upload for %s (%.2f MB)...", filename, float64(stat.Size())/1024/1024)
+	respBody, statusCode, err := executeMixdropUploadRequest(ctx, uploadURL, contentType, totalSize, progressReader)
+	if err != nil {
+		return nil, err
+	}
+	return parseMixdropUploadResponse(statusCode, respBody)
+}
 
+func normalizeMixdropFolderID(folderID string) string {
 	cleanFolder := strings.TrimSpace(folderID)
 	if cleanFolder == "/" || cleanFolder == "0" || cleanFolder == "root" {
-		cleanFolder = ""
+		return ""
 	}
+	return cleanFolder
+}
 
+func buildMixdropMultipartReader(file *os.File, fileSize int64, email, apiKey, folderID, filename string, progressFn config.HostUploadProgressFunc) (io.Reader, string, int64) {
 	var tempBuffer bytes.Buffer
 	tempWriter := multipart.NewWriter(&tempBuffer)
-	_ = tempWriter.WriteField("email", m.Email)
-	_ = tempWriter.WriteField("key", m.APIKey)
-	if cleanFolder != "" {
+	_ = tempWriter.WriteField("email", email)
+	_ = tempWriter.WriteField("key", apiKey)
+	if cleanFolder := normalizeMixdropFolderID(folderID); cleanFolder != "" {
 		_ = tempWriter.WriteField("folder", cleanFolder)
 	}
 	_, _ = tempWriter.CreateFormFile("file", filename)
 	headerSize := tempBuffer.Len()
 	_ = tempWriter.Close()
 	bufBytes := tempBuffer.Bytes()
-	headerBytes := bufBytes[:headerSize]
-	footerBytes := bufBytes[headerSize:]
+	headerBytes, footerBytes := bufBytes[:headerSize], bufBytes[headerSize:]
 	totalSize := int64(len(headerBytes)) + fileSize + int64(len(footerBytes))
-	contentType := tempWriter.FormDataContentType()
+	bodyReader := io.MultiReader(bytes.NewReader(headerBytes), file, bytes.NewReader(footerBytes))
+	return &progress.HostProgressReader{
+		HostName: "Mixdrop", Reader: bodyReader, Total: totalSize,
+		StartTime: time.Now(), LastReport: time.Now(), ProgressFn: progressFn,
+	}, tempWriter.FormDataContentType(), totalSize
+}
 
-	bodyReader := io.MultiReader(
-		bytes.NewReader(headerBytes),
-		file,
-		bytes.NewReader(footerBytes),
-	)
-
-	progress := &progress.HostProgressReader{
-		HostName:   "Mixdrop",
-		Reader:     bodyReader,
-		Total:      totalSize,
-		StartTime:  time.Now(),
-		LastReport: time.Now(),
-		ProgressFn: progressFn,
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, progress)
+func executeMixdropUploadRequest(ctx context.Context, uploadURL, contentType string, totalSize int64, body io.Reader) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, body)
 	if err != nil {
 		logger.Errorf("[MixDrop] MixdropManager.uploadStreamOnce: http.NewRequestWithContext failed: %v", err)
-		return nil, fmt.Errorf("failed to create upload request: %w", err)
+		return nil, 0, fmt.Errorf("failed to create upload request: %w", err)
 	}
-
 	req.Header.Set("Content-Type", contentType)
 	req.ContentLength = totalSize
 
 	client := &http.Client{Timeout: 0}
-	logger.Infof("[Mixdrop] Starting streaming upload for %s (%.2f MB)...", filename, float64(fileSize)/1024/1024)
-
 	uploadResp, err := client.Do(req)
 	if err != nil {
 		logger.Errorf("[MixDrop] MixdropManager.uploadStreamOnce: client.Do failed: %v", err)
-		return nil, fmt.Errorf("mixdrop upload request error: %w", err)
+		return nil, 0, fmt.Errorf("mixdrop upload request error: %w", err)
 	}
 	defer uploadResp.Body.Close()
 
 	respBody, err := io.ReadAll(uploadResp.Body)
 	if err != nil {
 		logger.Errorf("[MixDrop] MixdropManager.uploadStreamOnce: io.ReadAll failed: %v", err)
-		return nil, fmt.Errorf("failed to read mixdrop upload response: %w", err)
+		return nil, uploadResp.StatusCode, fmt.Errorf("failed to read mixdrop upload response: %w", err)
 	}
+	return respBody, uploadResp.StatusCode, nil
+}
 
-	if pacer.IsTransientHTTPStatus(uploadResp.StatusCode) {
-		return nil, fmt.Errorf("mixdrop transient HTTP %d: %s", uploadResp.StatusCode, string(respBody))
+func parseMixdropUploadResponse(statusCode int, respBody []byte) (map[string]any, error) {
+	if pacer.IsTransientHTTPStatus(statusCode) {
+		return nil, fmt.Errorf("mixdrop transient HTTP %d: %s", statusCode, string(respBody))
 	}
-
 	var mixdropRes struct {
 		Success bool `json:"success"`
 		Result  struct {
@@ -430,27 +429,18 @@ func (m *MixdropManager) uploadStreamOnce(ctx context.Context, filePath string, 
 			EmbedURL string `json:"embedurl"`
 		} `json:"result"`
 	}
-
 	if err := json.Unmarshal(respBody, &mixdropRes); err != nil {
 		logger.Errorf("[MixDrop] MixdropManager.uploadStreamOnce: json.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("failed to parse mixdrop upload response: %s", string(respBody))
 	}
-
 	if !mixdropRes.Success || mixdropRes.Result.Fileref == "" {
 		return nil, fmt.Errorf("mixdrop upload failed: %s", string(respBody))
 	}
-
 	fileCode := mixdropRes.Result.Fileref
 	finalURL := mixdropRes.Result.URL
 	if finalURL == "" {
 		finalURL = fmt.Sprintf("https://mixdrop.co/f/%s", fileCode)
 	}
-
 	logger.Infof("[Mixdrop] Upload complete! Fileref=%s URL=%s", fileCode, finalURL)
-
-	return map[string]any{
-		"filecode": fileCode,
-		"url":      finalURL,
-		"embedurl": mixdropRes.Result.EmbedURL,
-	}, nil
+	return map[string]any{"filecode": fileCode, "url": finalURL, "embedurl": mixdropRes.Result.EmbedURL}, nil
 }

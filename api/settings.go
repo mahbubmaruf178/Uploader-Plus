@@ -130,6 +130,15 @@ func handleSettingsGet(c *sockr.Ctx) {
 	})
 }
 
+func broadcastSettingsHubEvent(event string, payload map[string]any) {
+	settingsHubMu.RLock()
+	h := settingsHub
+	settingsHubMu.RUnlock()
+	if h != nil {
+		h.BroadcastEvent(event, payload)
+	}
+}
+
 func handleSettingsSave(c *sockr.Ctx) {
 	currentCfg, _ := config.GetAppConfig()
 	updated := config.GetDefaultAppConfig()
@@ -138,6 +147,52 @@ func handleSettingsSave(c *sockr.Ctx) {
 	}
 	prevCfg := updated
 
+	applyGeneralAndNetworkSettings(c, &updated)
+	applyConcurrencyAndHTTPSettings(c, &updated)
+	applyBitTorrentSettings(c, &updated)
+	config.EnsureAppDefaults(&updated)
+
+	// Save atomically to config.toml
+	if err := config.SaveAppConfig(&updated); err != nil {
+		logger.Errorf("[Settings] handleSettingsSave: config.SaveAppConfig failed: %v", err)
+		c.Write(sockr.Msg{
+			"status":  "error",
+			"message": fmt.Sprintf("failed to save configuration: %v", err),
+		})
+		return
+	}
+
+	dlDir := config.GetDownloadDir()
+	applyLiveEngineSettings(updated, dlDir)
+	notifySettingsSaved(updated)
+
+	runtimeInfo := buildSettingsRuntimeInfo(&updated)
+	restartNeeded, _ := runtimeInfo["restart_required"].(bool)
+	saveMsg := "Configuration saved and applied successfully"
+	if hasTorrentSettingsChanged(prevCfg, updated) || restartNeeded {
+		saveMsg = "Configuration saved. BitTorrent or server changes take effect after restarting the app."
+	}
+
+	safeUpdated := sanitizeSettingsForUI(updated)
+	c.Write(sockr.Msg{
+		"status":                "ok",
+		"message":               saveMsg,
+		"restart_required":      restartNeeded,
+		"runtime":               runtimeInfo,
+		"settings":              safeUpdated,
+		"resolved_download_dir": dlDir,
+	})
+
+	// Broadcast live configuration update event to all connected UI clients
+	broadcastSettingsHubEvent("settings/updated", map[string]any{
+		"status":                "ok",
+		"settings":              safeUpdated,
+		"runtime":               runtimeInfo,
+		"resolved_download_dir": dlDir,
+	})
+}
+
+func applyGeneralAndNetworkSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	// 1. Storage & General
 	if val := sockr.PayloadAs[string](c.Payload, "DownloadPath"); val != "" {
 		updated.DownloadPath = strings.TrimSpace(val)
@@ -176,7 +231,9 @@ func handleSettingsSave(c *sockr.Ctx) {
 	if rht := int(sockr.PayloadInt64(c.Payload, "ResponseHeaderTimeout")); rht > 0 {
 		updated.ResponseHeaderTimeout = rht
 	}
+}
 
+func applyConcurrencyAndHTTPSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	// 3. Concurrency & Bandwidth Limits
 	if mad := int(sockr.PayloadInt64(c.Payload, "MaxActiveDownloads")); mad > 0 {
 		if mad > 50 {
@@ -226,7 +283,9 @@ func handleSettingsSave(c *sockr.Ctx) {
 	if ua := sockr.PayloadAs[string](c.Payload, "UserAgent"); strings.TrimSpace(ua) != "" {
 		updated.UserAgent = strings.TrimSpace(ua)
 	}
+}
 
+func applyBitTorrentSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	// 5. BitTorrent Engine Settings
 	if val, ok := c.Payload.Data["EnableBitTorrent"].(bool); ok {
 		updated.EnableBitTorrent = val
@@ -260,22 +319,10 @@ func handleSettingsSave(c *sockr.Ctx) {
 	if val, ok := c.Payload.Data["CustomTrackers"].(string); ok {
 		updated.CustomTrackers = strings.TrimSpace(val)
 	}
+}
 
-	// Ensure validity
-	config.EnsureAppDefaults(&updated)
-
-	// Save atomically to config.toml
-	if err := config.SaveAppConfig(&updated); err != nil {
-		logger.Errorf("[Settings] handleSettingsSave: config.SaveAppConfig failed: %v", err)
-		c.Write(sockr.Msg{
-			"status":  "error",
-			"message": fmt.Sprintf("failed to save configuration: %v", err),
-		})
-		return
-	}
-
+func applyLiveEngineSettings(updated config.AppSettings, dlDir string) {
 	// Apply live settings to active download manager, upload queue, and engines
-	dlDir := config.GetDownloadDir()
 	if engine.Instance != nil {
 		engine.Instance.SetGlobalLimits(updated.GlobalDownloadLimit, updated.GlobalUploadLimit)
 		engine.Instance.SetMaxActiveDownloads(updated.MaxActiveDownloads)
@@ -291,7 +338,9 @@ func handleSettingsSave(c *sockr.Ctx) {
 	} else {
 		torrentengine.SetCustomTrackers(nil)
 	}
+}
 
+func notifySettingsSaved(updated config.AppSettings) {
 	logger.Infof("[Settings] Configuration updated successfully: DownloadPath=%q, MaxActiveDownloads=%d, MaxActiveUploads=%d, DefaultConns=%d, Limits=(DL:%d, UL:%d)",
 		updated.DownloadPath, updated.MaxActiveDownloads, updated.MaxActiveUploads, updated.DefaultConnections, updated.GlobalDownloadLimit, updated.GlobalUploadLimit)
 
@@ -311,8 +360,10 @@ func handleSettingsSave(c *sockr.Ctx) {
 			"max_active_uploads":   updated.MaxActiveUploads,
 		},
 	})
+}
 
-	torrentChanged := updated.EnableBitTorrent != prevCfg.EnableBitTorrent ||
+func hasTorrentSettingsChanged(prevCfg, updated config.AppSettings) bool {
+	return updated.EnableBitTorrent != prevCfg.EnableBitTorrent ||
 		updated.TorrentPort != prevCfg.TorrentPort ||
 		updated.EnableDHT != prevCfg.EnableDHT ||
 		updated.EnableUTP != prevCfg.EnableUTP ||
@@ -321,37 +372,6 @@ func handleSettingsSave(c *sockr.Ctx) {
 		updated.MaxPeersPerTorrent != prevCfg.MaxPeersPerTorrent ||
 		updated.AllowSeeding != prevCfg.AllowSeeding ||
 		updated.CustomTrackers != prevCfg.CustomTrackers
-
-	runtimeInfo := buildSettingsRuntimeInfo(&updated)
-	restartNeeded, _ := runtimeInfo["restart_required"].(bool)
-
-	saveMsg := "Configuration saved and applied successfully"
-	if torrentChanged || restartNeeded {
-		saveMsg = "Configuration saved. BitTorrent or server changes take effect after restarting the app."
-	}
-
-	safeUpdated := sanitizeSettingsForUI(updated)
-	c.Write(sockr.Msg{
-		"status":                "ok",
-		"message":               saveMsg,
-		"restart_required":      restartNeeded,
-		"runtime":               runtimeInfo,
-		"settings":              safeUpdated,
-		"resolved_download_dir": dlDir,
-	})
-
-	// Broadcast live configuration update event to all connected UI clients
-	settingsHubMu.RLock()
-	h := settingsHub
-	settingsHubMu.RUnlock()
-	if h != nil {
-		h.BroadcastEvent("settings/updated", map[string]any{
-			"status":                "ok",
-			"settings":              safeUpdated,
-			"runtime":               runtimeInfo,
-			"resolved_download_dir": dlDir,
-		})
-	}
 }
 
 func handleSettingsReset(c *sockr.Ctx) {

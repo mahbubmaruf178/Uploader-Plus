@@ -8,6 +8,29 @@ import ws from "@/lib/ws";
 import type { AutoMotionConfig, AutoMotionTarget, UploadTask } from "@/types/app";
 import { getAvailableHosts, DEFAULT_EXTS, normalizeExts, getDefaultAccountForHost, type AvailableHost } from "./helpers";
 
+const MAX_AUTOMOTION_TASKS = 500;
+
+const isActiveAutoTaskStatus = (status?: string): boolean =>
+  status === "UPLOADING" || status === "QUEUED" || status === "PAUSED";
+
+const capAutoTaskList = (tasks: UploadTask[], max = MAX_AUTOMOTION_TASKS): UploadTask[] => {
+  if (tasks.length <= max) return tasks;
+  const active: UploadTask[] = [];
+  const finished: UploadTask[] = [];
+  for (const t of tasks) {
+    if (isActiveAutoTaskStatus(t.status)) {
+      active.push(t);
+    } else {
+      finished.push(t);
+    }
+  }
+  const remainingSlots = Math.max(0, max - active.length);
+  if (remainingSlots === 0) {
+    return active;
+  }
+  return [...active, ...finished.slice(0, remainingSlots)];
+};
+
 export interface AutoMotionToast {
   message: string;
   type: string;
@@ -74,6 +97,7 @@ export const showToast = (message: string, type = "success"): void => {
   if (toastTimer) clearTimeout(toastTimer);
   toastSignal.value = { message, type };
   toastTimer = setTimeout(() => {
+    toastTimer = null;
     toastSignal.value = null;
   }, 4000);
 };
@@ -111,10 +135,18 @@ export const configuredHostsComputed = computed<AvailableHost[]>(() => {
 
 export const taskMetricsComputed = computed(() => {
   const tasks = tasksSignal.value;
+  let uploadingCount = 0;
+  let completedCount = 0;
+  let failedCount = 0;
+  for (const t of tasks) {
+    if (t.status === "UPLOADING") uploadingCount++;
+    else if (t.status === "COMPLETED") completedCount++;
+    else if (t.status === "FAILED") failedCount++;
+  }
   return {
-    uploadingCount: tasks.filter((t) => t.status === "UPLOADING").length,
-    completedCount: tasks.filter((t) => t.status === "COMPLETED").length,
-    failedCount: tasks.filter((t) => t.status === "FAILED").length,
+    uploadingCount,
+    completedCount,
+    failedCount,
   };
 });
 
@@ -488,14 +520,14 @@ export const initWebSocketListeners = (): (() => void) => {
 
   const handleHistoryResp = (res: any) => {
     if (res && res.status === "ok" && Array.isArray(res.tasks)) {
-      tasksSignal.value = res.tasks;
+      tasksSignal.value = capAutoTaskList(res.tasks);
     }
   };
 
   const handleTaskCrudResp = (res: any) => {
     if (res && res.status === "ok") {
       if (Array.isArray(res.tasks)) {
-        tasksSignal.value = res.tasks;
+        tasksSignal.value = capAutoTaskList(res.tasks);
       }
       if (res.message) showToast(res.message);
     } else {
@@ -511,9 +543,9 @@ export const initWebSocketListeners = (): (() => void) => {
     if (idx >= 0) {
       const updated = [...prev];
       updated[idx] = { ...updated[idx], ...task };
-      tasksSignal.value = updated;
+      tasksSignal.value = capAutoTaskList(updated);
     } else {
-      tasksSignal.value = [task, ...prev];
+      tasksSignal.value = capAutoTaskList([task, ...prev]);
     }
   };
 
@@ -534,6 +566,10 @@ export const initWebSocketListeners = (): (() => void) => {
   fetchAll();
 
   return () => {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
     ws.unsubscribe("automotion");
     ws.off("automotion/get-config", handleConfigResp);
     ws.off("automotion/history", handleHistoryResp);

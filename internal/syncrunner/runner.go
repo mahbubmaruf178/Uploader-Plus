@@ -501,73 +501,101 @@ func (r *Runner) executeTask(ctx context.Context, cancel context.CancelFunc, id 
 		r.mu.Unlock()
 	}()
 
+	summary, err := r.cb.Execute(ctx, req, r.newTaskProgressHandler(id))
+	finalSnap, ok := r.finalizeTaskRun(id, time.Now(), summary, err, ctx.Err() != nil)
+	if ok && r.cb.OnTask != nil {
+		r.cb.OnTask(finalSnap)
+	}
+}
+
+func (r *Runner) newTaskProgressHandler(id string) func(copy2.FolderSyncProgress) {
+	var progressMu sync.Mutex
 	var lastProgressEmit time.Time
-	summary, err := r.cb.Execute(ctx, req, func(p copy2.FolderSyncProgress) {
-		now := time.Now()
-		if p.Phase == "transferring" && p.Percent < 100 && now.Sub(lastProgressEmit) < 400*time.Millisecond {
+	var lastProgressPhase string
+	return func(p copy2.FolderSyncProgress) {
+		if shouldThrottleProgress(&progressMu, &lastProgressEmit, &lastProgressPhase, p) {
 			return
 		}
-		lastProgressEmit = now
-
-		r.mu.Lock()
-		for _, t := range r.tasks {
-			if t.ID == id {
-				lp := p
-				t.LiveProgress = &lp
-				break
-			}
-		}
-		r.mu.Unlock()
-
+		r.setTaskLiveProgress(id, p)
 		if r.cb.OnProgress != nil {
 			r.cb.OnProgress(id, p)
 		}
-	})
+	}
+}
 
-	finishedAt := time.Now()
+func shouldThrottleProgress(mu *sync.Mutex, lastEmit *time.Time, lastPhase *string, p copy2.FolderSyncProgress) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	now := time.Now()
+	if (p.Phase == "transferring" || p.Phase == "scanning") && p.Phase == *lastPhase && p.Percent < 100 && now.Sub(*lastEmit) < 400*time.Millisecond {
+		return true
+	}
+	*lastEmit = now
+	*lastPhase = p.Phase
+	return false
+}
 
+func (r *Runner) setTaskLiveProgress(id string, p copy2.FolderSyncProgress) {
 	r.mu.Lock()
-	var updated *SyncTask
+	defer r.mu.Unlock()
 	for _, t := range r.tasks {
 		if t.ID == id {
-			updated = t
+			lp := p
+			t.LiveProgress = &lp
 			break
 		}
 	}
-	if updated == nil {
-		r.mu.Unlock()
-		return
-	}
+}
 
+func (r *Runner) finalizeTaskRun(id string, finishedAt time.Time, summary *copy2.FolderSyncSummary, err error, canceled bool) (SyncTask, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	updated := r.findTaskLocked(id)
+	if updated == nil {
+		return SyncTask{}, false
+	}
 	updated.LastRunAt = finishedAt.Format(time.RFC3339)
 	updated.LiveProgress = nil
 	updated.TotalRuns++
-
-	if summary != nil {
-		updated.LastCopied = summary.CompletedFiles
-		updated.LastUpdated = summary.UpdatedFiles
-		updated.LastSkipped = summary.SkippedFiles
-		updated.LastDeleted = summary.DeletedFiles
-		updated.LastFailed = summary.FailedFiles
-		updated.TotalFilesSynced += summary.CompletedFiles + summary.UpdatedFiles
+	applyTaskSummaryCounts(updated, summary)
+	applyTaskOutcome(updated, summary, err, canceled)
+	if updated.RunMode == RunModeWatch && updated.Enabled {
+		updated.NextRunAt = finishedAt.Add(time.Duration(updated.IntervalMinutes) * time.Minute).Format(time.RFC3339)
+	} else {
+		updated.NextRunAt = ""
 	}
+	r.persistLocked()
+	return cloneTask(updated), true
+}
 
-	if err != nil {
-		if ctx.Err() != nil {
-			updated.Status = StatusIdle
-			updated.LastMessage = "Sync canceled by user"
-			updated.LastError = ""
-		} else {
-			updated.Status = StatusFailed
-			updated.LastError = err.Error()
-			if summary != nil && (summary.CompletedFiles > 0 || summary.UpdatedFiles > 0 || summary.FailedFiles > 0 || summary.SkippedFiles > 0) {
-				updated.LastMessage = fmt.Sprintf("Failed (%d new, %d updated, %d skipped, %d failed)",
-					summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.FailedFiles)
-			} else {
-				updated.LastMessage = "Sync failed"
-			}
+func (r *Runner) findTaskLocked(id string) *SyncTask {
+	for _, t := range r.tasks {
+		if t.ID == id {
+			return t
 		}
-	} else if summary != nil && (summary.FailedFiles > 0 || len(summary.Errors) > 0) {
+	}
+	return nil
+}
+
+func applyTaskSummaryCounts(updated *SyncTask, summary *copy2.FolderSyncSummary) {
+	if summary == nil {
+		return
+	}
+	updated.LastCopied = summary.CompletedFiles
+	updated.LastUpdated = summary.UpdatedFiles
+	updated.LastSkipped = summary.SkippedFiles
+	updated.LastDeleted = summary.DeletedFiles
+	updated.LastFailed = summary.FailedFiles
+	updated.TotalFilesSynced += summary.CompletedFiles + summary.UpdatedFiles
+}
+
+func applyTaskOutcome(updated *SyncTask, summary *copy2.FolderSyncSummary, err error, canceled bool) {
+	if err != nil {
+		applyTaskErrorOutcome(updated, summary, err, canceled)
+		return
+	}
+	if summary != nil && (summary.FailedFiles > 0 || len(summary.Errors) > 0) {
 		updated.Status = StatusFailed
 		if len(summary.Errors) > 0 {
 			updated.LastError = strings.Join(summary.Errors, "; ")
@@ -576,30 +604,38 @@ func (r *Runner) executeTask(ctx context.Context, cancel context.CancelFunc, id 
 		}
 		updated.LastMessage = fmt.Sprintf("Failed (%d new, %d updated, %d skipped, %d failed)",
 			summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.FailedFiles)
-	} else {
-		updated.Status = StatusCompleted
+		return
+	}
+	applyTaskSuccessOutcome(updated, summary)
+}
+
+func applyTaskErrorOutcome(updated *SyncTask, summary *copy2.FolderSyncSummary, err error, canceled bool) {
+	if canceled {
+		updated.Status = StatusIdle
+		updated.LastMessage = "Sync canceled by user"
 		updated.LastError = ""
-		if summary != nil {
-			if summary.CompletedFiles == 0 && summary.UpdatedFiles == 0 && summary.DeletedFiles == 0 {
-				updated.LastMessage = fmt.Sprintf("Up to date (%d file(s) checked, 0 new)", summary.CheckedFiles)
-			} else {
-				updated.LastMessage = fmt.Sprintf("Synced %d new, %d updated, %d skipped, %d deleted",
-					summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.DeletedFiles)
-			}
-		}
+		return
 	}
-
-	if updated.RunMode == RunModeWatch && updated.Enabled {
-		updated.NextRunAt = finishedAt.Add(time.Duration(updated.IntervalMinutes) * time.Minute).Format(time.RFC3339)
-	} else {
-		updated.NextRunAt = ""
+	updated.Status = StatusFailed
+	updated.LastError = err.Error()
+	if summary != nil && (summary.CompletedFiles > 0 || summary.UpdatedFiles > 0 || summary.FailedFiles > 0 || summary.SkippedFiles > 0) {
+		updated.LastMessage = fmt.Sprintf("Failed (%d new, %d updated, %d skipped, %d failed)",
+			summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.FailedFiles)
+		return
 	}
+	updated.LastMessage = "Sync failed"
+}
 
-	r.persistLocked()
-	finalSnap := cloneTask(updated)
-	r.mu.Unlock()
-
-	if r.cb.OnTask != nil {
-		r.cb.OnTask(finalSnap)
+func applyTaskSuccessOutcome(updated *SyncTask, summary *copy2.FolderSyncSummary) {
+	updated.Status = StatusCompleted
+	updated.LastError = ""
+	if summary == nil {
+		return
 	}
+	if summary.CompletedFiles == 0 && summary.UpdatedFiles == 0 && summary.DeletedFiles == 0 {
+		updated.LastMessage = fmt.Sprintf("Up to date (%d file(s) checked, 0 new)", summary.CheckedFiles)
+		return
+	}
+	updated.LastMessage = fmt.Sprintf("Synced %d new, %d updated, %d skipped, %d deleted",
+		summary.CompletedFiles, summary.UpdatedFiles, summary.SkippedFiles, summary.DeletedFiles)
 }

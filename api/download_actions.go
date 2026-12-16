@@ -273,17 +273,9 @@ func handleDLTorrentAction(c *sockr.Ctx) {
 
 func handleDLList(c *sockr.Ctx) {
 	if engine.Instance == nil {
-		c.JSON(http.StatusOK, map[string]any{
-			"status":          "ok",
-			"tasks":           []any{},
-			"total_count":     0,
-			"status_counts":   map[string]int{"ALL": 0, "DOWNLOADING": 0, "QUEUED": 0, "PAUSED": 0, "COMPLETED": 0, "FAILED": 0},
-			"category_counts": map[string]int{"ALL": 0, "Video": 0, "Compressed": 0, "Music": 0, "Programs": 0, "Documents": 0, "General": 0},
-			"global":          map[string]any{},
-		})
+		writeEmptyDLListResponse(c)
 		return
 	}
-
 	allTasks, err := engine.Instance.GetAllTasks()
 	if err != nil {
 		logger.Errorf("[Download] handleDLList: engine.Instance.GetAllTasks failed: %v", err)
@@ -293,110 +285,94 @@ func handleDLList(c *sockr.Ctx) {
 	if allTasks == nil {
 		allTasks = []*events.Task{}
 	}
-
-	statusCounts := map[string]int{
-		"ALL":         len(allTasks),
-		"DOWNLOADING": 0,
-		"QUEUED":      0,
-		"PAUSED":      0,
-		"COMPLETED":   0,
-		"FAILED":      0,
-	}
-
-	catCounts := map[string]int{
-		"ALL":        len(allTasks),
-		"Video":      0,
-		"Compressed": 0,
-		"Music":      0,
-		"Programs":   0,
-		"Documents":  0,
-		"General":    0,
-	}
-
-	for _, t := range allTasks {
-		cat := classifyTaskCategory(t)
-		catCounts[cat]++
-
-		switch t.Status {
-		case events.StatusDownloading, events.StatusStarting, events.StatusResuming:
-			statusCounts["DOWNLOADING"]++
-		case events.StatusQueued:
-			statusCounts["QUEUED"]++
-		case events.StatusPaused, events.StatusPausing, events.StatusCancelled:
-			statusCounts["PAUSED"]++
-		case events.StatusCompleted:
-			statusCounts["COMPLETED"]++
-		case events.StatusFailed:
-			statusCounts["FAILED"]++
-		}
-	}
-
+	statusCounts, catCounts := computeDLTaskCounts(allTasks)
 	statusFilter := strings.ToUpper(strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "status")))
 	if statusFilter == "" {
 		statusFilter = "DOWNLOADING"
 	}
-
-	var filteredTasks []*events.Task
-	if statusFilter == "ALL" {
-		filteredTasks = allTasks
-	} else {
-		for _, t := range allTasks {
-			switch statusFilter {
-			case "DOWNLOADING":
-				if t.Status == events.StatusDownloading || t.Status == events.StatusStarting ||
-					t.Status == events.StatusResuming {
-					filteredTasks = append(filteredTasks, t)
-				}
-			case "QUEUED":
-				if t.Status == events.StatusQueued {
-					filteredTasks = append(filteredTasks, t)
-				}
-			case "PAUSED":
-				if t.Status == events.StatusPaused || t.Status == events.StatusPausing || t.Status == events.StatusCancelled {
-					filteredTasks = append(filteredTasks, t)
-				}
-			case "COMPLETED":
-				if t.Status == events.StatusCompleted {
-					filteredTasks = append(filteredTasks, t)
-				}
-			case "FAILED":
-				if t.Status == events.StatusFailed {
-					filteredTasks = append(filteredTasks, t)
-				}
-			}
-		}
-	}
-	if filteredTasks == nil {
-		filteredTasks = []*events.Task{}
-	}
-
+	filteredTasks := filterDLTasksByStatus(allTasks, statusFilter)
 	totalFiltered := len(filteredTasks)
 	limit := int(sockr.PayloadInt64(c.Payload, "limit"))
 	offset := int(sockr.PayloadInt64(c.Payload, "offset"))
-	if limit > 0 {
-		if offset < 0 {
-			offset = 0
-		}
-		if offset >= len(filteredTasks) {
-			filteredTasks = []*events.Task{}
-		} else {
-			end := offset + limit
-			if end > len(filteredTasks) {
-				end = len(filteredTasks)
-			}
-			filteredTasks = filteredTasks[offset:end]
-		}
-	}
+	filteredTasks = paginateDLTasks(filteredTasks, limit, offset)
+	c.JSON(http.StatusOK, map[string]any{
+		"status": "ok", "tasks": filteredTasks, "total_count": totalFiltered,
+		"status_counts": statusCounts, "category_counts": catCounts, "global": engine.Instance.GetGlobalStats(),
+	})
+}
 
-	global := engine.Instance.GetGlobalStats()
+func writeEmptyDLListResponse(c *sockr.Ctx) {
 	c.JSON(http.StatusOK, map[string]any{
 		"status":          "ok",
-		"tasks":           filteredTasks,
-		"total_count":     totalFiltered,
-		"status_counts":   statusCounts,
-		"category_counts": catCounts,
-		"global":          global,
+		"tasks":           []any{},
+		"total_count":     0,
+		"status_counts":   map[string]int{"ALL": 0, "DOWNLOADING": 0, "QUEUED": 0, "PAUSED": 0, "COMPLETED": 0, "FAILED": 0},
+		"category_counts": map[string]int{"ALL": 0, "Video": 0, "Compressed": 0, "Music": 0, "Programs": 0, "Documents": 0, "General": 0},
+		"global":          map[string]any{},
 	})
+}
+
+func dlTaskStatusBucket(status events.TaskStatus) string {
+	switch status {
+	case events.StatusDownloading, events.StatusStarting, events.StatusResuming:
+		return "DOWNLOADING"
+	case events.StatusQueued:
+		return "QUEUED"
+	case events.StatusPaused, events.StatusPausing, events.StatusCancelled:
+		return "PAUSED"
+	case events.StatusCompleted:
+		return "COMPLETED"
+	case events.StatusFailed:
+		return "FAILED"
+	default:
+		return ""
+	}
+}
+
+func computeDLTaskCounts(allTasks []*events.Task) (map[string]int, map[string]int) {
+	statusCounts := map[string]int{
+		"ALL": len(allTasks), "DOWNLOADING": 0, "QUEUED": 0, "PAUSED": 0, "COMPLETED": 0, "FAILED": 0,
+	}
+	catCounts := map[string]int{
+		"ALL": len(allTasks), "Video": 0, "Compressed": 0, "Music": 0, "Programs": 0, "Documents": 0, "General": 0,
+	}
+	for _, t := range allTasks {
+		catCounts[classifyTaskCategory(t)]++
+		if bucket := dlTaskStatusBucket(t.Status); bucket != "" {
+			statusCounts[bucket]++
+		}
+	}
+	return statusCounts, catCounts
+}
+
+func filterDLTasksByStatus(allTasks []*events.Task, statusFilter string) []*events.Task {
+	if statusFilter == "ALL" {
+		return allTasks
+	}
+	filtered := make([]*events.Task, 0)
+	for _, t := range allTasks {
+		if dlTaskStatusBucket(t.Status) == statusFilter {
+			filtered = append(filtered, t)
+		}
+	}
+	return filtered
+}
+
+func paginateDLTasks(tasks []*events.Task, limit, offset int) []*events.Task {
+	if limit <= 0 {
+		return tasks
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(tasks) {
+		return []*events.Task{}
+	}
+	end := offset + limit
+	if end > len(tasks) {
+		end = len(tasks)
+	}
+	return tasks[offset:end]
 }
 
 func handleDLSetLimits(c *sockr.Ctx) {

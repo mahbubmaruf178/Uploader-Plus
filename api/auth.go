@@ -575,143 +575,98 @@ type ChangeCredentialsRequest struct {
 	RevokeOthers    *bool  `json:"revoke_others,omitempty"`
 }
 
-// HandleChangeCredentials verifies the current password and updates credentials using a one-way bcrypt hash
-// stored in SQLite (data/uploaderplus.db), or falls back to config.toml if SQLite is not attached.
-func HandleChangeCredentials(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
+func writeAuthJSONError(w http.ResponseWriter, status int, msg string) {
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": msg})
+}
 
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Method not allowed"})
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	var req ChangeCredentialsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		logger.Errorf("[Auth] HandleChangeCredentials: json.NewDecoder(r.Body).Decode failed: %v", err)
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Invalid request payload"})
-		return
-	}
-
-	expectedUser, storedSecret, source := resolveCredentials()
-
-	if source == "env" {
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":  "error",
-			"message": "Credentials are managed via environment variables (UP_AUTH_USERNAME / UP_AUTH_PASSWORD) and cannot be changed from the UI",
-		})
-		return
-	}
-
-	if IsAuthRequired() {
-		providedCurrent := strings.TrimSpace(req.CurrentPassword)
-		if !verifyPassword(storedSecret, providedCurrent) {
-			time.Sleep(300 * time.Millisecond)
-			logger.Warnf("[Auth] Failed credential update attempt (invalid current password) from %s", r.RemoteAddr)
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Current password is incorrect"})
-			return
-		}
-	}
-
+func validateChangeCredentialsInput(req ChangeCredentialsRequest, expectedUser, storedSecret string) (string, string, bool, bool, string) {
 	newUsername := strings.TrimSpace(req.NewUsername)
 	if newUsername == "" {
 		newUsername = expectedUser
 	}
 	if len(newUsername) > 64 {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Username must be 64 characters or fewer"})
-		return
+		return "", "", false, false, "Username must be 64 characters or fewer"
 	}
 	if strings.ContainsAny(newUsername, " \t\r\n") {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Username cannot contain whitespace"})
-		return
+		return "", "", false, false, "Username cannot contain whitespace"
 	}
 
 	newPassword := strings.TrimSpace(req.NewPassword)
 	confirmPassword := strings.TrimSpace(req.ConfirmPassword)
 	if newPassword != "" {
 		if len(newPassword) < 4 {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "New password must be at least 4 characters"})
-			return
+			return "", "", false, false, "New password must be at least 4 characters"
 		}
 		if len(newPassword) > 128 {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "New password must be 128 characters or fewer"})
-			return
+			return "", "", false, false, "New password must be 128 characters or fewer"
 		}
 		if req.ConfirmPassword != "" && newPassword != confirmPassword {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "New password and confirmation do not match"})
-			return
+			return "", "", false, false, "New password and confirmation do not match"
 		}
 	}
 
 	usernameChanged := newUsername != expectedUser
 	passwordChanged := newPassword != "" && !verifyPassword(storedSecret, newPassword)
 	if !usernameChanged && !passwordChanged {
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Please enter a new username or a different password"})
-		return
+		return "", "", false, false, "Please enter a new username or a different password"
 	}
+	return newUsername, newPassword, usernameChanged, passwordChanged, ""
+}
 
-	// Produce a bcrypt password hash for durable storage
-	var finalHash string
+func computeUpdatedPasswordHash(newPassword, storedSecret string) (string, string, error) {
 	if newPassword != "" {
 		h, err := hashPassword(newPassword)
 		if err != nil {
 			logger.Errorf("[Auth] HandleChangeCredentials: hashPassword failed: %v", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Failed to hash new password"})
-			return
+			return "", "Failed to hash new password", err
 		}
-		finalHash = h
-	} else if isBcryptHash(storedSecret) {
-		finalHash = storedSecret
-	} else {
-		h, err := hashPassword(obscure.Reveal(storedSecret))
-		if err != nil {
-			logger.Errorf("[Auth] HandleChangeCredentials: hashPassword existing failed: %v", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Failed to upgrade password hash"})
-			return
-		}
-		finalHash = h
+		return h, "", nil
 	}
+	if isBcryptHash(storedSecret) {
+		return storedSecret, "", nil
+	}
+	h, err := hashPassword(obscure.Reveal(storedSecret))
+	if err != nil {
+		logger.Errorf("[Auth] HandleChangeCredentials: hashPassword existing failed: %v", err)
+		return "", "Failed to upgrade password hash", err
+	}
+	return h, "", nil
+}
 
-	savedSource := "config"
+func persistUpdatedCredentials(newUsername, finalHash string) (string, error) {
 	if persistence.GetSharedDB() != nil {
 		if err := persistence.SaveAuthCredentials(newUsername, finalHash); err != nil {
 			logger.Errorf("[Auth] HandleChangeCredentials: persistence.SaveAuthCredentials failed: %v", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Failed to save updated credentials"})
-			return
+			return "", err
 		}
 		scrubLegacyConfigCredentials()
-		savedSource = "sqlite"
-	} else {
-		currentCfg, err := config.GetAppConfig()
-		if err != nil || currentCfg == nil {
-			def := config.GetDefaultAppConfig()
-			currentCfg = &def
-		}
-		updated := *currentCfg
-		updated.AuthUsername = newUsername
-		updated.AuthPassword = finalHash
-		config.EnsureAppDefaults(&updated)
-		if err := config.SaveAppConfig(&updated); err != nil {
-			logger.Errorf("[Auth] HandleChangeCredentials: config.SaveAppConfig failed: %v", err)
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "Failed to save updated credentials"})
-			return
-		}
+		return "sqlite", nil
 	}
 
+	currentCfg, err := config.GetAppConfig()
+	if err != nil || currentCfg == nil {
+		def := config.GetDefaultAppConfig()
+		currentCfg = &def
+	}
+	updated := *currentCfg
+	updated.AuthUsername = newUsername
+	updated.AuthPassword = finalHash
+	config.EnsureAppDefaults(&updated)
+	if err := config.SaveAppConfig(&updated); err != nil {
+		logger.Errorf("[Auth] HandleChangeCredentials: config.SaveAppConfig failed: %v", err)
+		return "", err
+	}
+	return "config", nil
+}
+
+func applyCredentialChangeEffects(
+	w http.ResponseWriter,
+	r *http.Request,
+	req ChangeCredentialsRequest,
+	savedSource string,
+	usernameChanged, passwordChanged bool,
+) (string, bool, string) {
 	revokeOthers := passwordChanged
 	if req.RevokeOthers != nil {
 		revokeOthers = *req.RevokeOthers
@@ -748,19 +703,66 @@ func HandleChangeCredentials(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// Broadcast sanitized settings update so open Settings tabs reflect the new username
-	settingsHubMu.RLock()
-	h := settingsHub
-	settingsHubMu.RUnlock()
-	if h != nil {
-		if appCfg, err := config.GetAppConfig(); err == nil && appCfg != nil {
-			h.BroadcastEvent("settings/updated", map[string]any{
-				"status":                "ok",
-				"settings":              sanitizeSettingsForUI(*appCfg),
-				"resolved_download_dir": config.GetDownloadDir(),
-			})
-		}
+	if appCfg, err := config.GetAppConfig(); err == nil && appCfg != nil {
+		broadcastSettingsHubEvent("settings/updated", map[string]any{
+			"status":                "ok",
+			"settings":              sanitizeSettingsForUI(*appCfg),
+			"resolved_download_dir": config.GetDownloadDir(),
+		})
+	}
+	return newToken, sessionRotated, changeSummary
+}
+
+// HandleChangeCredentials verifies the current password and updates credentials using a one-way bcrypt hash
+// stored in SQLite (data/uploaderplus.db), or falls back to config.toml if SQLite is not attached.
+func HandleChangeCredentials(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if r.Method != http.MethodPost {
+		writeAuthJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var req ChangeCredentialsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		logger.Errorf("[Auth] HandleChangeCredentials: json.NewDecoder(r.Body).Decode failed: %v", err)
+		writeAuthJSONError(w, http.StatusBadRequest, "Invalid request payload")
+		return
+	}
+
+	expectedUser, storedSecret, source := resolveCredentials()
+	if source == "env" {
+		writeAuthJSONError(w, http.StatusConflict, "Credentials are managed via environment variables (UP_AUTH_USERNAME / UP_AUTH_PASSWORD) and cannot be changed from the UI")
+		return
+	}
+
+	if IsAuthRequired() && !verifyPassword(storedSecret, strings.TrimSpace(req.CurrentPassword)) {
+		time.Sleep(300 * time.Millisecond)
+		logger.Warnf("[Auth] Failed credential update attempt (invalid current password) from %s", r.RemoteAddr)
+		writeAuthJSONError(w, http.StatusUnauthorized, "Current password is incorrect")
+		return
+	}
+
+	newUsername, newPassword, usernameChanged, passwordChanged, validationErr := validateChangeCredentialsInput(req, expectedUser, storedSecret)
+	if validationErr != "" {
+		writeAuthJSONError(w, http.StatusBadRequest, validationErr)
+		return
+	}
+
+	finalHash, hashErrMsg, err := computeUpdatedPasswordHash(newPassword, storedSecret)
+	if err != nil {
+		writeAuthJSONError(w, http.StatusInternalServerError, hashErrMsg)
+		return
+	}
+
+	savedSource, err := persistUpdatedCredentials(newUsername, finalHash)
+	if err != nil {
+		writeAuthJSONError(w, http.StatusInternalServerError, "Failed to save updated credentials")
+		return
+	}
+
+	newToken, sessionRotated, changeSummary := applyCredentialChangeEffects(w, r, req, savedSource, usernameChanged, passwordChanged)
 	resp := map[string]any{
 		"status":          "ok",
 		"message":         changeSummary,

@@ -68,134 +68,139 @@ func (m *DownloadManager) CreateTaskWithConfig(ctx context.Context, opts CreateT
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	engType := opts.EngineType
-	if engType == events.EngineTypeTorrent && !m.torrentEnabled {
-		return nil, fmt.Errorf("BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.")
+	filename, magnetHash, destPath, err := m.resolveCreateTaskTarget(opts)
+	if err != nil {
+		return nil, err
 	}
+	if existing, err := m.checkDuplicateTaskLocked(ctx, opts, magnetHash, destPath); err != nil {
+		return nil, err
+	} else if existing != nil {
+		return existing, nil
+	}
+	if err := checkExistingDestFile(opts.EngineType, destPath, filename, opts.ForceRedownload); err != nil {
+		return nil, err
+	}
+	task := buildQueuedDownloadTask(opts, filename, magnetHash, destPath)
+	if err := m.scheduler.Enqueue(ctx, task); err != nil {
+		logger.AuditTask("DOWNLOADER", task.ID, "queue_failed", fmt.Sprintf("[Download] Failed to enqueue task: %s, error: %v", task.Name, err))
+		return nil, fmt.Errorf("failed to enqueue task: %w", err)
+	}
+	logger.AuditTask("DOWNLOADER", task.ID, "queued", fmt.Sprintf("[Download] Task queued: %s (Category: %s, Engine: %s)", task.Name, task.Category, task.Engine))
+	return task, nil
+}
 
-	force := opts.ForceRedownload
-	name := opts.Name
-	urlStr := opts.URL
-	magnet := opts.Magnet
+func (m *DownloadManager) resolveCreateTaskTarget(opts CreateTaskOpts) (string, string, string, error) {
+	if opts.EngineType == events.EngineTypeTorrent && !m.torrentEnabled {
+		return "", "", "", fmt.Errorf("BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.")
+	}
 	destDir := opts.DestDir
-	connections := opts.Connections
-	headers := opts.Headers
-	deleteAfterUpload := opts.DeleteAfterUpload
-
 	cleanedDest := strings.TrimSpace(destDir)
 	if cleanedDest == "" || cleanedDest == "./downloads" || cleanedDest == "downloads" || cleanedDest == `.\downloads` {
 		destDir = m.dataDir
 	}
 	_ = os.MkdirAll(destDir, 0755)
-
 	var magnetHash string
-	if magnet != "" {
-		magnetHash = extractMagnetInfoHash(magnet)
+	if opts.Magnet != "" {
+		magnetHash = extractMagnetInfoHash(opts.Magnet)
 	}
+	filename := sanitizeTaskFilename(resolveTaskFilename(opts.Name, opts.URL, opts.Magnet, magnetHash))
+	return filename, magnetHash, filepath.Join(destDir, filename), nil
+}
 
-	filename := sanitizeTaskFilename(resolveTaskFilename(name, urlStr, magnet, magnetHash))
-	destPath := filepath.Join(destDir, filename)
-
-	// Prevent duplicate concurrent downloads writing to the same file or targeting the same URL/magnet
-	if allTasks, err := m.repo.GetAllTasks(); err == nil {
-		if dup := findDuplicateTask(allTasks, urlStr, magnet, magnetHash, destPath); dup != nil {
-			if dup.Status == events.StatusDownloading || dup.Status == events.StatusQueued || dup.Status == events.StatusStarting || dup.Status == events.StatusResuming {
-				logger.Warnf("Skipping duplicate download: task %s is already active (Status: %s)", dup.ID, dup.Status)
-				return dup, nil
-			}
-			if dup.Status == events.StatusPaused {
-				if opts.SkipAutoUpload && !dup.SkipAutoUpload {
-					dup.SkipAutoUpload = true
-					_ = m.repo.UpdateTask(dup)
-				}
-				logger.Infof("Task %s already exists in paused state. Resuming task.", dup.ID)
-				_ = m.ResumeTask(ctx, dup.ID)
-				return dup, nil
-			}
-			if dup.Status == events.StatusCompleted {
-				existingPath, existingSize, existsOnDisk := checkTaskExistsOnDisk(dup, destPath, m.dataDir)
-				if !existsOnDisk {
-					logger.Infof("Task %s was marked completed, but file is no longer on disk. Removing stale record and redownloading.", dup.ID)
-					_ = m.repo.DeleteTask(dup.ID)
-					m.eventBus.Publish(events.Event{Type: events.EventTaskDeleted, Task: dup})
-				} else if !force {
-					logger.Infof("Task %s already completed and file still exists on disk (%s); awaiting redownload confirmation.", dup.ID, existingPath)
-					displayName := dup.Name
-					if displayName == "" {
-						displayName = filepath.Base(existingPath)
-					}
-					return nil, &ErrFileAlreadyExists{
-						TaskID:   dup.ID,
-						Name:     displayName,
-						FilePath: existingPath,
-						FileSize: existingSize,
-					}
-				} else {
-					logger.Infof("Force redownloading completed task %s: removing old record and existing file (%s).", dup.ID, existingPath)
-					if eng, eErr := m.registry.Get(dup.Engine); eErr == nil {
-						_ = eng.Cancel(ctx, dup)
-					}
-					_ = m.repo.DeleteTask(dup.ID)
-					_ = safeRemoveAll(existingPath)
-					_ = safeRemoveAll(existingPath + ".part")
-					if destPath != "" && !strings.EqualFold(filepath.Clean(destPath), filepath.Clean(existingPath)) {
-						_ = safeRemoveAll(destPath)
-						_ = safeRemoveAll(destPath + ".part")
-					}
-					m.eventBus.Publish(events.Event{Type: events.EventTaskDeleted, Task: dup})
-				}
-			}
+func (m *DownloadManager) checkDuplicateTaskLocked(ctx context.Context, opts CreateTaskOpts, magnetHash, destPath string) (*events.Task, error) {
+	allTasks, err := m.repo.GetAllTasks()
+	if err != nil {
+		return nil, nil
+	}
+	dup := findDuplicateTask(allTasks, opts.URL, opts.Magnet, magnetHash, destPath)
+	if dup == nil {
+		return nil, nil
+	}
+	switch dup.Status {
+	case events.StatusDownloading, events.StatusQueued, events.StatusStarting, events.StatusResuming:
+		logger.Warnf("Skipping duplicate download: task %s is already active (Status: %s)", dup.ID, dup.Status)
+		return dup, nil
+	case events.StatusPaused:
+		if opts.SkipAutoUpload && !dup.SkipAutoUpload {
+			dup.SkipAutoUpload = true
+			_ = m.repo.UpdateTask(dup)
 		}
+		logger.Infof("Task %s already exists in paused state. Resuming task.", dup.ID)
+		_ = m.ResumeTask(ctx, dup.ID)
+		return dup, nil
+	case events.StatusCompleted:
+		return nil, m.handleCompletedDuplicateLocked(ctx, dup, destPath, opts.ForceRedownload)
 	}
+	return nil, nil
+}
 
-	// Also check if a non-empty file already exists on disk at destPath even if the old completed task was cleared
-	if (engType == events.EngineTypeHTTP || engType == events.EngineTypeCloud) && destPath != "" {
-		if existingPath, existingSize, existsOnDisk := checkPathExistsOnDisk(destPath); existsOnDisk {
-			if !force {
-				logger.Infof("Destination file already exists on disk (%s); awaiting redownload confirmation.", existingPath)
-				return nil, &ErrFileAlreadyExists{
-					Name:     filename,
-					FilePath: existingPath,
-					FileSize: existingSize,
-				}
-			}
-			logger.Infof("Force redownloading existing file on disk (%s).", existingPath)
-			_ = safeRemoveAll(existingPath)
-			_ = safeRemoveAll(existingPath + ".part")
+func (m *DownloadManager) handleCompletedDuplicateLocked(ctx context.Context, dup *events.Task, destPath string, force bool) error {
+	existingPath, existingSize, existsOnDisk := checkTaskExistsOnDisk(dup, destPath, m.dataDir)
+	if !existsOnDisk {
+		logger.Infof("Task %s was marked completed, but file is no longer on disk. Removing stale record and redownloading.", dup.ID)
+		_ = m.repo.DeleteTask(dup.ID)
+		m.eventBus.Publish(events.Event{Type: events.EventTaskDeleted, Task: dup})
+		return nil
+	}
+	if !force {
+		logger.Infof("Task %s already completed and file still exists on disk (%s); awaiting redownload confirmation.", dup.ID, existingPath)
+		displayName := dup.Name
+		if displayName == "" {
+			displayName = filepath.Base(existingPath)
 		}
+		return &ErrFileAlreadyExists{TaskID: dup.ID, Name: displayName, FilePath: existingPath, FileSize: existingSize}
 	}
+	m.removeCompletedDuplicateLocked(ctx, dup, existingPath, destPath)
+	return nil
+}
 
+func (m *DownloadManager) removeCompletedDuplicateLocked(ctx context.Context, dup *events.Task, existingPath, destPath string) {
+	logger.Infof("Force redownloading completed task %s: removing old record and existing file (%s).", dup.ID, existingPath)
+	if eng, eErr := m.registry.Get(dup.Engine); eErr == nil {
+		_ = eng.Cancel(ctx, dup)
+	}
+	_ = m.repo.DeleteTask(dup.ID)
+	_ = safeRemoveAll(existingPath)
+	_ = safeRemoveAll(existingPath + ".part")
+	if destPath != "" && !strings.EqualFold(filepath.Clean(destPath), filepath.Clean(existingPath)) {
+		_ = safeRemoveAll(destPath)
+		_ = safeRemoveAll(destPath + ".part")
+	}
+	m.eventBus.Publish(events.Event{Type: events.EventTaskDeleted, Task: dup})
+}
+
+func checkExistingDestFile(engType events.EngineType, destPath, filename string, force bool) error {
+	if (engType != events.EngineTypeHTTP && engType != events.EngineTypeCloud) || destPath == "" {
+		return nil
+	}
+	existingPath, existingSize, existsOnDisk := checkPathExistsOnDisk(destPath)
+	if !existsOnDisk {
+		return nil
+	}
+	if !force {
+		logger.Infof("Destination file already exists on disk (%s); awaiting redownload confirmation.", existingPath)
+		return &ErrFileAlreadyExists{Name: filename, FilePath: existingPath, FileSize: existingSize}
+	}
+	logger.Infof("Force redownloading existing file on disk (%s).", existingPath)
+	_ = safeRemoveAll(existingPath)
+	_ = safeRemoveAll(existingPath + ".part")
+	return nil
+}
+
+func buildQueuedDownloadTask(opts CreateTaskOpts, filename, magnetHash, destPath string) *events.Task {
 	seq := atomic.AddUint64(&taskSeq, 1)
-	taskID := fmt.Sprintf("task_%d_%d", time.Now().UnixNano(), seq)
+	connections := opts.Connections
 	if connections <= 0 {
 		connections = 8
 	}
-
-	task := &events.Task{
-		ID:                taskID,
-		Name:              filename,
-		URL:               urlStr,
-		Magnet:            magnet,
-		InfoHash:          magnetHash,
-		Destination:       destPath,
-		Engine:            engType,
-		Connections:       connections,
-		Headers:           headers,
-		DeleteAfterUpload: deleteAfterUpload,
-		SkipAutoUpload:    opts.SkipAutoUpload,
-		Status:            events.StatusQueued,
-		Category:          AutoClassifyCategory(filename),
-		CreatedAt:         time.Now(),
-		UpdatedAt:         time.Now(),
+	return &events.Task{
+		ID: fmt.Sprintf("task_%d_%d", time.Now().UnixNano(), seq), Name: filename,
+		URL: opts.URL, Magnet: opts.Magnet, InfoHash: magnetHash, Destination: destPath,
+		Engine: opts.EngineType, Connections: connections, Headers: opts.Headers,
+		DeleteAfterUpload: opts.DeleteAfterUpload, SkipAutoUpload: opts.SkipAutoUpload,
+		Status: events.StatusQueued, Category: AutoClassifyCategory(filename),
+		CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}
-
-	if err := m.scheduler.Enqueue(ctx, task); err != nil {
-		logger.AuditTask("DOWNLOADER", task.ID, "queue_failed", fmt.Sprintf("[Download] Failed to enqueue task: %s, error: %v", task.Name, err))
-		return nil, fmt.Errorf("failed to enqueue task: %w", err)
-	}
-
-	logger.AuditTask("DOWNLOADER", task.ID, "queued", fmt.Sprintf("[Download] Task queued: %s (Category: %s, Engine: %s)", task.Name, task.Category, task.Engine))
-	return task, nil
 }
 
 // resolveTaskFilename determines the appropriate filename based on name, URL, or magnet info.

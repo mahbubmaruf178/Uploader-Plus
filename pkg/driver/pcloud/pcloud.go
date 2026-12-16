@@ -223,127 +223,92 @@ func populatePCloudProfile(ctx context.Context, sess *PCloudOAuthSession) {
 	}
 }
 
-// StartPCloudOAuthListener starts the local HTTP server on 127.0.0.1:53682 to capture the pCloud OAuth redirect.
-func StartPCloudOAuthListener(clientID, clientSecret, targetTitle string, onTokenCaptured func(PCloudOAuthSession)) (*PCloudOAuthSession, error) {
-	StopGoogleDriveOAuthServer()
-	StopOneDriveOAuthServer()
-	StopDropboxOAuthServer()
+func initPCloudOAuthSession(cid, csec, state, authURL, targetTitle string) PCloudOAuthSession {
+	return PCloudOAuthSession{
+		Status: "pending", State: state, AuthURL: authURL,
+		LocalURL: PCloudOAuthRedirectURI, ClientID: cid, ClientSecret: csec,
+		TargetTitle: strings.TrimSpace(targetTitle), UpdatedAt: time.Now(),
+	}
+}
 
+func handlePCloudOAuthErrorParam(w http.ResponseWriter, errParam string, onTokenCaptured func(PCloudOAuthSession)) {
+	pcloudOAuthMu.Lock()
+	pcloudOAuthSession.Status = "error"
+	pcloudOAuthSession.Error = errParam
+	pcloudOAuthSession.UpdatedAt = time.Now()
+	sessCopy := pcloudOAuthSession
+	pcloudOAuthMu.Unlock()
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = fmt.Fprintf(w, "<html><body style='background:#0b0f17;color:#f87171;font-family:sans-serif;padding:40px;text-align:center;'><h2>pCloud OAuth Error</h2><p>%s</p></body></html>", html.EscapeString(errParam))
+	if onTokenCaptured != nil {
+		go onTokenCaptured(sessCopy)
+	}
+}
+
+func applyPCloudOAuthExchangeResult(exchanged *PCloudOAuthSession, exErr error) PCloudOAuthSession {
 	pcloudOAuthMu.Lock()
 	defer pcloudOAuthMu.Unlock()
-
-	if pcloudOAuthSrv != nil {
-		_ = pcloudOAuthSrv.Close()
-		pcloudOAuthSrv = nil
+	if exErr != nil {
+		logger.Errorf("[pCloud] StartPCloudOAuthListener error: %v", exErr)
+		pcloudOAuthSession.Status = "error"
+		pcloudOAuthSession.Error = exErr.Error()
+	} else {
+		pcloudOAuthSession.Status = "completed"
+		pcloudOAuthSession.RefreshToken = exchanged.RefreshToken
+		pcloudOAuthSession.AccessToken = exchanged.AccessToken
+		pcloudOAuthSession.Hostname = exchanged.Hostname
+		pcloudOAuthSession.UserEmail = exchanged.UserEmail
+		pcloudOAuthSession.Error = ""
 	}
+	pcloudOAuthSession.UpdatedAt = time.Now()
+	return pcloudOAuthSession
+}
 
-	cid, csec := resolvePCloudOAuthCreds(clientID, clientSecret)
-	state := fmt.Sprintf("pcld_%d", time.Now().UnixNano())
-	authURL := BuildPCloudAuthURL(cid, state)
-
-	pcloudOAuthSession = PCloudOAuthSession{
-		Status:       "pending",
-		State:        state,
-		AuthURL:      authURL,
-		LocalURL:     PCloudOAuthRedirectURI,
-		ClientID:     cid,
-		ClientSecret: csec,
-		TargetTitle:  strings.TrimSpace(targetTitle),
-		UpdatedAt:    time.Now(),
+func writePCloudOAuthCallbackHTML(w http.ResponseWriter, exErr error, sessCopy PCloudOAuthSession) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if exErr != nil {
+		logger.Errorf("[pCloud] StartPCloudOAuthListener error: %v", exErr)
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprintf(w, "<html><body style='background:#0b0f17;color:#f87171;font-family:sans-serif;padding:40px;text-align:center;'><h2>Token Exchange Failed</h2><p>%s</p></body></html>", html.EscapeString(exErr.Error()))
+		return
 	}
+	_, _ = fmt.Fprintf(w, "<html><body style='background:#0b0f17;color:#34d399;font-family:sans-serif;padding:40px;text-align:center;'><h2>pCloud Connected to Uploader Plus!</h2><p>Your Access Token (%s) has been captured. You may close this tab.</p><script>setTimeout(()=>window.close(),1500);</script></body></html>", html.EscapeString(sessCopy.Hostname))
+}
 
-	ln, err := net.Listen("tcp", PCloudOAuthListenAddr)
-	if err != nil {
-		logger.Errorf("[pCloud] StartPCloudOAuthListener: net.Listen failed: %v", err)
-		pcloudOAuthSession.Status = "pending_manual"
-		pcloudOAuthSession.Error = fmt.Sprintf("Port 53682 busy (%v) — authorize in browser and paste the redirected localhost:53682 URL.", err)
-		cp := pcloudOAuthSession
-		return &cp, nil
-	}
-
-	mux := http.NewServeMux()
-	srv := &http.Server{
-		Handler:      mux,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 15 * time.Second,
-	}
-	pcloudOAuthSrv = srv
-	oauthutil.SetActiveServer(srv)
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+func makePCloudOAuthCallbackHandler(cid, csec, authURL string, onTokenCaptured func(PCloudOAuthSession)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		code := strings.TrimSpace(q.Get("code"))
-		hostname := strings.TrimSpace(q.Get("hostname"))
-		errParam := strings.TrimSpace(q.Get("error"))
-
+		code, hostname, errParam := strings.TrimSpace(q.Get("code")), strings.TrimSpace(q.Get("hostname")), strings.TrimSpace(q.Get("error"))
 		if code == "" && errParam == "" {
 			http.Redirect(w, r, authURL, http.StatusFound)
 			return
 		}
-
 		if errParam != "" {
-			pcloudOAuthMu.Lock()
-			pcloudOAuthSession.Status = "error"
-			pcloudOAuthSession.Error = errParam
-			pcloudOAuthSession.UpdatedAt = time.Now()
-			sessCopy := pcloudOAuthSession
-			pcloudOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprintf(w, "<html><body style='background:#0b0f17;color:#f87171;font-family:sans-serif;padding:40px;text-align:center;'><h2>pCloud OAuth Error</h2><p>%s</p></body></html>", html.EscapeString(errParam))
-			if onTokenCaptured != nil {
-				go onTokenCaptured(sessCopy)
-			}
+			handlePCloudOAuthErrorParam(w, errParam, onTokenCaptured)
 			return
 		}
-
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-
 		exchanged, exErr := ExchangePCloudAuthCode(ctx, code, cid, csec, hostname)
-		pcloudOAuthMu.Lock()
-		if exErr != nil {
-			logger.Errorf("[pCloud] StartPCloudOAuthListener error: %v", exErr)
-			pcloudOAuthSession.Status = "error"
-			pcloudOAuthSession.Error = exErr.Error()
-		} else {
-			pcloudOAuthSession.Status = "completed"
-			pcloudOAuthSession.RefreshToken = exchanged.RefreshToken
-			pcloudOAuthSession.AccessToken = exchanged.AccessToken
-			pcloudOAuthSession.Hostname = exchanged.Hostname
-			pcloudOAuthSession.UserEmail = exchanged.UserEmail
-			pcloudOAuthSession.Error = ""
-		}
-		pcloudOAuthSession.UpdatedAt = time.Now()
-		sessCopy := pcloudOAuthSession
-		pcloudOAuthMu.Unlock()
-
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if exErr != nil {
-			logger.Errorf("[pCloud] StartPCloudOAuthListener error: %v", exErr)
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = fmt.Fprintf(w, "<html><body style='background:#0b0f17;color:#f87171;font-family:sans-serif;padding:40px;text-align:center;'><h2>Token Exchange Failed</h2><p>%s</p></body></html>", html.EscapeString(exErr.Error()))
-		} else {
-			_, _ = fmt.Fprintf(w, "<html><body style='background:#0b0f17;color:#34d399;font-family:sans-serif;padding:40px;text-align:center;'><h2>pCloud Connected to Uploader Plus!</h2><p>Your Access Token (%s) has been captured. You may close this tab.</p><script>setTimeout(()=>window.close(),1500);</script></body></html>", html.EscapeString(sessCopy.Hostname))
-		}
-
+		sessCopy := applyPCloudOAuthExchangeResult(exchanged, exErr)
+		writePCloudOAuthCallbackHTML(w, exErr, sessCopy)
 		if onTokenCaptured != nil {
 			go onTokenCaptured(sessCopy)
 		}
-
 		go func() {
 			time.Sleep(1 * time.Second)
 			StopPCloudOAuthListener()
 		}()
-	})
+	}
+}
 
+func servePCloudOAuthServer(srv *http.Server, ln net.Listener, state string) {
 	go func() {
 		if serveErr := srv.Serve(ln); serveErr != nil && serveErr != http.ErrServerClosed {
 			logger.Warnf("[pCloud OAuth] Listener stopped: %v", serveErr)
 		}
 	}()
-
 	go func() {
 		time.Sleep(5 * time.Minute)
 		pcloudOAuthMu.Lock()
@@ -353,7 +318,45 @@ func StartPCloudOAuthListener(clientID, clientSecret, targetTitle string, onToke
 			StopPCloudOAuthListener()
 		}
 	}()
+}
 
+func stopConflictingAndResetPCloudServerLocked() {
+	if pcloudOAuthSrv != nil {
+		_ = pcloudOAuthSrv.Close()
+		pcloudOAuthSrv = nil
+	}
+}
+
+func markPCloudOAuthPortBusy(err error) *PCloudOAuthSession {
+	logger.Errorf("[pCloud] StartPCloudOAuthListener: net.Listen failed: %v", err)
+	pcloudOAuthSession.Status = "pending_manual"
+	pcloudOAuthSession.Error = fmt.Sprintf("Port 53682 busy (%v) — authorize in browser and paste the redirected localhost:53682 URL.", err)
+	cp := pcloudOAuthSession
+	return &cp
+}
+
+// StartPCloudOAuthListener starts the local HTTP server on 127.0.0.1:53682 to capture the pCloud OAuth redirect.
+func StartPCloudOAuthListener(clientID, clientSecret, targetTitle string, onTokenCaptured func(PCloudOAuthSession)) (*PCloudOAuthSession, error) {
+	StopGoogleDriveOAuthServer()
+	StopOneDriveOAuthServer()
+	StopDropboxOAuthServer()
+	pcloudOAuthMu.Lock()
+	defer pcloudOAuthMu.Unlock()
+	stopConflictingAndResetPCloudServerLocked()
+	cid, csec := resolvePCloudOAuthCreds(clientID, clientSecret)
+	state := fmt.Sprintf("pcld_%d", time.Now().UnixNano())
+	authURL := BuildPCloudAuthURL(cid, state)
+	pcloudOAuthSession = initPCloudOAuthSession(cid, csec, state, authURL, targetTitle)
+	ln, err := net.Listen("tcp", PCloudOAuthListenAddr)
+	if err != nil {
+		return markPCloudOAuthPortBusy(err), nil
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", makePCloudOAuthCallbackHandler(cid, csec, authURL, onTokenCaptured))
+	srv := &http.Server{Handler: mux, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second}
+	pcloudOAuthSrv = srv
+	oauthutil.SetActiveServer(srv)
+	servePCloudOAuthServer(srv, ln, state)
 	cp := pcloudOAuthSession
 	return &cp, nil
 }
@@ -857,70 +860,55 @@ func (p *PCloudManager) UploadFileFromFile(filePath string, folderID string, pro
 	return p.UploadFileFromFileWithContext(context.Background(), filePath, folderID, progressFn)
 }
 
-func (p *PCloudManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
-	authQ, err := p.resolveAuthQuery(ctx)
-	if err != nil {
-		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: p.resolveAuthQuery failed: %v", err)
-		return nil, err
-	}
-
+func openAndStatPCloudUploadFile(filePath string) (*os.File, os.FileInfo, error) {
 	f, err := os.Open(filePath)
 	if err != nil {
 		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: os.Open failed: %v", err)
-		return nil, fmt.Errorf("failed to open local file: %w", err)
+		return nil, nil, fmt.Errorf("failed to open local file: %w", err)
 	}
-	defer f.Close()
-
 	stat, err := f.Stat()
 	if err != nil {
+		f.Close()
 		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: f.Stat failed: %v", err)
-		return nil, fmt.Errorf("failed to stat local file: %w", err)
+		return nil, nil, fmt.Errorf("failed to stat local file: %w", err)
 	}
-	fileSize := stat.Size()
-	fileName := filepath.Base(filePath)
+	return f, stat, nil
+}
 
+func (p *PCloudManager) resolveUploadTargetFolderID(folderID string) int64 {
 	targetRaw := strings.TrimSpace(folderID)
 	if targetRaw == "" || targetRaw == "0" || targetRaw == "/" || strings.EqualFold(targetRaw, "root") {
 		targetRaw = p.RootFolderID
 	}
-	numFolderID := parsePCloudNumericFolderID(targetRaw)
+	return parsePCloudNumericFolderID(targetRaw)
+}
 
+func (p *PCloudManager) buildPCloudUploadRequest(ctx context.Context, authQ url.Values, f *os.File, stat os.FileInfo, numFolderID int64, startTime time.Time, progressFn config.HostUploadProgressFunc) (*http.Request, error) {
+	fileSize := stat.Size()
 	authQ.Set("folderid", strconv.FormatInt(numFolderID, 10))
-	authQ.Set("filename", fileName)
+	authQ.Set("filename", stat.Name())
 	authQ.Set("nopartial", "1")
 	authQ.Set("mtime", strconv.FormatInt(stat.ModTime().Unix(), 10))
-
-	startTime := time.Now()
 	var bodyReader io.Reader = f
 	if fileSize == 0 {
 		bodyReader = bytes.NewReader(nil)
 	}
-	progressReader := &progress.HostProgressReader{
-		Reader:     bodyReader,
-		Total:      fileSize,
-		HostName:   "pCloud",
-		StartTime:  startTime,
-		LastReport: startTime,
-		ProgressFn: progressFn,
+	pr := &progress.HostProgressReader{
+		Reader: bodyReader, Total: fileSize, HostName: "pCloud",
+		StartTime: startTime, LastReport: startTime, ProgressFn: progressFn,
 	}
-
 	uploadURL := fmt.Sprintf("https://%s/uploadfile?%s", p.Hostname, authQ.Encode())
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, progressReader)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
 	if err != nil {
 		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
 		return nil, err
 	}
 	req.ContentLength = fileSize
 	req.Header.Set("Content-Type", "application/octet-stream")
+	return req, nil
+}
 
-	resp, err := p.Client.Do(req)
-	if err != nil {
-		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: p.Client.Do failed: %v", err)
-		return nil, fmt.Errorf("pcloud uploadfile failed: %w", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-
+func parsePCloudUploadResponse(body []byte) (int64, error) {
 	var upRes struct {
 		Result   int     `json:"result"`
 		Error    string  `json:"error"`
@@ -932,57 +920,101 @@ func (p *PCloudManager) UploadFileFromFileWithContext(ctx context.Context, fileP
 	}
 	if err := json.Unmarshal(body, &upRes); err != nil {
 		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: json.Unmarshal failed: %v", err)
-		return nil, fmt.Errorf("failed parsing pcloud uploadfile response: %w", err)
+		return 0, fmt.Errorf("failed parsing pcloud uploadfile response: %w", err)
 	}
 	if upRes.Result != 0 {
-		return nil, fmt.Errorf("pcloud uploadfile error (%d): %s", upRes.Result, upRes.Error)
+		return 0, fmt.Errorf("pcloud uploadfile error (%d): %s", upRes.Result, upRes.Error)
 	}
-
-	var createdFileID int64
 	if len(upRes.FileIDs) > 0 {
-		createdFileID = upRes.FileIDs[0]
-	} else if len(upRes.Metadata) > 0 {
-		createdFileID = upRes.Metadata[0].FileID
+		return upRes.FileIDs[0], nil
+	}
+	if len(upRes.Metadata) > 0 {
+		return upRes.Metadata[0].FileID, nil
+	}
+	return 0, nil
+}
+
+func (p *PCloudManager) sendPCloudUploadRequest(req *http.Request) (int64, error) {
+	resp, err := p.Client.Do(req)
+	if err != nil {
+		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: p.Client.Do failed: %v", err)
+		return 0, fmt.Errorf("pcloud uploadfile failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return parsePCloudUploadResponse(body)
+}
+
+func (p *PCloudManager) resolvePCloudShareURL(ctx context.Context, createdFileID int64, fileCode string, numFolderID int64) string {
+	shareURL := fmt.Sprintf("https://my.pcloud.com/#/filemanager?folder=%d", numFolderID)
+	if createdFileID <= 0 {
+		return shareURL
+	}
+	pubQ, err := p.resolveAuthQuery(ctx)
+	if err != nil || pubQ == nil {
+		return shareURL
+	}
+	pubQ.Set("fileid", fileCode)
+	pubURL := fmt.Sprintf("https://%s/getfilepublink?%s", p.Hostname, pubQ.Encode())
+	pubReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pubURL, nil)
+	if err != nil {
+		return shareURL
+	}
+	pubResp, err := p.Client.Do(pubReq)
+	if err != nil {
+		return shareURL
+	}
+	pubBody, _ := io.ReadAll(pubResp.Body)
+	pubResp.Body.Close()
+	var pubRes struct {
+		Result int    `json:"result"`
+		Link   string `json:"link"`
+	}
+	if json.Unmarshal(pubBody, &pubRes) == nil && pubRes.Result == 0 && pubRes.Link != "" {
+		return pubRes.Link
+	}
+	return shareURL
+}
+
+func reportPCloudUploadComplete(progressFn config.HostUploadProgressFunc, fileSize int64, startTime time.Time) {
+	if progressFn == nil {
+		return
+	}
+	elapsed := time.Since(startTime).Seconds()
+	var speed float64
+	if elapsed > 0 {
+		speed = float64(fileSize) / elapsed
+	}
+	progressFn(fileSize, fileSize, speed, 100.0)
+}
+
+func (p *PCloudManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
+	authQ, err := p.resolveAuthQuery(ctx)
+	if err != nil {
+		logger.Errorf("[pCloud] PCloudManager.UploadFileFromFileWithContext: p.resolveAuthQuery failed: %v", err)
+		return nil, err
+	}
+	f, stat, err := openAndStatPCloudUploadFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	numFolderID := p.resolveUploadTargetFolderID(folderID)
+	startTime := time.Now()
+	req, err := p.buildPCloudUploadRequest(ctx, authQ, f, stat, numFolderID, startTime, progressFn)
+	if err != nil {
+		return nil, err
+	}
+	createdFileID, err := p.sendPCloudUploadRequest(req)
+	if err != nil {
+		return nil, err
 	}
 	fileCode := strconv.FormatInt(createdFileID, 10)
-	shareURL := fmt.Sprintf("https://my.pcloud.com/#/filemanager?folder=%d", numFolderID)
-
-	if createdFileID > 0 {
-		if pubQ, qErr := p.resolveAuthQuery(ctx); qErr == nil && pubQ != nil {
-			pubQ.Set("fileid", fileCode)
-			pubURL := fmt.Sprintf("https://%s/getfilepublink?%s", p.Hostname, pubQ.Encode())
-			if pubReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pubURL, nil); err == nil {
-				if pubResp, err := p.Client.Do(pubReq); err == nil {
-					pubBody, _ := io.ReadAll(pubResp.Body)
-					pubResp.Body.Close()
-					var pubRes struct {
-						Result int    `json:"result"`
-						Link   string `json:"link"`
-					}
-					if json.Unmarshal(pubBody, &pubRes) == nil && pubRes.Result == 0 && pubRes.Link != "" {
-						shareURL = pubRes.Link
-					}
-				}
-			}
-		}
-	}
-
-	if progressFn != nil {
-		elapsed := time.Since(startTime).Seconds()
-		var speed float64
-		if elapsed > 0 {
-			speed = float64(fileSize) / elapsed
-		}
-		progressFn(fileSize, fileSize, speed, 100.0)
-	}
-
+	shareURL := p.resolvePCloudShareURL(ctx, createdFileID, fileCode, numFolderID)
+	reportPCloudUploadComplete(progressFn, stat.Size(), startTime)
+	fileName := filepath.Base(filePath)
 	logger.Infof("[pCloud] Upload completed: %s (FileID=%s, URL=%s)", fileName, fileCode, shareURL)
-	return map[string]any{
-		"status":   200,
-		"filecode": fileCode,
-		"filename": fileName,
-		"url":      shareURL,
-	}, nil
+	return map[string]any{"status": 200, "filecode": fileCode, "filename": fileName, "url": shareURL}, nil
 }
 
 func revealRcloneSecret(obscured string) string { return obscure.Reveal(obscured) }

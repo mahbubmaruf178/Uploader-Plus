@@ -30,6 +30,8 @@ type SpeedTracker struct {
 	uploadSpeed      int64
 }
 
+const maxCompletedTorrents = 200
+
 // TorrentManager wraps anacrolix/torrent client with thread-safe persistence and speed monitoring.
 type TorrentManager struct {
 	client              *torrent.Client
@@ -44,6 +46,7 @@ type TorrentManager struct {
 	completedFiles      map[string]map[string]bool
 	completedStats      map[string]Stats
 	completedFilesStats map[string][]FileStats
+	completedOrder      []string
 	sessionPath         string
 	dataDir             string
 	db                  *sql.DB
@@ -372,6 +375,49 @@ func (m *TorrentManager) monitorTorrentProgress(hash string, t *torrent.Torrent)
 	}
 }
 
+func (m *TorrentManager) removeCompletedOrderLocked(hash string) {
+	for i, h := range m.completedOrder {
+		if h == hash {
+			copy(m.completedOrder[i:], m.completedOrder[i+1:])
+			m.completedOrder[len(m.completedOrder)-1] = ""
+			m.completedOrder = m.completedOrder[:len(m.completedOrder)-1]
+			return
+		}
+	}
+}
+
+func (m *TorrentManager) recordCompletedLocked(hash string, st Stats, fileStatsList []FileStats) {
+	if m.completedStats == nil {
+		m.completedStats = make(map[string]Stats)
+	}
+	if _, exists := m.completedStats[hash]; exists {
+		m.removeCompletedOrderLocked(hash)
+	}
+	m.completedStats[hash] = st
+	if fileStatsList != nil {
+		if m.completedFilesStats == nil {
+			m.completedFilesStats = make(map[string][]FileStats)
+		}
+		m.completedFilesStats[hash] = fileStatsList
+	}
+	m.completedOrder = append(m.completedOrder, hash)
+
+	for len(m.completedOrder) > maxCompletedTorrents {
+		oldest := m.completedOrder[0]
+		copy(m.completedOrder, m.completedOrder[1:])
+		m.completedOrder[len(m.completedOrder)-1] = ""
+		m.completedOrder = m.completedOrder[:len(m.completedOrder)-1]
+
+		delete(m.completedStats, oldest)
+		delete(m.completedFilesStats, oldest)
+		delete(m.completedFiles, oldest)
+		if _, active := m.torrents[oldest]; !active {
+			delete(m.magnets, oldest)
+			delete(m.filepaths, oldest)
+		}
+	}
+}
+
 // markTorrentCompleted snapshots completed torrent metrics and drops it from the client
 // to immediately release all OS file descriptors on Windows.
 func (m *TorrentManager) markTorrentCompleted(hash string, t *torrent.Torrent) {
@@ -411,16 +457,7 @@ func (m *TorrentManager) markTorrentCompleted(hash string, t *torrent.Torrent) {
 	}
 
 	m.torrentsMu.Lock()
-	if m.completedStats == nil {
-		m.completedStats = make(map[string]Stats)
-	}
-	m.completedStats[hash] = st
-	if fileStatsList != nil {
-		if m.completedFilesStats == nil {
-			m.completedFilesStats = make(map[string][]FileStats)
-		}
-		m.completedFilesStats[hash] = fileStatsList
-	}
+	m.recordCompletedLocked(hash, st, fileStatsList)
 	delete(m.torrents, hash)
 	delete(m.paused, hash)
 	delete(m.speeds, hash)
@@ -560,6 +597,7 @@ func (m *TorrentManager) DeleteTorrent(hash string, deleteData bool) error {
 		torrentName = compStat.Name
 		delete(m.completedStats, hash)
 		delete(m.completedFilesStats, hash)
+		m.removeCompletedOrderLocked(hash)
 	}
 
 	delete(m.paused, hash)
@@ -943,117 +981,122 @@ func (m *TorrentManager) SaveSession() {
 	}
 }
 
-// LoadSession restores active torrent state from SQLite database.
-func (m *TorrentManager) LoadSession() {
-	var data []byte
+func (m *TorrentManager) readSessionDBConn() (*sql.DB, bool) {
+	m.dbMu.RLock()
+	db := m.db
+	m.dbMu.RUnlock()
+	if db != nil {
+		return db, false
+	}
+	opened, err := sql.Open("sqlite", m.sessionPath)
+	if err != nil {
+		return nil, false
+	}
+	_, _ = opened.Exec(`PRAGMA busy_timeout = 5000;`)
+	return opened, true
+}
 
+func (m *TorrentManager) loadSessionBytesFromSQLite() []byte {
+	db, shouldClose := m.readSessionDBConn()
+	if shouldClose && db != nil {
+		defer db.Close()
+	}
+	var data []byte
+	if db != nil {
+		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`); err == nil {
+			var jsonStr string
+			if err := db.QueryRow(`SELECT value FROM settings WHERE key = 'torrent_session'`).Scan(&jsonStr); err == nil {
+				data = []byte(jsonStr)
+			}
+		}
+	}
+	if len(data) == 0 {
+		if legacyData, legacyErr := os.ReadFile("./torrents.json"); legacyErr == nil {
+			data = legacyData
+			if db != nil {
+				_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)
+				_, _ = db.Exec(`INSERT INTO settings (key, value) VALUES ('torrent_session', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;`, string(legacyData))
+				_ = os.Remove("./torrents.json")
+			}
+		}
+	}
+	return data
+}
+
+func (m *TorrentManager) loadSessionBytes() []byte {
 	if strings.HasSuffix(m.sessionPath, ".json") {
 		b, err := os.ReadFile(m.sessionPath)
 		if err != nil {
 			logger.Errorf("[Torrent] TorrentManager.LoadSession: os.ReadFile failed: %v", err)
-			return
+			return nil
 		}
-		data = b
-	} else {
-		m.dbMu.RLock()
-		db := m.db
-		m.dbMu.RUnlock()
+		return b
+	}
+	return m.loadSessionBytesFromSQLite()
+}
 
-		var shouldClose bool
-		if db == nil {
-			if opened, err := sql.Open("sqlite", m.sessionPath); err == nil {
-				_, _ = opened.Exec(`PRAGMA busy_timeout = 5000;`)
-				db = opened
-				shouldClose = true
-			}
-		}
-		if shouldClose && db != nil {
-			defer db.Close()
-		}
+func (m *TorrentManager) restoreCompletedSessionItemLocked(hash string, item SessionItem, cleanMagnet string) {
+	st := Stats{
+		Hash:          hash,
+		Name:          item.Name,
+		Size:          item.Size,
+		Progress:      1.0,
+		Status:        "Completed",
+		DownloadSpeed: 0,
+		UploadSpeed:   0,
+		ETA:           0,
+		SavePath:      m.dataDir,
+	}
+	m.filepaths[hash] = item.FilePath
+	m.magnets[hash] = cleanMagnet
+	m.recordCompletedLocked(hash, st, nil)
+}
 
-		if db != nil {
-			if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`); err == nil {
-				var jsonStr string
-				if err := db.QueryRow(`SELECT value FROM settings WHERE key = 'torrent_session'`).Scan(&jsonStr); err == nil {
-					data = []byte(jsonStr)
-				}
-			}
-		}
-
-		if len(data) == 0 {
-			if legacyData, legacyErr := os.ReadFile("./torrents.json"); legacyErr == nil {
-				data = legacyData
-				if db != nil {
-					_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`)
-					_, _ = db.Exec(`INSERT INTO settings (key, value) VALUES ('torrent_session', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value;`, string(legacyData))
-					_ = os.Remove("./torrents.json")
-				}
-			}
+func (m *TorrentManager) restoreActiveSessionItemLocked(hash string, item SessionItem, cleanMagnet string) {
+	var t *torrent.Torrent
+	var addErr error
+	if item.FilePath != "" {
+		if _, err := os.Stat(item.FilePath); err == nil {
+			t, addErr = m.client.AddTorrentFromFile(item.FilePath)
 		}
 	}
+	if t == nil && cleanMagnet != "" {
+		t, addErr = m.client.AddMagnet(cleanMagnet)
+	}
+	if addErr != nil {
+		logger.Errorf("Error restoring torrent %s: %v", hash, addErr)
+		return
+	}
+	if t != nil {
+		h := t.InfoHash().HexString()
+		m.torrents[h] = t
+		m.paused[h] = item.Paused
+		m.filepaths[h] = item.FilePath
+		m.magnets[h] = cleanMagnet
+		m.startDownloadWhenReady(h, t)
+	}
+}
 
+// LoadSession restores active torrent state from SQLite database.
+func (m *TorrentManager) LoadSession() {
+	data := m.loadSessionBytes()
 	if len(data) == 0 {
 		return
 	}
-
 	var items map[string]SessionItem
 	if err := json.Unmarshal(data, &items); err != nil {
 		logger.Errorf("Error unmarshaling session: %v", err)
 		return
 	}
-
 	m.torrentsMu.Lock()
 	defer m.torrentsMu.Unlock()
 
 	for hash, item := range items {
 		cleanMagnet := sanitizeMagnet(item.Magnet)
-
 		if item.Completed {
-			st := Stats{
-				Hash:          hash,
-				Name:          item.Name,
-				Size:          item.Size,
-				Progress:      1.0,
-				Status:        "Completed",
-				DownloadSpeed: 0,
-				UploadSpeed:   0,
-				ETA:           0,
-				SavePath:      m.dataDir,
-			}
-			if m.completedStats == nil {
-				m.completedStats = make(map[string]Stats)
-			}
-			m.completedStats[hash] = st
-			m.filepaths[hash] = item.FilePath
-			m.magnets[hash] = cleanMagnet
+			m.restoreCompletedSessionItemLocked(hash, item, cleanMagnet)
 			continue
 		}
-
-		var t *torrent.Torrent
-		var addErr error
-
-		if item.FilePath != "" {
-			if _, err := os.Stat(item.FilePath); err == nil {
-				t, addErr = m.client.AddTorrentFromFile(item.FilePath)
-			}
-		}
-		if t == nil && cleanMagnet != "" {
-			t, addErr = m.client.AddMagnet(cleanMagnet)
-		}
-
-		if addErr != nil {
-			logger.Errorf("Error restoring torrent %s: %v", hash, addErr)
-			continue
-		}
-
-		if t != nil {
-			h := t.InfoHash().HexString()
-			m.torrents[h] = t
-			m.paused[h] = item.Paused
-			m.filepaths[h] = item.FilePath
-			m.magnets[h] = cleanMagnet
-
-			m.startDownloadWhenReady(h, t)
-		}
+		m.restoreActiveSessionItemLocked(hash, item, cleanMagnet)
 	}
 }

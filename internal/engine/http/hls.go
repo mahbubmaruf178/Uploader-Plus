@@ -148,118 +148,126 @@ func selectBestHLSVariant(content string, baseURL *url.URL) string {
 	return bestURI
 }
 
+type hlsPlaylistParserState struct {
+	pl                 *hlsMediaPlaylist
+	baseURL            *url.URL
+	curKeyMethod       string
+	curKeyURI          string
+	curKeyIV           []byte
+	curDuration        float64
+	curByteOffset      int64
+	curByteLen         int64
+	nextAutoByteOffset int64
+}
+
+func (s *hlsPlaylistParserState) processLine(line string) {
+	switch {
+	case strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"):
+		s.applyMediaSequence(line)
+	case strings.HasPrefix(line, "#EXT-X-MAP:"):
+		s.applyMapTag(line)
+	case strings.HasPrefix(line, "#EXT-X-KEY:"):
+		s.applyKeyTag(line)
+	case strings.HasPrefix(line, "#EXTINF:"):
+		s.applyExtInf(line)
+	case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
+		s.applyByteRange(line)
+	case strings.HasPrefix(line, "#"):
+		return
+	default:
+		s.appendSegment(line)
+	}
+}
+
+func (s *hlsPlaylistParserState) applyMediaSequence(line string) {
+	val := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"))
+	if seq, err := strconv.Atoi(val); err == nil && seq >= 0 {
+		s.pl.MediaSequence = seq
+	}
+}
+
+func (s *hlsPlaylistParserState) applyMapTag(line string) {
+	attrs := parseHLSAttributes(strings.TrimPrefix(line, "#EXT-X-MAP:"))
+	if uri, ok := attrs["URI"]; ok && uri != "" {
+		s.pl.InitMapURL = resolveRelativeHLSURL(s.baseURL, uri)
+	}
+	if br, ok := attrs["BYTERANGE"]; ok && br != "" {
+		s.pl.InitByteLen, s.pl.InitByteStart = parseHLSByteRange(br, 0)
+	}
+}
+
+func (s *hlsPlaylistParserState) applyKeyTag(line string) {
+	attrs := parseHLSAttributes(strings.TrimPrefix(line, "#EXT-X-KEY:"))
+	s.curKeyMethod = attrs["METHOD"]
+	if s.curKeyMethod == "NONE" || s.curKeyMethod == "" {
+		s.curKeyMethod = ""
+		s.curKeyURI = ""
+		s.curKeyIV = nil
+		return
+	}
+	if uri, ok := attrs["URI"]; ok {
+		s.curKeyURI = resolveRelativeHLSURL(s.baseURL, uri)
+	}
+	s.curKeyIV = nil
+	if ivStr, ok := attrs["IV"]; ok {
+		ivStr = strings.TrimPrefix(strings.TrimPrefix(ivStr, "0x"), "0X")
+		if decoded, err := hex.DecodeString(ivStr); err == nil && len(decoded) == aes.BlockSize {
+			s.curKeyIV = decoded
+		}
+	}
+}
+
+func (s *hlsPlaylistParserState) applyExtInf(line string) {
+	val := strings.TrimPrefix(line, "#EXTINF:")
+	if comma := strings.IndexByte(val, ','); comma != -1 {
+		val = val[:comma]
+	}
+	s.curDuration, _ = strconv.ParseFloat(strings.TrimSpace(val), 64)
+}
+
+func (s *hlsPlaylistParserState) applyByteRange(line string) {
+	val := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-BYTERANGE:"))
+	s.curByteLen, s.curByteOffset = parseHLSByteRange(val, s.nextAutoByteOffset)
+	s.nextAutoByteOffset = s.curByteOffset + s.curByteLen
+}
+
+func (s *hlsPlaylistParserState) appendSegment(line string) {
+	seg := hlsSegmentItem{
+		Index:      len(s.pl.Segments),
+		URL:        resolveRelativeHLSURL(s.baseURL, line),
+		Duration:   s.curDuration,
+		KeyMethod:  s.curKeyMethod,
+		KeyURI:     s.curKeyURI,
+		KeyIV:      s.curKeyIV,
+		ByteOffset: s.curByteOffset,
+		ByteLength: s.curByteLen,
+	}
+	s.pl.Segments = append(s.pl.Segments, seg)
+	s.pl.TotalDuration += s.curDuration
+	s.curDuration = 0
+	s.curByteOffset = 0
+	s.curByteLen = 0
+}
+
 // parseHLSMediaPlaylist parses a media playlist into ordered segment items.
 func parseHLSMediaPlaylist(content string, baseURL *url.URL) (*hlsMediaPlaylist, error) {
-	pl := &hlsMediaPlaylist{}
+	state := &hlsPlaylistParserState{
+		pl:      &hlsMediaPlaylist{},
+		baseURL: baseURL,
+	}
 	if baseURL != nil {
-		pl.PlaylistURL = baseURL.String()
+		state.pl.PlaylistURL = baseURL.String()
 	}
-
 	scanner := bufio.NewScanner(strings.NewReader(content))
-
-	var curKeyMethod string
-	var curKeyURI string
-	var curKeyIV []byte
-	var curDuration float64
-	var curByteOffset int64
-	var curByteLen int64
-	var nextAutoByteOffset int64
-
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
+		if line := strings.TrimSpace(scanner.Text()); line != "" {
+			state.processLine(line)
 		}
-
-		if strings.HasPrefix(line, "#EXT-X-MEDIA-SEQUENCE:") {
-			val := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"))
-			if seq, err := strconv.Atoi(val); err == nil && seq >= 0 {
-				pl.MediaSequence = seq
-			}
-			continue
-		}
-
-		if strings.HasPrefix(line, "#EXT-X-MAP:") {
-			attrs := parseHLSAttributes(strings.TrimPrefix(line, "#EXT-X-MAP:"))
-			if uri, ok := attrs["URI"]; ok && uri != "" {
-				pl.InitMapURL = resolveRelativeHLSURL(baseURL, uri)
-			}
-			if br, ok := attrs["BYTERANGE"]; ok && br != "" {
-				length, offset := parseHLSByteRange(br, 0)
-				pl.InitByteLen = length
-				pl.InitByteStart = offset
-			}
-			continue
-		}
-
-		if strings.HasPrefix(line, "#EXT-X-KEY:") {
-			attrs := parseHLSAttributes(strings.TrimPrefix(line, "#EXT-X-KEY:"))
-			curKeyMethod = attrs["METHOD"]
-			if curKeyMethod == "NONE" || curKeyMethod == "" {
-				curKeyMethod = ""
-				curKeyURI = ""
-				curKeyIV = nil
-			} else {
-				if uri, ok := attrs["URI"]; ok {
-					curKeyURI = resolveRelativeHLSURL(baseURL, uri)
-				}
-				if ivStr, ok := attrs["IV"]; ok {
-					ivStr = strings.TrimPrefix(strings.TrimPrefix(ivStr, "0x"), "0X")
-					if decoded, err := hex.DecodeString(ivStr); err == nil && len(decoded) == aes.BlockSize {
-						curKeyIV = decoded
-					}
-				} else {
-					curKeyIV = nil
-				}
-			}
-			continue
-		}
-
-		if strings.HasPrefix(line, "#EXTINF:") {
-			val := strings.TrimPrefix(line, "#EXTINF:")
-			if comma := strings.IndexByte(val, ','); comma != -1 {
-				val = val[:comma]
-			}
-			curDuration, _ = strconv.ParseFloat(strings.TrimSpace(val), 64)
-			continue
-		}
-
-		if strings.HasPrefix(line, "#EXT-X-BYTERANGE:") {
-			val := strings.TrimSpace(strings.TrimPrefix(line, "#EXT-X-BYTERANGE:"))
-			curByteLen, curByteOffset = parseHLSByteRange(val, nextAutoByteOffset)
-			nextAutoByteOffset = curByteOffset + curByteLen
-			continue
-		}
-
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		segURL := resolveRelativeHLSURL(baseURL, line)
-		idx := len(pl.Segments)
-		seg := hlsSegmentItem{
-			Index:      idx,
-			URL:        segURL,
-			Duration:   curDuration,
-			KeyMethod:  curKeyMethod,
-			KeyURI:     curKeyURI,
-			KeyIV:      curKeyIV,
-			ByteOffset: curByteOffset,
-			ByteLength: curByteLen,
-		}
-		pl.Segments = append(pl.Segments, seg)
-		pl.TotalDuration += curDuration
-
-		curDuration = 0
-		curByteOffset = 0
-		curByteLen = 0
 	}
-
-	if len(pl.Segments) == 0 {
+	if len(state.pl.Segments) == 0 {
 		return nil, fmt.Errorf("HLS playlist contains 0 media segments")
 	}
-
-	return pl, nil
+	return state.pl, nil
 }
 
 func parseHLSAttributes(attrLine string) map[string]string {
@@ -329,6 +337,11 @@ func (d *Downloader) fetchHLSBytes(ctx context.Context, targetURL string, header
 		finalURL = resp.Request.URL.String()
 	}
 
+	const maxHLSReadBytes = 64 * 1024 * 1024
+	if resp.ContentLength > maxHLSReadBytes {
+		return nil, finalURL, fmt.Errorf("HLS response size (%d bytes) exceeds maximum allowed (%d bytes)", resp.ContentLength, maxHLSReadBytes)
+	}
+
 	var buf bytes.Buffer
 	const maxHLSPrealloc = 32 * 1024 * 1024
 	if resp.ContentLength > 0 {
@@ -341,14 +354,18 @@ func (d *Downloader) fetchHLSBytes(ctx context.Context, targetURL string, header
 	bufPtr := chunkBufPool.Get().(*[]byte)
 	defer chunkBufPool.Put(bufPtr)
 	tmp := *bufPtr
+	limitedReader := io.LimitReader(resp.Body, maxHLSReadBytes+1)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, finalURL, ctx.Err()
 		default:
 		}
-		n, rErr := resp.Body.Read(tmp)
+		n, rErr := limitedReader.Read(tmp)
 		if n > 0 {
+			if int64(buf.Len())+int64(n) > maxHLSReadBytes {
+				return nil, finalURL, fmt.Errorf("HLS response exceeded maximum allowed size (%d bytes)", maxHLSReadBytes)
+			}
 			buf.Write(tmp[:n])
 		}
 		if rErr != nil {
@@ -403,6 +420,45 @@ func decryptAES128Segment(cipherBytes, key, iv []byte, seqIndex int) ([]byte, er
 	return plain, nil
 }
 
+const (
+	maxHLSPendingBytes int64 = 32 * 1024 * 1024
+	maxHLSWorkers            = 16
+)
+
+type hlsSegResult struct {
+	index int
+	data  []byte
+	err   error
+}
+
+type hlsKeyCache struct {
+	mu    sync.Mutex
+	items map[string][]byte
+}
+
+func newHLSKeyCache() *hlsKeyCache {
+	return &hlsKeyCache{items: make(map[string][]byte)}
+}
+
+func (c *hlsKeyCache) get(ctx context.Context, d *Downloader, headers map[string]string, keyURI string) ([]byte, error) {
+	c.mu.Lock()
+	if k, ok := c.items[keyURI]; ok {
+		c.mu.Unlock()
+		return k, nil
+	}
+	c.mu.Unlock()
+
+	kBytes, _, kErr := d.fetchHLSBytes(ctx, keyURI, headers, 0, 0)
+	if kErr != nil {
+		logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.fetchHLSBytes failed: %v", kErr)
+		return nil, kErr
+	}
+	c.mu.Lock()
+	c.items[keyURI] = kBytes
+	c.mu.Unlock()
+	return kBytes, nil
+}
+
 // downloadHLSStream resolves an HLS (.m3u8) stream and downloads all segments in parallel workers,
 // writing them in exact sequence to task.Destination.
 func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
@@ -419,6 +475,40 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 	totalSegs := len(playlist.Segments)
 	logger.Infof("[HLS] Downloading %d segments for task %s (%s)", totalSegs, task.ID, task.Name)
 
+	partPath, outFile, err := d.prepareHLSOutputFile(task)
+	if err != nil {
+		d.failTask(task, err)
+		return
+	}
+	defer outFile.Close()
+
+	if err := d.writeHLSInitMap(ctx, task, playlist, outFile); err != nil {
+		if ctx.Err() == nil {
+			d.failTask(task, err)
+		}
+		return
+	}
+
+	nextWriteIdx, firstErr := d.runHLSSegmentPipeline(ctx, task, playlist, outFile)
+	_ = outFile.Sync()
+	_ = outFile.Close()
+
+	if ctx.Err() != nil {
+		return
+	}
+	if firstErr != nil {
+		logger.Errorf("[Downloader] Downloader.downloadHLSStream error: %v", firstErr)
+		d.failTask(task, firstErr)
+		return
+	}
+	if nextWriteIdx < totalSegs {
+		d.failTask(task, fmt.Errorf("HLS download incomplete (%d/%d segments)", nextWriteIdx, totalSegs))
+		return
+	}
+	d.finalizeHLSFile(task, partPath)
+}
+
+func (d *Downloader) prepareHLSOutputFile(task *events.Task) (string, *os.File, error) {
 	// Ensure destination has .mp4 extension instead of .m3u8 and update tracked writer + DB immediately
 	if strings.EqualFold(filepath.Ext(task.Name), ".m3u8") || filepath.Ext(task.Name) == "" {
 		baseName := strings.TrimSuffix(task.Name, filepath.Ext(task.Name))
@@ -438,94 +528,67 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 
 	if err := os.MkdirAll(filepath.Dir(task.Destination), 0755); err != nil {
 		logger.Errorf("[Downloader] Downloader.downloadHLSStream: os.MkdirAll failed: %v", err)
-		d.failTask(task, fmt.Errorf("failed to create destination directory: %w", err))
-		return
+		return "", nil, fmt.Errorf("failed to create destination directory: %w", err)
 	}
 
 	partPath := task.Destination + ".part"
 	outFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		logger.Errorf("[Downloader] Downloader.downloadHLSStream: os.OpenFile failed: %v", err)
-		d.failTask(task, fmt.Errorf("failed to create output file: %w", err))
-		return
+		return "", nil, fmt.Errorf("failed to create output file: %w", err)
 	}
-	defer outFile.Close()
 
 	// Truncating partPath starts from segment 0, so reset Downloaded counter to avoid double-counting on resume
 	atomic.StoreInt64(&task.Downloaded, 0)
+	return partPath, outFile, nil
+}
 
-	// Write #EXT-X-MAP initialization segment first if present (fMP4 init header)
-	if playlist.InitMapURL != "" {
-		initBytes, _, initErr := d.fetchHLSBytes(ctx, playlist.InitMapURL, task.Headers, playlist.InitByteStart, playlist.InitByteLen)
-		if initErr != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.fetchHLSBytes failed: %v", initErr)
-			d.failTask(task, fmt.Errorf("failed to download HLS init segment: %w", initErr))
-			return
-		}
-		if _, wErr := outFile.Write(initBytes); wErr != nil {
-			logger.Errorf("[Downloader] Downloader.downloadHLSStream: outFile.Write failed: %v", wErr)
-			d.failTask(task, fmt.Errorf("failed to write HLS init segment: %w", wErr))
-			return
-		}
-		atomic.AddInt64(&task.Downloaded, int64(len(initBytes)))
+func (d *Downloader) writeHLSInitMap(ctx context.Context, task *events.Task, playlist *hlsMediaPlaylist, outFile *os.File) error {
+	if playlist.InitMapURL == "" {
+		return nil
 	}
+	initBytes, _, initErr := d.fetchHLSBytes(ctx, playlist.InitMapURL, task.Headers, playlist.InitByteStart, playlist.InitByteLen)
+	if initErr != nil {
+		if ctx.Err() == nil {
+			logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.fetchHLSBytes failed: %v", initErr)
+		}
+		return fmt.Errorf("failed to download HLS init segment: %w", initErr)
+	}
+	if _, wErr := outFile.Write(initBytes); wErr != nil {
+		logger.Errorf("[Downloader] Downloader.downloadHLSStream: outFile.Write failed: %v", wErr)
+		return fmt.Errorf("failed to write HLS init segment: %w", wErr)
+	}
+	atomic.AddInt64(&task.Downloaded, int64(len(initBytes)))
+	return nil
+}
 
-	workers := task.Connections
+func hlsWorkerCount(requested, totalSegs int) int {
+	workers := requested
 	if workers <= 0 {
 		workers = DefaultSegmentsPerDownload
 	}
-	if workers > 16 {
-		workers = 16
+	if workers > maxHLSWorkers {
+		workers = maxHLSWorkers
 	}
 	if workers > totalSegs {
 		workers = totalSegs
 	}
+	return workers
+}
 
-	var keyMu sync.Mutex
-	keyCache := make(map[string][]byte)
-	getKey := func(keyURI string) ([]byte, error) {
-		keyMu.Lock()
-		if k, ok := keyCache[keyURI]; ok {
-			keyMu.Unlock()
-			return k, nil
-		}
-		keyMu.Unlock()
-
-		kBytes, _, kErr := d.fetchHLSBytes(ctx, keyURI, task.Headers, 0, 0)
-		if kErr != nil {
-			logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.fetchHLSBytes failed: %v", kErr)
-			return nil, kErr
-		}
-		keyMu.Lock()
-		keyCache[keyURI] = kBytes
-		keyMu.Unlock()
-		return kBytes, nil
-	}
-
-	// Sliding window buffer so segments are written in exact sequential order without holding all segments in RAM
-	type segResult struct {
-		index int
-		data  []byte
-		err   error
-	}
-
+func (d *Downloader) runHLSSegmentPipeline(ctx context.Context, task *events.Task, playlist *hlsMediaPlaylist, outFile *os.File) (int, error) {
+	workers := hlsWorkerCount(task.Connections, len(playlist.Segments))
 	maxWindow := workers * 2
 	if maxWindow < 4 {
 		maxWindow = 4
 	}
-	const maxHLSPendingBytes int64 = 32 * 1024 * 1024
 
 	jobCh := make(chan hlsSegmentItem, maxWindow)
-	resCh := make(chan segResult, maxWindow)
-
+	resCh := make(chan hlsSegResult, maxWindow)
 	ctxDownload, cancelDownload := context.WithCancel(ctx)
 	defer cancelDownload()
 
-	var nextWriteAtomic atomic.Int64
-	var pendingBytes atomic.Int64
+	var nextWriteAtomic, pendingBytes, completedSegs atomic.Int64
 	windowWake := make(chan struct{}, 1)
 	notifyWindow := func() {
 		select {
@@ -534,159 +597,224 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 		}
 	}
 
-	sendResult := func(r segResult) bool {
-		select {
-		case resCh <- r:
-			return true
-		case <-ctxDownload.Done():
-			return false
-		}
-	}
-
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for seg := range jobCh {
-				select {
-				case <-ctxDownload.Done():
-					return
-				default:
-				}
-
-				rawBytes, _, fErr := d.fetchHLSBytes(ctxDownload, seg.URL, task.Headers, seg.ByteOffset, seg.ByteLength)
-				if fErr != nil {
-					if ctxDownload.Err() == nil {
-						logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.fetchHLSBytes failed: %v", fErr)
-					}
-					sendResult(segResult{index: seg.Index, err: fErr})
-					return
-				}
-
-				if d.limiter != nil && len(rawBytes) > 0 {
-					if limErr := d.limiter.WaitDownload(ctxDownload, task.ID, len(rawBytes)); limErr != nil {
-						if ctxDownload.Err() == nil {
-							logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.limiter.WaitDownload failed: %v", limErr)
-						}
-						sendResult(segResult{index: seg.Index, err: limErr})
-						return
-					}
-				}
-
-				if strings.EqualFold(seg.KeyMethod, "AES-128") && seg.KeyURI != "" {
-					keyBytes, kErr := getKey(seg.KeyURI)
-					if kErr != nil {
-						logger.Errorf("[Downloader] Downloader.downloadHLSStream: getKey failed: %v", kErr)
-						sendResult(segResult{index: seg.Index, err: fmt.Errorf("HLS key fetch failed: %w", kErr)})
-						return
-					}
-					decBytes, dErr := decryptAES128Segment(rawBytes, keyBytes, seg.KeyIV, playlist.MediaSequence+seg.Index)
-					if dErr != nil {
-						logger.Errorf("[Downloader] Downloader.downloadHLSStream: decryptAES128Segment failed: %v", dErr)
-						sendResult(segResult{index: seg.Index, err: fmt.Errorf("HLS segment decrypt failed: %w", dErr)})
-						return
-					}
-					rawBytes = decBytes
-				}
-
-				if !sendResult(segResult{index: seg.Index, data: rawBytes}) {
-					return
-				}
-			}
-		}()
-	}
-
-	// Producer goroutine feeds segments with bounded lookahead so memory stays bounded
-	go func() {
-		defer close(jobCh)
-		for _, seg := range playlist.Segments {
-			for {
-				nw := int(nextWriteAtomic.Load())
-				if seg.Index < nw+maxWindow && (seg.Index == nw || pendingBytes.Load() < maxHLSPendingBytes) {
-					break
-				}
-				select {
-				case <-ctxDownload.Done():
-					return
-				case <-windowWake:
-				}
-			}
-			select {
-			case <-ctxDownload.Done():
-				return
-			case jobCh <- seg:
-			}
-		}
-	}()
-
+	d.startHLSWorkers(ctxDownload, task, playlist, workers, newHLSKeyCache(), jobCh, resCh, &wg)
+	go feedHLSSegments(ctxDownload, playlist.Segments, maxWindow, &nextWriteAtomic, &pendingBytes, windowWake, jobCh)
 	go func() {
 		wg.Wait()
 		close(resCh)
 	}()
 
-	var completedSegs int64
 	doneTicker := make(chan struct{})
 	var tickerWG sync.WaitGroup
 	tickerWG.Add(1)
 	go func() {
 		defer tickerWG.Done()
-		ticker := time.NewTicker(1 * time.Second)
-		defer ticker.Stop()
-		var lastDL int64
-		var smoothSpeed float64
-		lastDBSave := time.Now()
-		for {
-			select {
-			case <-doneTicker:
-				return
-			case <-ctxDownload.Done():
-				return
-			case <-ticker.C:
-				curDL := atomic.LoadInt64(&task.Downloaded)
-				doneCount := atomic.LoadInt64(&completedSegs)
-				inst := curDL - lastDL
-				if inst < 0 {
-					inst = 0
-				}
-				lastDL = curDL
-				if smoothSpeed == 0 {
-					smoothSpeed = float64(inst)
-				} else {
-					smoothSpeed = 0.65*float64(inst) + 0.35*smoothSpeed
-				}
-				task.SpeedDL = int64(smoothSpeed)
-				if totalSegs > 0 && doneCount > 0 {
-					task.Progress = float64(doneCount) / float64(totalSegs)
-					// Estimate total byte size from average segment size, ensuring Size >= Downloaded
-					avgSeg := curDL / doneCount
-					estSize := avgSeg * int64(totalSegs)
-					if estSize < curDL {
-						estSize = curDL
-					}
-					atomic.StoreInt64(&task.Size, estSize)
-					if task.SpeedDL > 0 && estSize > curDL {
-						task.ETA = (estSize - curDL) / task.SpeedDL
-					} else {
-						task.ETA = -1
-					}
-				} else {
-					task.ETA = -1
-				}
-				snap := *task
-				snap.Downloaded = curDL
-				snap.Size = atomic.LoadInt64(&task.Size)
-				if d.repo != nil && time.Since(lastDBSave) >= 5*time.Second {
-					lastDBSave = time.Now()
-					_ = d.repo.UpdateTask(&snap)
-				}
-				if d.eventBus != nil {
-					d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &snap})
-				}
-			}
-		}
+		d.runHLSProgressTicker(ctxDownload, task, len(playlist.Segments), &completedSegs, doneTicker)
 	}()
 
+	nextWriteIdx, firstErr := consumeHLSResults(outFile, task, resCh, &nextWriteAtomic, &pendingBytes, &completedSegs, notifyWindow, cancelDownload)
+	cancelDownload()
+	wg.Wait()
+	close(doneTicker)
+	tickerWG.Wait()
+	return nextWriteIdx, firstErr
+}
+
+func (d *Downloader) startHLSWorkers(
+	ctx context.Context,
+	task *events.Task,
+	playlist *hlsMediaPlaylist,
+	workers int,
+	keys *hlsKeyCache,
+	jobCh <-chan hlsSegmentItem,
+	resCh chan<- hlsSegResult,
+	wg *sync.WaitGroup,
+) {
+	sendResult := func(r hlsSegResult) bool {
+		select {
+		case resCh <- r:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for seg := range jobCh {
+				if ctx.Err() != nil {
+					return
+				}
+				data, err := d.fetchAndDecryptHLSSegment(ctx, task, playlist.MediaSequence, seg, keys)
+				if err != nil {
+					sendResult(hlsSegResult{index: seg.Index, err: err})
+					return
+				}
+				if !sendResult(hlsSegResult{index: seg.Index, data: data}) {
+					return
+				}
+			}
+		}()
+	}
+}
+
+func (d *Downloader) fetchAndDecryptHLSSegment(
+	ctx context.Context,
+	task *events.Task,
+	mediaSeq int,
+	seg hlsSegmentItem,
+	keys *hlsKeyCache,
+) ([]byte, error) {
+	rawBytes, _, fErr := d.fetchHLSBytes(ctx, seg.URL, task.Headers, seg.ByteOffset, seg.ByteLength)
+	if fErr != nil {
+		if ctx.Err() == nil {
+			logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.fetchHLSBytes failed: %v", fErr)
+		}
+		return nil, fErr
+	}
+
+	if d.limiter != nil && len(rawBytes) > 0 {
+		if limErr := d.limiter.WaitDownload(ctx, task.ID, len(rawBytes)); limErr != nil {
+			if ctx.Err() == nil {
+				logger.Errorf("[Downloader] Downloader.downloadHLSStream: d.limiter.WaitDownload failed: %v", limErr)
+			}
+			return nil, limErr
+		}
+	}
+
+	if strings.EqualFold(seg.KeyMethod, "AES-128") && seg.KeyURI != "" {
+		keyBytes, kErr := keys.get(ctx, d, task.Headers, seg.KeyURI)
+		if kErr != nil {
+			logger.Errorf("[Downloader] Downloader.downloadHLSStream: getKey failed: %v", kErr)
+			return nil, fmt.Errorf("HLS key fetch failed: %w", kErr)
+		}
+		decBytes, dErr := decryptAES128Segment(rawBytes, keyBytes, seg.KeyIV, mediaSeq+seg.Index)
+		if dErr != nil {
+			logger.Errorf("[Downloader] Downloader.downloadHLSStream: decryptAES128Segment failed: %v", dErr)
+			return nil, fmt.Errorf("HLS segment decrypt failed: %w", dErr)
+		}
+		rawBytes = decBytes
+	}
+	return rawBytes, nil
+}
+
+func feedHLSSegments(
+	ctx context.Context,
+	segments []hlsSegmentItem,
+	maxWindow int,
+	nextWriteAtomic *atomic.Int64,
+	pendingBytes *atomic.Int64,
+	windowWake <-chan struct{},
+	jobCh chan<- hlsSegmentItem,
+) {
+	defer close(jobCh)
+	for _, seg := range segments {
+		for {
+			nw := int(nextWriteAtomic.Load())
+			if seg.Index < nw+maxWindow && (seg.Index == nw || pendingBytes.Load() < maxHLSPendingBytes) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-windowWake:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case jobCh <- seg:
+		}
+	}
+}
+
+func (d *Downloader) runHLSProgressTicker(
+	ctx context.Context,
+	task *events.Task,
+	totalSegs int,
+	completedSegs *atomic.Int64,
+	doneTicker <-chan struct{},
+) {
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	var lastDL int64
+	var smoothSpeed float64
+	lastDBSave := time.Now()
+	for {
+		select {
+		case <-doneTicker:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			lastDL, smoothSpeed, lastDBSave = d.publishHLSProgressTick(task, totalSegs, completedSegs.Load(), lastDL, smoothSpeed, lastDBSave)
+		}
+	}
+}
+
+func (d *Downloader) publishHLSProgressTick(
+	task *events.Task,
+	totalSegs int,
+	doneCount int64,
+	lastDL int64,
+	smoothSpeed float64,
+	lastDBSave time.Time,
+) (int64, float64, time.Time) {
+	curDL := atomic.LoadInt64(&task.Downloaded)
+	inst := curDL - lastDL
+	if inst < 0 {
+		inst = 0
+	}
+	if smoothSpeed == 0 {
+		smoothSpeed = float64(inst)
+	} else {
+		smoothSpeed = 0.65*float64(inst) + 0.35*smoothSpeed
+	}
+	task.SpeedDL = int64(smoothSpeed)
+	if totalSegs > 0 && doneCount > 0 {
+		task.Progress = float64(doneCount) / float64(totalSegs)
+		// Estimate total byte size from average segment size, ensuring Size >= Downloaded
+		estSize := (curDL / doneCount) * int64(totalSegs)
+		if estSize < curDL {
+			estSize = curDL
+		}
+		atomic.StoreInt64(&task.Size, estSize)
+		if task.SpeedDL > 0 && estSize > curDL {
+			task.ETA = (estSize - curDL) / task.SpeedDL
+		} else {
+			task.ETA = -1
+		}
+	} else {
+		task.ETA = -1
+	}
+
+	snap := *task
+	snap.Downloaded = curDL
+	snap.Size = atomic.LoadInt64(&task.Size)
+	if d.repo != nil && time.Since(lastDBSave) >= 5*time.Second {
+		lastDBSave = time.Now()
+		_ = d.repo.UpdateTask(&snap)
+	}
+	if d.eventBus != nil {
+		d.eventBus.Publish(events.Event{Type: events.EventTaskProgress, Task: &snap})
+	}
+	return curDL, smoothSpeed, lastDBSave
+}
+
+func consumeHLSResults(
+	outFile *os.File,
+	task *events.Task,
+	resCh <-chan hlsSegResult,
+	nextWriteAtomic *atomic.Int64,
+	pendingBytes *atomic.Int64,
+	completedSegs *atomic.Int64,
+	notifyWindow func(),
+	cancelDownload context.CancelFunc,
+) (int, error) {
 	pending := make(map[int][]byte)
 	nextWriteIdx := 0
 	var firstErr error
@@ -699,6 +827,7 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 		}
 		pending[res.index] = res.data
 		pendingBytes.Add(int64(len(res.data)))
+
 		advanced := false
 		for {
 			chunk, ok := pending[nextWriteIdx]
@@ -714,7 +843,7 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 				break
 			}
 			atomic.AddInt64(&task.Downloaded, int64(len(chunk)))
-			atomic.AddInt64(&completedSegs, 1)
+			completedSegs.Add(1)
 			nextWriteIdx++
 			nextWriteAtomic.Store(int64(nextWriteIdx))
 			advanced = true
@@ -727,28 +856,10 @@ func (d *Downloader) downloadHLSStream(ctx context.Context, task *events.Task) {
 			break
 		}
 	}
-	pending = nil
+	return nextWriteIdx, firstErr
+}
 
-	cancelDownload()
-	wg.Wait()
-	close(doneTicker)
-	tickerWG.Wait()
-	_ = outFile.Sync()
-	_ = outFile.Close()
-
-	if ctx.Err() != nil {
-		return
-	}
-	if firstErr != nil {
-		logger.Errorf("[Downloader] Downloader.downloadHLSStream error: %v", firstErr)
-		d.failTask(task, firstErr)
-		return
-	}
-	if nextWriteIdx < totalSegs {
-		d.failTask(task, fmt.Errorf("HLS download incomplete (%d/%d segments)", nextWriteIdx, totalSegs))
-		return
-	}
-
+func (d *Downloader) finalizeHLSFile(task *events.Task, partPath string) {
 	var renameErr error
 	for i := 0; i < 5; i++ {
 		if i > 0 {

@@ -278,167 +278,19 @@ func StopDropboxOAuthServer() {
 // StartDropboxOAuthFlow starts the rclone-compatible local callback server at http://localhost:53682/
 // and invokes onComplete when the user finishes authorizing Dropbox in their browser.
 func StartDropboxOAuthFlow(clientID, clientSecret, targetTitle string, onComplete func(DropboxOAuthSession)) (*DropboxOAuthSession, error) {
-	StopPCloudOAuthListener()
-	StopGoogleDriveOAuthServer()
-	StopOneDriveOAuthServer()
-	StopDropboxOAuthServer()
-
+	stopAllDropboxOAuthListeners()
 	cid, csec := resolveDropboxOAuthCreds(clientID, clientSecret)
 	state := fmt.Sprintf("dbx_%d", time.Now().UnixNano())
 	authURL := BuildDropboxAuthURL(cid, state)
 	localURL := fmt.Sprintf("http://localhost:53682/auth?state=%s", url.QueryEscape(state))
-
 	ln, err := net.Listen("tcp", DropboxOAuthListenAddr)
 	if err != nil {
 		logger.Errorf("[Dropbox] StartDropboxOAuthFlow: net.Listen failed: %v", err)
 		return nil, fmt.Errorf("failed to listen on %s (port 53682 may be in use by another process): %w", DropboxOAuthListenAddr, err)
 	}
-
-	sess := DropboxOAuthSession{
-		Status:       "pending",
-		State:        state,
-		AuthURL:      authURL,
-		LocalURL:     localURL,
-		ClientID:     cid,
-		ClientSecret: csec,
-		TargetTitle:  strings.TrimSpace(targetTitle),
-		UpdatedAt:    time.Now(),
-	}
-
-	dropboxOAuthMu.Lock()
-	dropboxOAuthSession = sess
-	dropboxOAuthMu.Unlock()
-
-	mux := http.NewServeMux()
-	var srv *http.Server
-
-	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, authURL, http.StatusFound)
-	})
-
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		code := strings.TrimSpace(q.Get("code"))
-		oauthErr := strings.TrimSpace(q.Get("error"))
-		oauthErrDesc := strings.TrimSpace(q.Get("error_description"))
-		reqState := strings.TrimSpace(q.Get("state"))
-
-		if code == "" && oauthErr == "" {
-			http.Redirect(w, r, authURL, http.StatusFound)
-			return
-		}
-
-		if reqState != "" && reqState != state {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, renderOAuthResultHTML(false, "Invalid OAuth state parameter (CSRF check failed).", "", ""))
-			return
-		}
-
-		if oauthErr != "" {
-			errMsg := fmt.Sprintf("Dropbox OAuth returned error: %s %s", oauthErr, oauthErrDesc)
-			dropboxOAuthMu.Lock()
-			dropboxOAuthSession.Status = "error"
-			dropboxOAuthSession.Error = strings.TrimSpace(errMsg)
-			dropboxOAuthSession.UpdatedAt = time.Now()
-			snap := dropboxOAuthSession
-			dropboxOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = fmt.Fprint(w, renderOAuthResultHTML(false, errMsg, "", ""))
-			if onComplete != nil {
-				go onComplete(snap)
-			}
-			go func() {
-				time.Sleep(3 * time.Second)
-				StopDropboxOAuthServer()
-			}()
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
-		exchanged, err := ExchangeDropboxAuthCode(ctx, code, cid, csec)
-		if err != nil {
-			logger.Errorf("[Dropbox] StartDropboxOAuthFlow: ExchangeDropboxAuthCode failed: %v", err)
-			errMsg := err.Error()
-			dropboxOAuthMu.Lock()
-			dropboxOAuthSession.Status = "error"
-			dropboxOAuthSession.Error = errMsg
-			dropboxOAuthSession.UpdatedAt = time.Now()
-			snap := dropboxOAuthSession
-			dropboxOAuthMu.Unlock()
-
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = fmt.Fprint(w, renderOAuthResultHTML(false, errMsg, "", ""))
-			if onComplete != nil {
-				go onComplete(snap)
-			}
-			go func() {
-				time.Sleep(3 * time.Second)
-				StopDropboxOAuthServer()
-			}()
-			return
-		}
-
-		dropboxOAuthMu.Lock()
-		dropboxOAuthSession.Status = "completed"
-		dropboxOAuthSession.RefreshToken = exchanged.RefreshToken
-		dropboxOAuthSession.AccessToken = exchanged.AccessToken
-		dropboxOAuthSession.AccountID = exchanged.AccountID
-		dropboxOAuthSession.UserEmail = exchanged.UserEmail
-		dropboxOAuthSession.UserName = exchanged.UserName
-		dropboxOAuthSession.Error = ""
-		dropboxOAuthSession.UpdatedAt = time.Now()
-		snap := dropboxOAuthSession
-		dropboxOAuthMu.Unlock()
-
-		logger.Infof("[Dropbox OAuth] Captured fresh refresh_token via localhost:53682 (user=%s)", exchanged.UserEmail)
-
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, renderOAuthResultHTML(true, "Dropbox OAuth2 Refresh Token captured automatically by Uploader Plus.", exchanged.RefreshToken, exchanged.UserEmail))
-
-		if onComplete != nil {
-			go onComplete(snap)
-		}
-		go func() {
-			time.Sleep(4 * time.Second)
-			StopDropboxOAuthServer()
-		}()
-	})
-
-	srv = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	dropboxOAuthMu.Lock()
-	dropboxOAuthSrv = srv
-	dropboxOAuthMu.Unlock()
-	oauthutil.SetActiveServer(srv)
-
-	go func() {
-		logger.Infof("[Dropbox OAuth] Listening on http://localhost:53682/ for Dropbox OAuth callback")
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			logger.Warnf("[Dropbox OAuth] Listener stopped with error: %v", err)
-		}
-	}()
-
-	// Auto-timeout after 5 minutes if unused so port 53682 is never leaked indefinitely
-	go func(expectedState string) {
-		time.Sleep(5 * time.Minute)
-		dropboxOAuthMu.Lock()
-		stillPending := dropboxOAuthSession.State == expectedState && dropboxOAuthSession.Status == "pending"
-		dropboxOAuthMu.Unlock()
-		if stillPending {
-			StopDropboxOAuthServer()
-		}
-	}(state)
-
+	sess := initDropboxOAuthSession(cid, csec, state, authURL, localURL, targetTitle)
+	mux := newDropboxOAuthMux(cid, csec, state, authURL, onComplete)
+	startDropboxOAuthServer(mux, ln, state)
 	return &sess, nil
 }
 
@@ -1022,17 +874,7 @@ func (d *DropboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 		return nil, err
 	}
 
-	parentPath := d.normalizeDropboxPath(folderID)
-	if strings.HasPrefix(parentPath, "id:") {
-		if resolved, rErr := d.resolveMetadataPath(ctx, token, parentPath); rErr == nil && resolved != "" {
-			parentPath = resolved
-		}
-	}
-	destPath := "/" + fileName
-	if parentPath != "" {
-		destPath = strings.TrimRight(parentPath, "/") + "/" + fileName
-	}
-
+	destPath := d.resolveUploadDestPath(ctx, token, folderID, fileName)
 	startTime := time.Now()
 	progressTracker := &progress.HostProgressReader{
 		HostName:   "Dropbox",
@@ -1043,214 +885,13 @@ func (d *DropboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 	}
 
 	var uploadedEntry dropboxEntry
-
 	if fileSize <= dropboxUploadChunkSize {
-		argJSON, _ := json.Marshal(map[string]any{
-			"path":            destPath,
-			"mode":            "overwrite",
-			"autorename":      false,
-			"mute":            false,
-			"strict_conflict": false,
-		})
-
-		err = pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, "Dropbox files/upload", func(attempt int) error {
-			progressTracker.Uploaded = 0
-			progressTracker.LastBytes = 0
-			progressTracker.Reader = io.NewSectionReader(file, 0, fileSize)
-
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, dropboxContentBaseURL+"/files/upload", progressTracker)
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-				return err
-			}
-			req.ContentLength = fileSize
-			req.Header.Set("Authorization", "Bearer "+token)
-			req.Header.Set("Content-Type", "application/octet-stream")
-			req.Header.Set("Dropbox-API-Arg", encodeDropboxAPIArg(argJSON))
-
-			resp, err := d.Client.Do(req)
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: d.Client.Do failed: %v", err)
-				return err
-			}
-			defer resp.Body.Close()
-			respBytes, _ := io.ReadAll(resp.Body)
-
-			if pacer.IsTransientHTTPStatus(resp.StatusCode) {
-				return fmt.Errorf("dropbox files/upload transient status %d: %s", resp.StatusCode, string(respBytes))
-			}
-			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-				return fmt.Errorf("dropbox upload error (%d): %s", resp.StatusCode, string(respBytes))
-			}
-			return json.Unmarshal(respBytes, &uploadedEntry)
-		})
-		if err != nil {
-			logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
-			return nil, err
-		}
+		uploadedEntry, err = d.uploadSmallFile(ctx, token, destPath, file, fileSize, progressTracker)
 	} else {
-		// Step 1: upload_session/start with first chunk
-		firstLen := int64(dropboxUploadChunkSize)
-		startArg, _ := json.Marshal(map[string]any{"close": false})
-
-		var sessionStart struct {
-			SessionID string `json:"session_id"`
-		}
-
-		err = pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, "Dropbox upload_session/start", func(attempt int) error {
-			firstSection := io.NewSectionReader(file, 0, firstLen)
-			progressTracker.Uploaded = 0
-			progressTracker.LastBytes = 0
-			progressTracker.Reader = firstSection
-
-			startReq, err := http.NewRequestWithContext(ctx, http.MethodPost, dropboxContentBaseURL+"/files/upload_session/start", progressTracker)
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-				return err
-			}
-			startReq.ContentLength = firstLen
-			startReq.Header.Set("Authorization", "Bearer "+token)
-			startReq.Header.Set("Content-Type", "application/octet-stream")
-			startReq.Header.Set("Dropbox-API-Arg", encodeDropboxAPIArg(startArg))
-
-			startResp, err := d.Client.Do(startReq)
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: d.Client.Do failed: %v", err)
-				return err
-			}
-			defer startResp.Body.Close()
-			startBody, _ := io.ReadAll(startResp.Body)
-
-			if pacer.IsTransientHTTPStatus(startResp.StatusCode) {
-				return fmt.Errorf("dropbox upload_session/start transient status %d: %s", startResp.StatusCode, string(startBody))
-			}
-			if startResp.StatusCode < 200 || startResp.StatusCode >= 300 {
-				return fmt.Errorf("dropbox upload_session/start error (%d): %s", startResp.StatusCode, string(startBody))
-			}
-			if err := json.Unmarshal(startBody, &sessionStart); err != nil || sessionStart.SessionID == "" {
-				return fmt.Errorf("dropbox upload_session/start missing session_id: %s", string(startBody))
-			}
-			return nil
-		})
-		if err != nil {
-			logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
-			return nil, err
-		}
-
-		offset := firstLen
-		// Step 2: upload_session/append_v2 for intermediate chunks
-		for offset+int64(dropboxUploadChunkSize) < fileSize {
-			chunkLen := int64(dropboxUploadChunkSize)
-			currOffset := offset
-
-			err = pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, fmt.Sprintf("Dropbox append_v2 offset %d", currOffset), func(attempt int) error {
-				if freshTok, tErr := d.getAccessToken(ctx); tErr == nil && freshTok != "" {
-					token = freshTok
-				}
-				section := io.NewSectionReader(file, currOffset, chunkLen)
-				progressTracker.Uploaded = currOffset
-				progressTracker.LastBytes = currOffset
-				progressTracker.Reader = section
-
-				appendArg, _ := json.Marshal(map[string]any{
-					"cursor": map[string]any{
-						"session_id": sessionStart.SessionID,
-						"offset":     currOffset,
-					},
-					"close": false,
-				})
-
-				appReq, err := http.NewRequestWithContext(ctx, http.MethodPost, dropboxContentBaseURL+"/files/upload_session/append_v2", progressTracker)
-				if err != nil {
-					logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-					return err
-				}
-				appReq.ContentLength = chunkLen
-				appReq.Header.Set("Authorization", "Bearer "+token)
-				appReq.Header.Set("Content-Type", "application/octet-stream")
-				appReq.Header.Set("Dropbox-API-Arg", encodeDropboxAPIArg(appendArg))
-
-				appResp, err := d.Client.Do(appReq)
-				if err != nil {
-					logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: d.Client.Do failed: %v", err)
-					return err
-				}
-				defer appResp.Body.Close()
-				appBody, _ := io.ReadAll(appResp.Body)
-
-				if pacer.IsTransientHTTPStatus(appResp.StatusCode) {
-					return fmt.Errorf("dropbox append_v2 transient status %d: %s", appResp.StatusCode, string(appBody))
-				}
-				if appResp.StatusCode < 200 || appResp.StatusCode >= 300 {
-					return fmt.Errorf("dropbox upload_session/append_v2 error (%d): %s", appResp.StatusCode, string(appBody))
-				}
-				return nil
-			})
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
-				return nil, err
-			}
-
-			offset += chunkLen
-		}
-
-		// Step 3: upload_session/finish with remaining bytes
-		lastLen := fileSize - offset
-		lastOffset := offset
-
-		err = pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, fmt.Sprintf("Dropbox finish offset %d", lastOffset), func(attempt int) error {
-			if freshTok, tErr := d.getAccessToken(ctx); tErr == nil && freshTok != "" {
-				token = freshTok
-			}
-			lastSection := io.NewSectionReader(file, lastOffset, lastLen)
-			progressTracker.Uploaded = lastOffset
-			progressTracker.LastBytes = lastOffset
-			progressTracker.Reader = lastSection
-
-			finishArg, _ := json.Marshal(map[string]any{
-				"cursor": map[string]any{
-					"session_id": sessionStart.SessionID,
-					"offset":     lastOffset,
-				},
-				"commit": map[string]any{
-					"path":            destPath,
-					"mode":            "overwrite",
-					"autorename":      false,
-					"mute":            false,
-					"strict_conflict": false,
-				},
-			})
-
-			finReq, err := http.NewRequestWithContext(ctx, http.MethodPost, dropboxContentBaseURL+"/files/upload_session/finish", progressTracker)
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
-				return err
-			}
-			finReq.ContentLength = lastLen
-			finReq.Header.Set("Authorization", "Bearer "+token)
-			finReq.Header.Set("Content-Type", "application/octet-stream")
-			finReq.Header.Set("Dropbox-API-Arg", encodeDropboxAPIArg(finishArg))
-
-			finResp, err := d.Client.Do(finReq)
-			if err != nil {
-				logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: d.Client.Do failed: %v", err)
-				return err
-			}
-			defer finResp.Body.Close()
-			finBody, _ := io.ReadAll(finResp.Body)
-
-			if pacer.IsTransientHTTPStatus(finResp.StatusCode) {
-				return fmt.Errorf("dropbox upload_session/finish transient status %d: %s", finResp.StatusCode, string(finBody))
-			}
-			if finResp.StatusCode < 200 || finResp.StatusCode >= 300 {
-				return fmt.Errorf("dropbox upload_session/finish error (%d): %s", finResp.StatusCode, string(finBody))
-			}
-			return json.Unmarshal(finBody, &uploadedEntry)
-		})
-		if err != nil {
-			logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
-			return nil, err
-		}
+		uploadedEntry, err = d.uploadChunkedSession(ctx, &token, destPath, file, fileSize, progressTracker)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	fileCode := uploadedEntry.PathDisplay
@@ -1267,6 +908,194 @@ func (d *DropboxManager) UploadFileFromFileWithContext(ctx context.Context, file
 		"filename": fileName,
 		"url":      shareURL,
 	}, nil
+}
+
+func (d *DropboxManager) resolveUploadDestPath(ctx context.Context, token, folderID, fileName string) string {
+	parentPath := d.normalizeDropboxPath(folderID)
+	if strings.HasPrefix(parentPath, "id:") {
+		if resolved, rErr := d.resolveMetadataPath(ctx, token, parentPath); rErr == nil && resolved != "" {
+			parentPath = resolved
+		}
+	}
+	if parentPath == "" {
+		return "/" + fileName
+	}
+	return strings.TrimRight(parentPath, "/") + "/" + fileName
+}
+
+type dropboxContentUploadOp struct {
+	pacerLabel      string
+	endpoint        string
+	argJSON         []byte
+	refreshToken    bool
+	transientPrefix string
+	errorPrefix     string
+	onSuccess       func([]byte) error
+}
+
+func (d *DropboxManager) executeContentUpload(ctx context.Context, op dropboxContentUploadOp, tokenPtr *string, file *os.File, offset, length int64, tracker *progress.HostProgressReader) error {
+	err := pacer.DefaultGlobalPacer.ExecuteWithRetry(ctx, op.pacerLabel, func(attempt int) error {
+		if op.refreshToken {
+			if freshTok, tErr := d.getAccessToken(ctx); tErr == nil && freshTok != "" {
+				*tokenPtr = freshTok
+			}
+		}
+
+		tracker.Uploaded = offset
+		tracker.LastBytes = offset
+		tracker.Reader = io.NewSectionReader(file, offset, length)
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, dropboxContentBaseURL+op.endpoint, tracker)
+		if err != nil {
+			logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: http.NewRequestWithContext failed: %v", err)
+			return err
+		}
+		req.ContentLength = length
+		req.Header.Set("Authorization", "Bearer "+*tokenPtr)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Dropbox-API-Arg", encodeDropboxAPIArg(op.argJSON))
+
+		resp, err := d.Client.Do(req)
+		if err != nil {
+			logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: d.Client.Do failed: %v", err)
+			return err
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+
+		if pacer.IsTransientHTTPStatus(resp.StatusCode) {
+			return fmt.Errorf("%s %d: %s", op.transientPrefix, resp.StatusCode, string(body))
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("%s (%d): %s", op.errorPrefix, resp.StatusCode, string(body))
+		}
+		if op.onSuccess != nil {
+			return op.onSuccess(body)
+		}
+		return nil
+	})
+	if err != nil {
+		logger.Errorf("[Dropbox] DropboxManager.UploadFileFromFileWithContext: pacer.DefaultGlobalPacer.ExecuteWithRetry failed: %v", err)
+	}
+	return err
+}
+
+func (d *DropboxManager) uploadSmallFile(ctx context.Context, token, destPath string, file *os.File, fileSize int64, tracker *progress.HostProgressReader) (dropboxEntry, error) {
+	argJSON, _ := json.Marshal(map[string]any{
+		"path":            destPath,
+		"mode":            "overwrite",
+		"autorename":      false,
+		"mute":            false,
+		"strict_conflict": false,
+	})
+
+	var uploadedEntry dropboxEntry
+	err := d.executeContentUpload(ctx, dropboxContentUploadOp{
+		pacerLabel:      "Dropbox files/upload",
+		endpoint:        "/files/upload",
+		argJSON:         argJSON,
+		transientPrefix: "dropbox files/upload transient status",
+		errorPrefix:     "dropbox upload error",
+		onSuccess: func(body []byte) error {
+			return json.Unmarshal(body, &uploadedEntry)
+		},
+	}, &token, file, 0, fileSize, tracker)
+	return uploadedEntry, err
+}
+
+func (d *DropboxManager) uploadChunkedSession(ctx context.Context, tokenPtr *string, destPath string, file *os.File, fileSize int64, tracker *progress.HostProgressReader) (dropboxEntry, error) {
+	firstLen := int64(dropboxUploadChunkSize)
+	sessionID, err := d.startUploadSession(ctx, *tokenPtr, file, firstLen, tracker)
+	if err != nil {
+		return dropboxEntry{}, err
+	}
+
+	offset, err := d.appendUploadSessionChunks(ctx, tokenPtr, sessionID, file, firstLen, fileSize, tracker)
+	if err != nil {
+		return dropboxEntry{}, err
+	}
+
+	return d.finishUploadSession(ctx, tokenPtr, sessionID, destPath, file, offset, fileSize-offset, tracker)
+}
+
+func (d *DropboxManager) startUploadSession(ctx context.Context, token string, file *os.File, firstLen int64, tracker *progress.HostProgressReader) (string, error) {
+	startArg, _ := json.Marshal(map[string]any{"close": false})
+	var sessionStart struct {
+		SessionID string `json:"session_id"`
+	}
+
+	err := d.executeContentUpload(ctx, dropboxContentUploadOp{
+		pacerLabel:      "Dropbox upload_session/start",
+		endpoint:        "/files/upload_session/start",
+		argJSON:         startArg,
+		transientPrefix: "dropbox upload_session/start transient status",
+		errorPrefix:     "dropbox upload_session/start error",
+		onSuccess: func(body []byte) error {
+			if err := json.Unmarshal(body, &sessionStart); err != nil || sessionStart.SessionID == "" {
+				return fmt.Errorf("dropbox upload_session/start missing session_id: %s", string(body))
+			}
+			return nil
+		},
+	}, &token, file, 0, firstLen, tracker)
+	return sessionStart.SessionID, err
+}
+
+func (d *DropboxManager) appendUploadSessionChunks(ctx context.Context, tokenPtr *string, sessionID string, file *os.File, offset, fileSize int64, tracker *progress.HostProgressReader) (int64, error) {
+	chunkLen := int64(dropboxUploadChunkSize)
+	for offset+chunkLen < fileSize {
+		currOffset := offset
+		appendArg, _ := json.Marshal(map[string]any{
+			"cursor": map[string]any{
+				"session_id": sessionID,
+				"offset":     currOffset,
+			},
+			"close": false,
+		})
+
+		err := d.executeContentUpload(ctx, dropboxContentUploadOp{
+			pacerLabel:      fmt.Sprintf("Dropbox append_v2 offset %d", currOffset),
+			endpoint:        "/files/upload_session/append_v2",
+			argJSON:         appendArg,
+			refreshToken:    true,
+			transientPrefix: "dropbox append_v2 transient status",
+			errorPrefix:     "dropbox upload_session/append_v2 error",
+		}, tokenPtr, file, currOffset, chunkLen, tracker)
+		if err != nil {
+			return 0, err
+		}
+		offset += chunkLen
+	}
+	return offset, nil
+}
+
+func (d *DropboxManager) finishUploadSession(ctx context.Context, tokenPtr *string, sessionID, destPath string, file *os.File, offset, length int64, tracker *progress.HostProgressReader) (dropboxEntry, error) {
+	finishArg, _ := json.Marshal(map[string]any{
+		"cursor": map[string]any{
+			"session_id": sessionID,
+			"offset":     offset,
+		},
+		"commit": map[string]any{
+			"path":            destPath,
+			"mode":            "overwrite",
+			"autorename":      false,
+			"mute":            false,
+			"strict_conflict": false,
+		},
+	})
+
+	var uploadedEntry dropboxEntry
+	err := d.executeContentUpload(ctx, dropboxContentUploadOp{
+		pacerLabel:      fmt.Sprintf("Dropbox finish offset %d", offset),
+		endpoint:        "/files/upload_session/finish",
+		argJSON:         finishArg,
+		refreshToken:    true,
+		transientPrefix: "dropbox upload_session/finish transient status",
+		errorPrefix:     "dropbox upload_session/finish error",
+		onSuccess: func(body []byte) error {
+			return json.Unmarshal(body, &uploadedEntry)
+		},
+	}, tokenPtr, file, offset, length, tracker)
+	return uploadedEntry, err
 }
 
 func (d *DropboxManager) createOrGetSharedLink(ctx context.Context, token, filePath string) string {

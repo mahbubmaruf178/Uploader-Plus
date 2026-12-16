@@ -37,8 +37,11 @@ var (
 	// Log is the global zerolog logger instance.
 	Log zerolog.Logger
 
-	errorFileMu sync.Mutex
-	errorFile   *os.File
+	errorFileMu       sync.Mutex
+	errorFile         *os.File
+	errorFileSize     int64
+	logFilePathOnce   sync.Once
+	cachedLogFilePath string
 
 	// Ring buffer for UI notifications & fast in-memory query (keeps last 2,000 logs)
 	logsMu     sync.RWMutex
@@ -780,146 +783,151 @@ func Shutdown() {
 	auditDBMu.Unlock()
 }
 
+func clearAuditBatch(batch []LogEntry) []LogEntry {
+	for i := range batch {
+		batch[i] = LogEntry{}
+	}
+	return batch[:0]
+}
+
+func insertAuditEntries(stmt *sql.Stmt, batch []LogEntry) {
+	for _, item := range batch {
+		fieldsJSON := "{}"
+		if len(item.Fields) > 0 {
+			if b, err := json.Marshal(item.Fields); err == nil {
+				fieldsJSON = string(b)
+			}
+		}
+		_, _ = stmt.Exec(
+			item.ID,
+			item.Timestamp.Format("2006-01-02 15:04:05.000"),
+			item.Level, item.Component, item.Action,
+			item.TaskID, item.Message, item.Caller, fieldsJSON,
+		)
+	}
+}
+
+func writeAuditBatchTx(db *sql.DB, batch []LogEntry) int {
+	tx, err := db.Begin()
+	if err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "database is closed") {
+			fmt.Fprintf(os.Stderr, "[Logger] auditLogWorker: db.Begin failed: %v\n", err)
+		}
+		return 0
+	}
+	stmt, err := tx.Prepare(`
+		INSERT OR IGNORE INTO audit_logs (id, timestamp, level, component, action, task_id, message, caller, fields_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[Logger] auditLogWorker: tx.Prepare failed: %v\n", err)
+		_ = tx.Rollback()
+		return 0
+	}
+	insertAuditEntries(stmt, batch)
+	_ = stmt.Close()
+	_ = tx.Commit()
+	return len(batch)
+}
+
+func flushAuditBatch(batch []LogEntry, written *int) []LogEntry {
+	if len(batch) == 0 {
+		return batch
+	}
+	auditDBMu.RLock()
+	db := auditDB
+	auditDBMu.RUnlock()
+	if db == nil {
+		return clearAuditBatch(batch)
+	}
+	flushed := writeAuditBatchTx(db, batch)
+	batch = clearAuditBatch(batch)
+	*written += flushed
+	if *written >= auditPruneEveryWrite {
+		*written = 0
+		pruneAuditLogsDB(db)
+	}
+	return batch
+}
+
+func stopAuditTimer(timer *time.Timer, timerCh *<-chan time.Time) {
+	if timer == nil {
+		return
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	*timerCh = nil
+}
+
+func resetAuditTimer(timer **time.Timer, timerCh *<-chan time.Time) {
+	if *timer == nil {
+		*timer = time.NewTimer(300 * time.Millisecond)
+	} else {
+		(*timer).Reset(300 * time.Millisecond)
+	}
+	*timerCh = (*timer).C
+}
+
+func drainAuditChan(batch []LogEntry, written *int) []LogEntry {
+	for {
+		select {
+		case item, ok := <-auditChan:
+			if !ok {
+				return batch
+			}
+			batch = append(batch, item)
+			if len(batch) >= 50 {
+				batch = flushAuditBatch(batch, written)
+			}
+		default:
+			return batch
+		}
+	}
+}
+
+func appendAuditItem(batch []LogEntry, item LogEntry, written *int, timer **time.Timer, timerCh *<-chan time.Time) []LogEntry {
+	batch = append(batch, item)
+	if len(batch) >= 50 {
+		stopAuditTimer(*timer, timerCh)
+		return flushAuditBatch(batch, written)
+	}
+	if *timerCh == nil {
+		resetAuditTimer(timer, timerCh)
+	}
+	return batch
+}
+
 // auditLogWorker drains auditChan and writes batches to SQLite.
 // When idle (batch empty), it blocks cleanly with zero timer wakeups.
 func auditLogWorker(stopCh <-chan struct{}, doneCh chan<- struct{}) {
 	defer close(doneCh)
-
 	batch := make([]LogEntry, 0, 50)
-	writtenSincePrune := 0
-
-	clearBatch := func() {
-		for i := range batch {
-			batch[i] = LogEntry{}
-		}
-		batch = batch[:0]
-	}
-
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		auditDBMu.RLock()
-		db := auditDB
-		auditDBMu.RUnlock()
-		if db == nil {
-			clearBatch()
-			return
-		}
-
-		tx, err := db.Begin()
-		if err != nil {
-			if !strings.Contains(strings.ToLower(err.Error()), "database is closed") {
-				fmt.Fprintf(os.Stderr, "[Logger] auditLogWorker: db.Begin failed: %v\n", err)
-			}
-			clearBatch()
-			return
-		}
-		stmt, err := tx.Prepare(`
-			INSERT OR IGNORE INTO audit_logs (id, timestamp, level, component, action, task_id, message, caller, fields_json)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[Logger] auditLogWorker: tx.Prepare failed: %v\n", err)
-			_ = tx.Rollback()
-			clearBatch()
-			return
-		}
-
-		for _, item := range batch {
-			fieldsJSON := "{}"
-			if len(item.Fields) > 0 {
-				if b, err := json.Marshal(item.Fields); err == nil {
-					fieldsJSON = string(b)
-				}
-			}
-			_, _ = stmt.Exec(
-				item.ID,
-				item.Timestamp.Format("2006-01-02 15:04:05.000"),
-				item.Level,
-				item.Component,
-				item.Action,
-				item.TaskID,
-				item.Message,
-				item.Caller,
-				fieldsJSON,
-			)
-		}
-		_ = stmt.Close()
-		flushedCount := len(batch)
-		_ = tx.Commit()
-		clearBatch()
-
-		writtenSincePrune += flushedCount
-		if writtenSincePrune >= auditPruneEveryWrite {
-			writtenSincePrune = 0
-			pruneAuditLogsDB(db)
-		}
-	}
-
+	written := 0
 	var timer *time.Timer
 	var timerCh <-chan time.Time
-	stopTimer := func() {
-		if timer != nil {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timerCh = nil
-		}
-	}
-
-	drainChan := func() {
-		for {
-			select {
-			case item, ok := <-auditChan:
-				if !ok {
-					return
-				}
-				batch = append(batch, item)
-				if len(batch) >= 50 {
-					flush()
-				}
-			default:
-				return
-			}
-		}
-	}
-
 	for {
 		select {
 		case <-stopCh:
-			stopTimer()
-			drainChan()
-			flush()
+			stopAuditTimer(timer, &timerCh)
+			flushAuditBatch(drainAuditChan(batch, &written), &written)
 			return
 		case item, ok := <-auditChan:
 			if !ok {
-				stopTimer()
-				flush()
+				stopAuditTimer(timer, &timerCh)
+				flushAuditBatch(batch, &written)
 				return
 			}
-			batch = append(batch, item)
-			if len(batch) >= 50 {
-				stopTimer()
-				flush()
-			} else if timerCh == nil {
-				if timer == nil {
-					timer = time.NewTimer(300 * time.Millisecond)
-				} else {
-					timer.Reset(300 * time.Millisecond)
-				}
-				timerCh = timer.C
-			}
+			batch = appendAuditItem(batch, item, &written, &timer, &timerCh)
 		case <-timerCh:
 			timerCh = nil
-			flush()
+			batch = flushAuditBatch(batch, &written)
 		case done := <-auditFlushCh:
-			stopTimer()
-			drainChan()
-			flush()
+			stopAuditTimer(timer, &timerCh)
+			batch = flushAuditBatch(drainAuditChan(batch, &written), &written)
 			close(done)
 		}
 	}
@@ -1134,6 +1142,7 @@ func ClearLogEntries() {
 		_ = errorFile.Close()
 		errorFile = nil
 	}
+	errorFileSize = 0
 	_ = os.Truncate(getLogFilePath(), 0)
 }
 
@@ -1225,13 +1234,17 @@ func init() {
 }
 
 func getLogFilePath() string {
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		if !strings.Contains(strings.ToLower(exeDir), "temp") && !strings.Contains(strings.ToLower(exeDir), "go-build") {
-			return filepath.Join(exeDir, "logs.txt")
+	logFilePathOnce.Do(func() {
+		if exe, err := os.Executable(); err == nil {
+			exeDir := filepath.Dir(exe)
+			if !strings.Contains(strings.ToLower(exeDir), "temp") && !strings.Contains(strings.ToLower(exeDir), "go-build") {
+				cachedLogFilePath = filepath.Join(exeDir, "logs.txt")
+				return
+			}
 		}
-	}
-	return "logs.txt"
+		cachedLogFilePath = "logs.txt"
+	})
+	return cachedLogFilePath
 }
 
 func logToFileWithCaller(level, msg, caller string) {
@@ -1240,18 +1253,29 @@ func logToFileWithCaller(level, msg, caller string) {
 
 	filePath := getLogFilePath()
 
-	// Rotate log file if > 10MB
-	if fi, err := os.Stat(filePath); err == nil && fi.Size() >= maxLogFileSize {
-		if errorFile != nil {
-			_ = errorFile.Close()
-			errorFile = nil
+	if errorFile == nil {
+		f, err := os.OpenFile(filePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[Logger] logToFileWithCaller: os.OpenFile(%s) failed: %v\n", filePath, err)
+			return
 		}
+		errorFile = f
+		if fi, statErr := f.Stat(); statErr == nil {
+			errorFileSize = fi.Size()
+		} else {
+			errorFileSize = 0
+		}
+	}
+
+	// Rotate log file if >= 10MB
+	if errorFileSize >= maxLogFileSize {
+		_ = errorFile.Close()
+		errorFile = nil
 		backupPath := filePath + ".1"
 		_ = os.Remove(backupPath)
 		_ = os.Rename(filePath, backupPath)
-	}
+		errorFileSize = 0
 
-	if errorFile == nil {
 		f, err := os.OpenFile(filePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[Logger] logToFileWithCaller: os.OpenFile(%s) failed: %v\n", filePath, err)
@@ -1263,7 +1287,10 @@ func logToFileWithCaller(level, msg, caller string) {
 	now := time.Now().Format("2006-01-02 15:04:05.000")
 	logLine := fmt.Sprintf("[%s] [%s] [%s] %s\n", now, strings.ToUpper(level), caller, msg)
 	_, _ = errorFile.WriteString(logLine)
-	_ = errorFile.Sync()
+	errorFileSize += int64(len(logLine))
+	if strings.EqualFold(level, "error") || strings.EqualFold(level, "fatal") {
+		_ = errorFile.Sync()
+	}
 }
 
 // Info logs an informational message with structured key-value pairs.
