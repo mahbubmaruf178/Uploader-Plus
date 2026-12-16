@@ -88,6 +88,9 @@ func InitSettingsRoutes(router *sockr.Router) {
 	router.On("settings/save", handleSettingsSave)
 	router.On("settings/reset", handleSettingsReset)
 	router.On("settings/test", handleSettingsTest)
+	router.On("settings/browse-dirs", handleSettingsBrowseDirs)
+	router.On("settings/browse-mkdir", handleSettingsBrowseMkdir)
+	router.On("settings/browse-complete", handleSettingsBrowseComplete)
 }
 
 // sanitizeSettingsForUI strips AuthPassword and resolves the active username before sending settings to the UI.

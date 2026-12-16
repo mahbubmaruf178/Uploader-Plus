@@ -73,35 +73,46 @@ func (r *Router) On(path string, handler EventHandler) {
 	r.routes[fullPath] = handler
 }
 
+func (r *Router) lookupHandler(normPath string) (EventHandler, bool) {
+	if r.mu != nil {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+	}
+	handler, exists := r.routes[normPath]
+	return handler, exists
+}
+
+func dispatchWithRecover(client *Ctx, handler EventHandler, normPath, rawPath string) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			logger.Errorf("[SockR] Recovered panic in handler %q: %v\n%s", normPath, rec, string(debug.Stack()))
+			if client != nil {
+				client.JSON(http.StatusInternalServerError, map[string]any{
+					"status":  "error",
+					"error":   fmt.Sprintf("internal server error handling %s", rawPath),
+					"message": fmt.Sprintf("internal server error handling %s", rawPath),
+				})
+			}
+		}
+	}()
+	handler(client)
+}
+
 // Dispatch routes an incoming client request path to its registered handler function with panic recovery.
 func (r *Router) Dispatch(client *Ctx, path string) {
 	if path == "" {
 		return
 	}
-
 	normPath := normalizePath(path)
-
-	if r.mu != nil {
-		r.mu.RLock()
-	}
-	handler, exists := r.routes[normPath]
-	if r.mu != nil {
-		r.mu.RUnlock()
-	}
-
+	handler, exists := r.lookupHandler(normPath)
 	if exists && handler != nil {
-		defer func() {
-			if rec := recover(); rec != nil {
-				logger.Errorf("[SockR] Recovered panic in handler %q: %v\n%s", normPath, rec, string(debug.Stack()))
-				if client != nil {
-					client.JSON(http.StatusInternalServerError, map[string]any{
-						"status":  "error",
-						"error":   fmt.Sprintf("internal server error handling %s", path),
-						"message": fmt.Sprintf("internal server error handling %s", path),
-					})
-				}
-			}
-		}()
-		handler(client)
+		dispatchWithRecover(client, handler, normPath, path)
+		return
+	}
+	if client != nil && client.reqID() != "" {
+		client.JSON(http.StatusNotFound, map[string]any{
+			"status":  "error",
+			"message": fmt.Sprintf("endpoint %s is not available (restart or rebuild app)", path),
+		})
 	}
 }
