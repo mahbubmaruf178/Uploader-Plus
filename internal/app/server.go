@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"os"
 
 	"uploaderplus/api"
+	"uploaderplus/internal/config"
 	"uploaderplus/internal/crashguard"
+	"uploaderplus/internal/engine"
 	sockr "uploaderplus/pkg/sockr"
 )
 
@@ -57,6 +61,21 @@ func buildHTTPHandler(hub *sockr.Hub) http.Handler {
 	mux.HandleFunc("/api/files/stream", api.RequireAuth(api.HandleFileStream))
 	mux.HandleFunc("/api/tools/obscure", api.RequireAuth(api.HandleObscureTool))
 	mux.HandleFunc("/api/client-errors", api.HandleClientErrors)
+	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		btEnabled := config.IsBitTorrentEnabled()
+		if engine.Instance != nil {
+			btEnabled = engine.Instance.IsBitTorrentEnabled()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":               "ok",
+			"pid":                  os.Getpid(),
+			"bittorrent_enabled":   btEnabled,
+			"crash_guard":          crashguard.IsSupervised(),
+			"recovered_from_crash": crashguard.WasRecoveredFromCrash(),
+		})
+	})
 
 	// Localhost-only pprof profiling endpoints for live CPU/goroutine diagnostics
 	mux.HandleFunc("/debug/pprof/", requireLoopback(pprof.Index))

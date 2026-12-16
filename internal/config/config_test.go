@@ -119,3 +119,39 @@ func TestAppConfigServerAddr(t *testing.T) {
 		t.Fatalf("expected 0.0.0.0:9090 after reload, got %s:%d", host, port)
 	}
 }
+
+func TestEnableBitTorrentDefaultAndPersist(t *testing.T) {
+	tmpCfg := t.TempDir() + "/config.toml"
+	SetAppConfigPath(tmpCfg)
+	t.Cleanup(func() {
+		SetAppConfigPath(DefaultAppConfigPath)
+	})
+
+	// Legacy config.toml omitting EnableBitTorrent should default to true
+	legacy := []byte("DownloadPath = \"UploaderPlus\"\nServerPort = 8080\n")
+	if err := os.WriteFile(tmpCfg, legacy, 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if _, err := ReloadAppConfig(); err != nil {
+		t.Fatalf("ReloadAppConfig failed: %v", err)
+	}
+	if !IsBitTorrentEnabled() {
+		t.Fatalf("expected EnableBitTorrent to default to true when omitted from config.toml")
+	}
+
+	// Explicit EnableBitTorrent = false must persist across reload
+	cfg, err := GetAppConfig()
+	if err != nil {
+		t.Fatalf("GetAppConfig failed: %v", err)
+	}
+	cfg.EnableBitTorrent = false
+	if err := SaveAppConfig(cfg); err != nil {
+		t.Fatalf("SaveAppConfig failed: %v", err)
+	}
+	if _, err := ReloadAppConfig(); err != nil {
+		t.Fatalf("ReloadAppConfig after save failed: %v", err)
+	}
+	if IsBitTorrentEnabled() {
+		t.Fatalf("expected EnableBitTorrent=false to persist across reload")
+	}
+}

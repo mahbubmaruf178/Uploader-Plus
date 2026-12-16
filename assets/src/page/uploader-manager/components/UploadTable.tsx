@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
 import type { UploadTask } from "@/types/app";
-import { formatBytes, formatSpeed, canRetryUpload } from "../helpers";
+import { formatBytes, formatSpeed, canRetryUpload, formatUploadRoute } from "../helpers";
 import HostBadge from "./HostBadge";
 import {
   filteredUploadsComputed,
@@ -121,7 +121,7 @@ export default function UploadTable(): JSX.Element {
           <table class="w-full text-left text-xs border-collapse">
             <thead>
               <tr class="bg-slate-950/40 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800/80">
-                <th class="py-3.5 px-4">File Name / Path</th>
+                <th class="py-3.5 px-4">Task Name & Route</th>
                 <th class="py-3.5 px-4">Target Host</th>
                 <th class="py-3.5 px-4">File Size</th>
                 <th class="py-3.5 px-4">Status & Progress</th>
@@ -141,6 +141,7 @@ export default function UploadTable(): JSX.Element {
                     task.source === "COPY" ||
                     String(task.id || "").includes("copy") ||
                     String(task.filePath || "").startsWith("[");
+                  const route = createMemo(() => formatUploadRoute(task));
 
                   return (
                     <tr
@@ -160,22 +161,32 @@ export default function UploadTable(): JSX.Element {
                           <div class="min-w-0">
                             <div
                               class="font-bold text-slate-200 truncate max-w-xs sm:max-w-md"
-                              title={task.name}
+                              title={route().taskName}
                             >
-                              {task.name}
+                              {route().taskName}
                             </div>
                             <div
-                              class="text-[10px] text-slate-500 font-mono truncate max-w-xs sm:max-w-md"
-                              title={task.filePath}
+                              class="mt-0.5 flex items-center gap-1.5 text-[10px] font-medium max-w-xs sm:max-w-lg"
+                              title={route().tooltip}
                             >
-                              {task.filePath}
+                              <span class="text-slate-400 truncate max-w-[160px] sm:max-w-[210px]">
+                                {route().sourceDisplay}
+                              </span>
+                              <span class="text-indigo-400 font-bold shrink-0">→</span>
+                              <span class="text-sky-300/90 truncate max-w-[160px] sm:max-w-[210px]">
+                                {route().destDisplay}
+                              </span>
                             </div>
                           </div>
                         </div>
                       </td>
 
                       <td class="py-3.5 px-4 whitespace-nowrap">
-                        <HostBadge hostname={task.hostname} accountTitle={task.accountTitle} />
+                        <HostBadge
+                          hostname={task.hostname}
+                          accountTitle={task.accountTitle}
+                          folderLabel={route().destFolder}
+                        />
                       </td>
 
                       <td class="py-3.5 px-4 whitespace-nowrap text-slate-300 font-mono">

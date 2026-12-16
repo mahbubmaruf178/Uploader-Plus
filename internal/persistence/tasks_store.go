@@ -18,9 +18,9 @@ func (r *Repository) SaveTask(task *events.Task) error {
 	INSERT INTO downloads (
 		id, name, url, destination, engine, size, downloaded, uploaded,
 		status, progress, speed_dl, speed_ul, eta, error, category,
-		info_hash, magnet, peers_connected, peers_total, seeders, connections, accept_range, delete_after_upload,
+		info_hash, magnet, peers_connected, peers_total, seeders, connections, accept_range, delete_after_upload, skip_auto_upload,
 		headers, created_at, updated_at
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		name = excluded.name,
 		url = excluded.url,
@@ -44,6 +44,7 @@ func (r *Repository) SaveTask(task *events.Task) error {
 		connections = excluded.connections,
 		accept_range = excluded.accept_range,
 		delete_after_upload = excluded.delete_after_upload,
+		skip_auto_upload = excluded.skip_auto_upload,
 		headers = excluded.headers,
 		updated_at = excluded.updated_at;
 	`
@@ -63,6 +64,11 @@ func (r *Repository) SaveTask(task *events.Task) error {
 		deleteAfterUploadInt = 1
 	}
 
+	skipAutoUploadInt := 0
+	if task.SkipAutoUpload {
+		skipAutoUploadInt = 1
+	}
+
 	var headersJSON string
 	if len(task.Headers) > 0 {
 		if b, err := json.Marshal(task.Headers); err == nil {
@@ -75,7 +81,7 @@ func (r *Repository) SaveTask(task *events.Task) error {
 		task.Size, task.Downloaded, task.Uploaded, string(task.Status),
 		task.Progress, task.SpeedDL, task.SpeedUL, task.ETA, task.Error,
 		task.Category, task.InfoHash, task.Magnet,
-		task.PeersConnected, task.PeersTotal, task.Seeders, task.Connections, acceptRangeInt, deleteAfterUploadInt,
+		task.PeersConnected, task.PeersTotal, task.Seeders, task.Connections, acceptRangeInt, deleteAfterUploadInt, skipAutoUploadInt,
 		headersJSON, task.CreatedAt, task.UpdatedAt,
 	)
 	return err
@@ -91,7 +97,7 @@ func (r *Repository) UpdateTask(task *events.Task) error {
 		name = ?, url = ?, destination = ?, engine = ?, size = ?, downloaded = ?, uploaded = ?,
 		status = ?, progress = ?, speed_dl = ?, speed_ul = ?, eta = ?, error = ?, category = ?,
 		info_hash = ?, magnet = ?, peers_connected = ?, peers_total = ?, seeders = ?, connections = ?,
-		accept_range = ?, delete_after_upload = ?, headers = ?, updated_at = ?
+		accept_range = ?, delete_after_upload = ?, skip_auto_upload = ?, headers = ?, updated_at = ?
 	WHERE id = ?;
 	`
 	task.UpdatedAt = time.Now()
@@ -106,6 +112,11 @@ func (r *Repository) UpdateTask(task *events.Task) error {
 		deleteAfterUploadInt = 1
 	}
 
+	skipAutoUploadInt := 0
+	if task.SkipAutoUpload {
+		skipAutoUploadInt = 1
+	}
+
 	var headersJSON string
 	if len(task.Headers) > 0 {
 		if b, err := json.Marshal(task.Headers); err == nil {
@@ -118,7 +129,7 @@ func (r *Repository) UpdateTask(task *events.Task) error {
 		task.Size, task.Downloaded, task.Uploaded, string(task.Status),
 		task.Progress, task.SpeedDL, task.SpeedUL, task.ETA, task.Error,
 		task.Category, task.InfoHash, task.Magnet,
-		task.PeersConnected, task.PeersTotal, task.Seeders, task.Connections, acceptRangeInt, deleteAfterUploadInt,
+		task.PeersConnected, task.PeersTotal, task.Seeders, task.Connections, acceptRangeInt, deleteAfterUploadInt, skipAutoUploadInt,
 		headersJSON, task.UpdatedAt, task.ID,
 	)
 	return err
@@ -140,7 +151,7 @@ func (r *Repository) GetTask(id string) (*events.Task, error) {
 
 	query := `SELECT id, name, url, destination, engine, size, downloaded, uploaded,
 		status, progress, speed_dl, speed_ul, eta, error, category, info_hash, magnet,
-		peers_connected, peers_total, seeders, connections, accept_range, delete_after_upload,
+		peers_connected, peers_total, seeders, connections, accept_range, delete_after_upload, COALESCE(skip_auto_upload, 0),
 		headers, created_at, updated_at
 		FROM downloads WHERE id = ?`
 
@@ -155,7 +166,7 @@ func (r *Repository) GetAllTasks() ([]*events.Task, error) {
 
 	query := `SELECT id, name, url, destination, engine, size, downloaded, uploaded,
 		status, progress, speed_dl, speed_ul, eta, error, category, info_hash, magnet,
-		peers_connected, peers_total, seeders, connections, accept_range, delete_after_upload,
+		peers_connected, peers_total, seeders, connections, accept_range, delete_after_upload, COALESCE(skip_auto_upload, 0),
 		headers, created_at, updated_at
 		FROM downloads ORDER BY rowid DESC, created_at DESC`
 
@@ -362,7 +373,7 @@ func (r *Repository) GetTorrentPieces(taskID string) ([]events.TorrentPiece, err
 func (r *Repository) scanTask(row *sql.Row) (*events.Task, error) {
 	var task events.Task
 	var engineStr, statusStr string
-	var acceptRangeInt, deleteAfterUploadInt int
+	var acceptRangeInt, deleteAfterUploadInt, skipAutoUploadInt int
 	var headersStr sql.NullString
 
 	err := row.Scan(
@@ -370,7 +381,7 @@ func (r *Repository) scanTask(row *sql.Row) (*events.Task, error) {
 		&task.Size, &task.Downloaded, &task.Uploaded, &statusStr,
 		&task.Progress, &task.SpeedDL, &task.SpeedUL, &task.ETA, &task.Error,
 		&task.Category, &task.InfoHash, &task.Magnet,
-		&task.PeersConnected, &task.PeersTotal, &task.Seeders, &task.Connections, &acceptRangeInt, &deleteAfterUploadInt,
+		&task.PeersConnected, &task.PeersTotal, &task.Seeders, &task.Connections, &acceptRangeInt, &deleteAfterUploadInt, &skipAutoUploadInt,
 		&headersStr, &task.CreatedAt, &task.UpdatedAt,
 	)
 	if err != nil {
@@ -381,6 +392,7 @@ func (r *Repository) scanTask(row *sql.Row) (*events.Task, error) {
 	task.Status = events.TaskStatus(statusStr)
 	task.AcceptRange = acceptRangeInt == 1
 	task.DeleteAfterUpload = deleteAfterUploadInt == 1
+	task.SkipAutoUpload = skipAutoUploadInt == 1
 	if headersStr.Valid && headersStr.String != "" {
 		var h map[string]string
 		if err := json.Unmarshal([]byte(headersStr.String), &h); err == nil {
@@ -393,7 +405,7 @@ func (r *Repository) scanTask(row *sql.Row) (*events.Task, error) {
 func (r *Repository) scanTaskRow(rows *sql.Rows) (*events.Task, error) {
 	var task events.Task
 	var engineStr, statusStr string
-	var acceptRangeInt, deleteAfterUploadInt int
+	var acceptRangeInt, deleteAfterUploadInt, skipAutoUploadInt int
 	var headersStr sql.NullString
 
 	err := rows.Scan(
@@ -401,7 +413,7 @@ func (r *Repository) scanTaskRow(rows *sql.Rows) (*events.Task, error) {
 		&task.Size, &task.Downloaded, &task.Uploaded, &statusStr,
 		&task.Progress, &task.SpeedDL, &task.SpeedUL, &task.ETA, &task.Error,
 		&task.Category, &task.InfoHash, &task.Magnet,
-		&task.PeersConnected, &task.PeersTotal, &task.Seeders, &task.Connections, &acceptRangeInt, &deleteAfterUploadInt,
+		&task.PeersConnected, &task.PeersTotal, &task.Seeders, &task.Connections, &acceptRangeInt, &deleteAfterUploadInt, &skipAutoUploadInt,
 		&headersStr, &task.CreatedAt, &task.UpdatedAt,
 	)
 	if err != nil {
@@ -412,6 +424,7 @@ func (r *Repository) scanTaskRow(rows *sql.Rows) (*events.Task, error) {
 	task.Status = events.TaskStatus(statusStr)
 	task.AcceptRange = acceptRangeInt == 1
 	task.DeleteAfterUpload = deleteAfterUploadInt == 1
+	task.SkipAutoUpload = skipAutoUploadInt == 1
 	if headersStr.Valid && headersStr.String != "" {
 		var h map[string]string
 		if err := json.Unmarshal([]byte(headersStr.String), &h); err == nil {

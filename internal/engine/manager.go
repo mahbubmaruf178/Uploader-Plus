@@ -8,6 +8,8 @@ import (
 
 	"uploaderplus/internal/bandwidth"
 	"uploaderplus/internal/config"
+	"uploaderplus/internal/crashguard"
+	cloudengine "uploaderplus/internal/engine/cloud"
 	httpengine "uploaderplus/internal/engine/http"
 	torrentengine "uploaderplus/internal/engine/torrent"
 	"uploaderplus/internal/events"
@@ -48,13 +50,21 @@ func NewDownloadManager(dataDir, dbPath string) (*DownloadManager, error) {
 	httpEng := httpengine.NewDownloader(repo, bus, limiter)
 	registry.Register(httpEng)
 
-	torrentEng, err := torrentengine.NewDownloader(dataDir, repo, bus, limiter)
-	if err != nil {
-		logger.Errorf("[Engine] NewDownloadManager: torrentengine.NewDownloader failed: %v", err)
-		repo.Close()
-		return nil, fmt.Errorf("failed to initialize torrent engine: %w", err)
+	cloudEng := cloudengine.NewDownloader(repo, bus)
+	registry.Register(cloudEng)
+
+	btEnabled := config.IsBitTorrentEnabled()
+	if btEnabled {
+		torrentEng, tErr := torrentengine.NewDownloader(dataDir, repo, bus, limiter)
+		if tErr != nil {
+			logger.Errorf("[Engine] NewDownloadManager: torrentengine.NewDownloader failed: %v", tErr)
+			repo.Close()
+			return nil, fmt.Errorf("failed to initialize torrent engine: %w", tErr)
+		}
+		registry.Register(torrentEng)
+	} else {
+		logger.Info("[Engine] BitTorrent engine disabled by configuration (EnableBitTorrent=false); skipping torrent client startup.")
 	}
-	registry.Register(torrentEng)
 
 	// Initialize scheduler with configured max active downloads (default: 5)
 	maxActiveDL := 5
@@ -62,6 +72,9 @@ func NewDownloadManager(dataDir, dbPath string) (*DownloadManager, error) {
 		maxActiveDL = appCfg.MaxActiveDownloads
 	}
 	sched := scheduler.NewScheduler(maxActiveDL, repo, bus, func(t events.EngineType) (events.Engine, error) {
+		if t == events.EngineTypeTorrent && !btEnabled {
+			return nil, fmt.Errorf("%w: BitTorrent engine is disabled (enable it in Settings -> BitTorrent Engine and restart)", events.ErrEngineDisabled)
+		}
 		return registry.Get(t)
 	})
 
@@ -69,21 +82,23 @@ func NewDownloadManager(dataDir, dbPath string) (*DownloadManager, error) {
 	rec := recovery.NewSubsystem(repo)
 
 	dm := &DownloadManager{
-		repo:          repo,
-		eventBus:      bus,
-		limiter:       limiter,
-		registry:      registry,
-		scheduler:     sched,
-		recovery:      rec,
-		dataDir:       dataDir,
-		activeTasks:   make(map[string]events.Task),
-		terminalTasks: make(map[string]time.Time),
+		repo:           repo,
+		eventBus:       bus,
+		limiter:        limiter,
+		registry:       registry,
+		scheduler:      sched,
+		recovery:       rec,
+		dataDir:        dataDir,
+		torrentEnabled: btEnabled,
+		activeTasks:    make(map[string]events.Task),
+		terminalTasks:  make(map[string]time.Time),
 	}
 
 	dm.registerActiveTaskTracker()
 
 	// Run startup recovery and automatically resume / start recovered and queued downloads in background
 	go func() {
+		defer crashguard.Recover("engine-startup-recovery")
 		if err := rec.RecoverOnStartup(); err != nil {
 			logger.Warnf("Recovery subsystem notice: %v", err)
 		}
@@ -91,6 +106,16 @@ func NewDownloadManager(dataDir, dbPath string) (*DownloadManager, error) {
 	}()
 
 	return dm, nil
+}
+
+// IsBitTorrentEnabled returns whether the BitTorrent engine was started for this runtime.
+func (m *DownloadManager) IsBitTorrentEnabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.torrentEnabled
 }
 
 // registerActiveTaskTracker maintains an in-memory map of active task snapshots updated
@@ -206,6 +231,13 @@ func (m *DownloadManager) StopEngines() {
 	if eng, err := m.registry.Get(events.EngineTypeHTTP); err == nil {
 		if hEng, ok := eng.(*httpengine.Downloader); ok {
 			hEng.Close()
+		}
+	}
+
+	// Close cloud engine if present
+	if eng, err := m.registry.Get(events.EngineTypeCloud); err == nil {
+		if cEng, ok := eng.(*cloudengine.Downloader); ok {
+			cEng.Close()
 		}
 	}
 

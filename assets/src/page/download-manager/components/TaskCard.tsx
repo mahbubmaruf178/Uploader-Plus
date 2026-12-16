@@ -69,13 +69,23 @@ export function TaskCard(props: TaskCardProps): JSX.Element {
               class={`px-2 py-0.5 rounded text-[9px] font-bold uppercase flex items-center gap-1 ${
                 props.task.engine === "TORRENT"
                   ? "bg-purple-500/15 text-purple-300 border border-purple-500/30"
-                  : "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                  : props.task.engine === "CLOUD"
+                    ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                    : "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
               }`}
             >
               <span class="inline-flex">
-                {props.task.engine === "TORRENT" ? Icons.magnet("w-3 h-3") : Icons.zap("w-3 h-3")}
+                {props.task.engine === "TORRENT"
+                  ? Icons.magnet("w-3 h-3")
+                  : props.task.engine === "CLOUD"
+                    ? Icons.cloud("w-3 h-3")
+                    : Icons.zap("w-3 h-3")}
               </span>
-              <span>{props.task.engine}</span>
+              <span>
+                {props.task.engine === "CLOUD"
+                  ? (props.task.headers?.["X-Cloud-Host"] || "CLOUD").toUpperCase()
+                  : props.task.engine}
+              </span>
             </span>
 
             <span class="px-2 py-0.5 rounded text-[9px] font-bold bg-slate-800/90 text-slate-300 border border-slate-700/70">

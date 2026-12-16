@@ -163,6 +163,16 @@ export const Icons: Record<string, IconFn> = {
   folderOpen: makeIcon(() => (
     <path d="m6 14 1.45-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5c0-1.1.9-2 2-2h3.93a2 2 0 0 1 1.66.9l.82 1.2a2 2 0 0 0 1.66.9H18a2 2 0 0 1 2 2v2" />
   )),
+  compare: makeIcon(() => (
+    <>
+      <rect x="3" y="4" width="7" height="16" rx="1.5" />
+      <rect x="14" y="4" width="7" height="16" rx="1.5" />
+      <path d="M10 9h4" />
+      <path d="m12.5 7.5 1.5 1.5-1.5 1.5" />
+      <path d="M14 15h-4" />
+      <path d="m11.5 13.5-1.5 1.5 1.5 1.5" />
+    </>
+  )),
   file: makeIcon(() => (
     <>
       <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />

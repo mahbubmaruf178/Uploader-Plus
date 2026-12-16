@@ -24,6 +24,7 @@ type Task struct {
 
 	// Post-upload options
 	DeleteAfterUpload bool `json:"deleteAfterUpload,omitempty"`
+	SkipAutoUpload    bool `json:"skipAutoUpload,omitempty"`
 
 	// HTTP specific options (Gopeed-style multi-connection & custom headers)
 	Connections int               `json:"connections,omitempty"`

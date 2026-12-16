@@ -42,17 +42,6 @@ export interface HostServiceItem {
   upload: HostAccount[];
 }
 
-export interface HostAccountQuota {
-  provider: string;
-  title: string;
-  supported: boolean;
-  used_bytes: number;
-  total_bytes: number;
-  free_bytes: number;
-  used_percent: number;
-  error?: string;
-}
-
 export interface HostToast {
   message: string;
   type: string;
@@ -81,8 +70,6 @@ const hostGroup = ws.group("host");
 
 // --- State Signals ---
 export const hostsSignal = signal<Record<string, HostServiceConfig> | null>(null);
-export const quotasSignal = signal<Record<string, HostAccountQuota>>({});
-export const quotasLoadingSignal = signal<boolean>(false);
 export const loadingSignal = signal<boolean>(true);
 export const searchQuerySignal = signal<string>("");
 export const categoryFilterSignal = signal<HostCategoryFilter>("all");
@@ -503,7 +490,6 @@ export const fetchHosts = async (): Promise<void> => {
     const res = await hostGroup.get("read", {});
     if (res && res.status === "ok") {
       hostsSignal.value = res.host;
-      void fetchHostQuotas(false);
     } else {
       showToast(res?.message || "Failed to load host configuration", "error");
     }
@@ -512,26 +498,6 @@ export const fetchHosts = async (): Promise<void> => {
     showToast("Error connecting to server", "error");
   } finally {
     loadingSignal.value = false;
-  }
-};
-
-export const fetchHostQuotas = async (force = false): Promise<void> => {
-  quotasLoadingSignal.value = true;
-  try {
-    const res = await hostGroup.get("quota", { force });
-    if (res && res.status === "ok" && Array.isArray(res.quotas)) {
-      const next: Record<string, HostAccountQuota> = { ...quotasSignal.value };
-      for (const q of res.quotas as HostAccountQuota[]) {
-        if (q && q.provider) {
-          next[`${q.provider}-${q.title}`] = q;
-        }
-      }
-      quotasSignal.value = next;
-    }
-  } catch (err) {
-    console.error("Failed to load cloud storage quotas:", err);
-  } finally {
-    quotasLoadingSignal.value = false;
   }
 };
 

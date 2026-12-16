@@ -10,6 +10,9 @@ import (
 
 // getTorrentEngine retrieves the active Torrent Downloader engine.
 func (m *DownloadManager) getTorrentEngine() (*torrentengine.Downloader, error) {
+	if !m.IsBitTorrentEnabled() {
+		return nil, fmt.Errorf("BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.")
+	}
 	eng, err := m.registry.Get(events.EngineTypeTorrent)
 	if err != nil {
 		logger.Errorf("[Engine] DownloadManager.getTorrentEngine: m.registry.Get failed: %v", err)

@@ -41,6 +41,9 @@ const HostManager = lazy(() =>
 const VideoFileManager = lazy(() =>
   import("@/page/video-file-manager/page").then((m) => ({ default: m.VideoFileManager }))
 );
+const FolderComparePage = lazy(() =>
+  import("@/page/folder-compare/page").then((m) => ({ default: m.FolderComparePage }))
+);
 const AutoMotionManager = lazy(() =>
   import("@/page/automotion-manager/page").then((m) => ({ default: m.AutoMotionManager }))
 );
@@ -234,6 +237,7 @@ const WrappedUpload = wrapRoute(UploadManagerPage, "/uploder");
 const WrappedFiles = wrapRoute(FileManager, "/files");
 const WrappedHost = wrapRoute(HostManager, "/host");
 const WrappedCloudFiles = wrapRoute(VideoFileManager, "/Cloud-files");
+const WrappedFolderCompare = wrapRoute(FolderComparePage, "/compare");
 const WrappedAutoMotion = wrapRoute(AutoMotionManager, "/automotion");
 const WrappedTaskRunner = wrapRoute(TaskRunnerPage, "/tasks");
 const WrappedSettings = wrapRoute(SettingsManager, "/settings");
@@ -249,6 +253,7 @@ export function App(): JSX.Element {
         <Route path="/files" component={WrappedFiles} />
         <Route path="/host" component={WrappedHost} />
         <Route path="/Cloud-files" component={WrappedCloudFiles} />
+        <Route path="/compare" component={WrappedFolderCompare} />
         <Route path="/automotion" component={WrappedAutoMotion} />
         <Route path="/tasks" component={WrappedTaskRunner} />
         <Route path="/settings" component={WrappedSettings} />

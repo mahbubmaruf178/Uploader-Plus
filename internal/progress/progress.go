@@ -7,12 +7,21 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
+	"uploaderplus/internal/bandwidth"
 	"uploaderplus/internal/config"
 
 	"uploaderplus/pkg/logger"
 )
+
+var globalUploadLimiter = bandwidth.NewLimiter()
+
+// SetGlobalUploadLimit sets the global upload speed ceiling in bytes/sec (0 = unlimited).
+func SetGlobalUploadLimit(bytesPerSec int64) {
+	globalUploadLimiter.SetGlobalLimits(0, bytesPerSec)
+}
 
 // HostProgressReader tracks and periodically reports upload or download stream progress.
 type HostProgressReader struct {
@@ -48,6 +57,9 @@ func New(hostName string, r io.Reader, total int64, fn config.HostUploadProgress
 func (p *HostProgressReader) Read(b []byte) (int, error) {
 	n, err := p.Reader.Read(b)
 	if n > 0 {
+		if !strings.HasSuffix(strings.ToLower(p.HostName), "download") {
+			_ = globalUploadLimiter.WaitUpload(context.Background(), "", n)
+		}
 		var (
 			shouldReport bool
 			cb           config.HostUploadProgressFunc

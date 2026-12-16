@@ -88,6 +88,7 @@ func InitHostRoutes(router *sockr.Router) {
 	router.On("host/upload-clear", handleHostUploadClear)
 	router.On("host/upload-list", handleHostUploadList)
 	router.On("upload/list", handleUnifiedUploadList)
+	router.On("upload/set-limits", handleUploadSetLimits)
 	router.On("upload/check-link", handleUploadCheckLink)
 	router.On("upload/check-links-batch", handleUploadCheckLinksBatch)
 }

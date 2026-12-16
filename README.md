@@ -4,12 +4,12 @@
 
 ![Version](https://img.shields.io/badge/Version-v1.0.0--beta-f59e0b?style=flat)
 ![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2563EB)
-![Hosts](https://img.shields.io/badge/Supported%20Hosts-20%20Cloud%20%26%20Video-10B981)
+![Hosts](https://img.shields.io/badge/Supported%20Hosts-51%20Cloud%20%26%20Video-10B981)
 ![License](https://img.shields.io/badge/License-MIT-6366F1)
 
-**Download faster. Copy between clouds. Auto-upload everywhere — all from one simple desktop & web app.**
+**Download via HTTP or torrents, upload to 50+ cloud storage and video hosting platforms with automated uploads, transfer and sync files between cloud services, and manage everything — all in one desktop and web app.**
 
-[Download](#-download--quick-start) • [What It Does](#-what-you-can-do) • [Supported Cloud & Video Hosts](#-supported-cloud--video-hosts) • [Supported Video Sites](#-supported-video-sites) • [Quick Guides](#-quick-guides) • [Thanks To](#-thanks-to)
+[Download](#-download--quick-start) • [System Requirements](#-system-requirements) • [What It Does](#-what-you-can-do) • [Supported Cloud & Video Hosts](#-supported-cloud--video-hosts) • [Supported Video Sites](#-supported-video-sites) • [Quick Guides](#-quick-guides) • [Thanks To](#-thanks-to)
 
 </div>
 
@@ -17,9 +17,9 @@
 
 ## ✨ What is Uploader Plus?
 
-**Uploader Plus** is an all-in-one desktop and web app that brings your **downloads**, **torrents**, **local files**, and **20 cloud & video accounts** together in one clean dashboard.
+**Uploader Plus** is an all-in-one portable desktop and web app that brings your **downloads**, **torrents**, **local files**, and **50+ cloud & video accounts** together in one place.
 
-No messy plugins, no monthly subscription, and no complicated setup — just download **one app file**, open it, and start downloading, syncing, and uploading right away.
+ open it, and start downloading, syncing, and uploading right away.
 
 ---
 
@@ -31,9 +31,10 @@ No messy plugins, no monthly subscription, and no complicated setup — just dow
 - **Built-In Torrent Client**: Add magnet links or `.torrent` files, pick which specific files inside a torrent to download, and monitor live speeds and peers.
 - **Cloud → PC Downloads**: Right-click any file in your connected cloud storage and download it at full multi-part speed with pause/resume.
 
-### ☁️ Manage & Copy Across 20 Clouds
+### ☁️ Manage & Copy Across 50+ Clouds
 - **One Place for All Your Accounts**: Browse, search, sort, rename, organize, and check remaining storage space across Google Drive, OneDrive, Dropbox, MEGA, TeraBox, PikPak, Proton Drive, pCloud, Cloudflare R2, Amazon S3, FTP, and video hosts.
 - **Copy & Move Between Clouds**: Copy or move files directly from one cloud account to another — no need to download to your PC first and re-upload.
+- **Visual Folder Comparison**: Compare any two folders side by side (**Local ↔ Cloud**, **Cloud ↔ Cloud**, or **Local ↔ Local**), spot missing, newer, or different files instantly, and copy (skip if exists), move, sync, rename, or delete in one click.
 - **Paste URL → Save Straight to Cloud**: Paste any direct file or video stream link and send it straight into your Google Drive, OneDrive, Dropbox, R2, or S3 without using your PC or VPS disk space.
 - **Folder Copy & Sync + Cloud Task Runner *(Beta)***: Copy or mirror entire cloud folders with a safe dry-run preview first, or save a recurring folder watcher in **Task Runner** to automatically sync newly added files.
 
@@ -42,14 +43,6 @@ No messy plugins, no monthly subscription, and no complicated setup — just dow
 - **Automatic Backup Failover**: If an account runs out of space or hits a rate limit, Uploader Plus can automatically switch to your backup account or host.
 - **Optional Auto-Cleanup**: Free up local disk space automatically — files are only removed after *every* chosen upload succeeds.
 
-### 🎛️ Designed for Everyday Comfort
-- **Speed Limits & Schedules**: Limit download/upload speeds anytime, or set a schedule (e.g., full speed overnight, slower during work hours).
-- **Dark & Light Mode**: Switch themes in one click from the sidebar.
-- **System Tray & Auto-Start**: Minimize to your system tray, start automatically when your PC boots, and check for updates with one click.
-- **Access From Any Device**: Use it privately on your PC, or turn on LAN / remote access to control your downloads from your phone, tablet, or server.
-- **100% Private & Local**: Runs completely on your own computer or VPS — your accounts, links, and files stay under your control with optional password protection.
-
----
 
 ## 📥 Download & Quick Start
 
@@ -68,32 +61,24 @@ Grab the latest ready-to-use app from the **[Releases Page](https://github.com/m
 
 ---
 
+## 💻 System Requirements
+
+- **OS**: Windows 10/11 (`64-bit`, `ARM64`, `32-bit` — uses built-in WebView2), Linux Desktop (GTK 4 & WebKitGTK 6.0), or any Linux VPS (headless, no GUI required)
+- **CPU**: 1+ core *(2+ cores recommended)*
+- **RAM**: 512 MB *(256 MB headless VPS; 1 GB+ recommended)*
+- **Storage**: ~100 MB for the app + space for downloads
+- **Extras**: None required — single standalone app *(optional `yt-dlp` for extra video sites)*
+
+---
+
 ## 🌐 Supported Cloud & Video Hosts
 
-Connect as many accounts as you want in **Host Manager**:
+Connect unlimited accounts in **Host Manager** across all **51 supported providers**:
 
-| Provider | Category | What You Can Do |
-| :--- | :--- | :--- |
-| **Google Drive** | Cloud Storage | 1-click sign-in, browse folders, copy/sync, large file uploads |
-| **Microsoft OneDrive** | Cloud Storage | 1-click sign-in, browse folders, copy/sync, large file uploads |
-| **Dropbox** | Cloud Storage | 1-click sign-in, browse folders, copy/sync, large file uploads |
-| **MEGA** | Encrypted Cloud | End-to-end encrypted cloud storage & folder browsing |
-| **pCloud** | Cloud Storage | 1-click sign-in or login, multi-region uploads & direct links |
-| **PikPak** | Cloud Storage | Fast direct upload, deduplication & folder browsing |
-| **PikPak Share** | Cloud Storage | Browse & copy public or password-protected PikPak shares |
-| **Proton Drive** | Encrypted Cloud | Privacy-focused encrypted uploads & folder browsing |
-| **TeraBox** | Cloud Storage | Large cloud uploads & remote file management |
-| **Cloudflare R2** | Object Storage | Fast multipart uploads with zero egress fees |
-| **Amazon S3** | Object Storage | Works with AWS S3 and S3-compatible storage providers |
-| **Storj** | Cloud Storage | Decentralized S3-compatible cloud storage |
-| **FTP / FTPS** | Network Storage | Upload & browse standard FTP or secure FTPS servers |
-| **Akamai NetStorage** | CDN Storage | Direct CDN asset uploads |
-| **Cloudinary** | Media Hosting | Upload & organize images and videos |
-| **Doodstream** | Video Hosting | Direct video upload, folder management & watch links |
-| **Streamtape** | Video Hosting | Direct video upload, remote folders & embed links |
-| **LuluStream** | Video Hosting | Direct & FTP video upload with remote file manager |
-| **MixDrop** | Video Hosting | Direct video upload & folder organization |
-| **VOE (voe.sx)** | Video Hosting | Direct video upload & remote file management |
+- **Cloud Drives (10)**: Google Drive, Microsoft OneDrive, Dropbox, Proton Drive, Telegram Cloud, MEGA, pCloud, PikPak, PikPak Share, TeraBox
+- **S3-Compatible Object Storage (33)**: Amazon S3, Cloudflare R2, Wasabi, MinIO, DigitalOcean Spaces, Google Cloud Storage S3, Storj, IDrive e2, Scaleway, Linode, Huawei OBS, Alibaba Cloud OSS, Tencent Cloud COS, IBM COS, Synology C2, Seagate Lyve, IONOS, StackPath, Ceph, Arvan, Selectel, Outscale, Magalu, Leviia, Liara, RackCorp, SeaweedFS, DreamHost, Petabox, China Mobile, Qiniu, Custom S3 Server, Other S3 Compatible
+- **Video Hosts (5)**: Doodstream, Streamtape, VOE (voe.sx), LuluStream, MixDrop
+- **FTP & CDN (3)**: FTP / FTPS, Akamai NetStorage, Cloudinary
 
 ---
 
@@ -145,8 +130,9 @@ Just paste a video link into **Download Manager → Add Download** and pick your
 3. For **Google Drive, OneDrive, Dropbox, or pCloud**, click the sign-in button to connect in your browser. For other services, paste your API key or login details and click **Save**.
 4. You can add multiple accounts for the same provider and check remaining storage quota right on each card.
 
-### 2. Copy Files or Sync Folders Between Clouds
+### 2. Copy Files, Compare Folders & Sync Between Clouds
 - **Single file**: Open **Cloud Files**, right-click any file, choose **Copy** or **Cut**, open your destination cloud folder, and click **Paste**.
+- **Compare folders side by side**: Open **Folder Compare** from the sidebar (or click **⇄ Compare Folders** inside **Cloud Files**), pick any Local or Cloud folder on each pane, filter by **Left Only / Right Only / Different / Identical**, and run one-click **Copy (Skip if Exists)**, **Move**, or **Recursive Folder Sync**.
 - **Entire folder (1-time)**: Right-click any cloud folder → **Folder Copy / Sync**, choose **Copy**, **Sync (Mirror)**, or **Move**, click **Dry-Run Preview** to check what will transfer, then click **Run**.
 - **Auto-watch a folder *(Beta)***: Open **Task Runner** (or click **+ Save to Task Runner** inside the Folder Sync popup) to automatically check a cloud folder on a schedule and copy newly added files.
 - **Direct URL → Cloud**: In **Cloud Files**, click **URL → Cloud** to stream a download link straight into your current cloud folder without using local disk space.

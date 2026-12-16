@@ -35,6 +35,14 @@ export const NavIcons = {
       <path d="m15 16-3 3-3-3" />
     </svg>
   ),
+  compare: (): JSX.Element => (
+    <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="7" height="16" rx="1.5" />
+      <rect x="14" y="4" width="7" height="16" rx="1.5" />
+      <path d="M10 9h4" />
+      <path d="M14 15h-4" />
+    </svg>
+  ),
   automotion: (): JSX.Element => (
     <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -89,6 +97,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { href: "/uploder", label: "Upload Manager", shortLabel: "Uploads", icon: NavIcons.upload },
       { href: "/files", label: "Local Files", shortLabel: "Files", icon: NavIcons.files },
       { href: "/Cloud-files", label: "Cloud Files", shortLabel: "Cloud", icon: NavIcons.videoFiles },
+      { href: "/compare", label: "Folder Compare", shortLabel: "Compare", icon: NavIcons.compare },
     ],
   },
   {

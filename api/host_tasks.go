@@ -16,34 +16,40 @@ import (
 	"uploaderplus/internal/cache"
 	"uploaderplus/internal/config"
 	copy2 "uploaderplus/internal/copy"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/internal/engine"
 	"uploaderplus/internal/filemanager"
 	"uploaderplus/internal/host_regiester"
 	"uploaderplus/internal/notifications"
+	"uploaderplus/internal/progress"
 	"uploaderplus/internal/uploadqueue"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
 
 type HostUploadTask struct {
-	mu           sync.RWMutex
-	ID           string             `json:"id"`
-	Hostname     string             `json:"hostname"`
-	AccountTitle string             `json:"accountTitle,omitempty"`
-	Name         string             `json:"name"`
-	FilePath     string             `json:"filePath"`
-	FolderID     string             `json:"folderID,omitempty"`
-	Status       string             `json:"status"` // "QUEUED", "UPLOADING", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"
-	Uploaded     int64              `json:"uploaded"`
-	Total        int64              `json:"total"`
-	Speed        float64            `json:"speed"`
-	Percent      float64            `json:"percent"`
-	Result       any                `json:"result,omitempty"`
-	Error        string             `json:"error,omitempty"`
-	CreatedAt    time.Time          `json:"createdAt"`
-	UpdatedAt    time.Time          `json:"updatedAt"`
-	Ctx          context.Context    `json:"-"`
-	Cancel       context.CancelFunc `json:"-"`
+	mu            sync.RWMutex
+	ID            string             `json:"id"`
+	Hostname      string             `json:"hostname"`
+	AccountTitle  string             `json:"accountTitle,omitempty"`
+	Name          string             `json:"name"`
+	FilePath      string             `json:"filePath"`
+	FolderID      string             `json:"folderID,omitempty"`
+	FolderName    string             `json:"folderName,omitempty"`
+	SrcHostname   string             `json:"srcHostname,omitempty"`
+	SrcTitle      string             `json:"srcTitle,omitempty"`
+	SrcFolderName string             `json:"srcFolderName,omitempty"`
+	Status        string             `json:"status"` // "QUEUED", "UPLOADING", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"
+	Uploaded      int64              `json:"uploaded"`
+	Total         int64              `json:"total"`
+	Speed         float64            `json:"speed"`
+	Percent       float64            `json:"percent"`
+	Result        any                `json:"result,omitempty"`
+	Error         string             `json:"error,omitempty"`
+	CreatedAt     time.Time          `json:"createdAt"`
+	UpdatedAt     time.Time          `json:"updatedAt"`
+	Ctx           context.Context    `json:"-"`
+	Cancel        context.CancelFunc `json:"-"`
 }
 
 func (t *HostUploadTask) StatusAndSpeed() (string, float64) {
@@ -140,21 +146,25 @@ func (t *HostUploadTask) SnapshotPtr() *HostUploadTask {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return &HostUploadTask{
-		ID:           t.ID,
-		Hostname:     t.Hostname,
-		AccountTitle: t.AccountTitle,
-		Name:         t.Name,
-		FilePath:     t.FilePath,
-		FolderID:     t.FolderID,
-		Status:       t.Status,
-		Uploaded:     t.Uploaded,
-		Total:        t.Total,
-		Speed:        t.Speed,
-		Percent:      t.Percent,
-		Result:       t.Result,
-		Error:        t.Error,
-		CreatedAt:    t.CreatedAt,
-		UpdatedAt:    t.UpdatedAt,
+		ID:            t.ID,
+		Hostname:      t.Hostname,
+		AccountTitle:  t.AccountTitle,
+		Name:          t.Name,
+		FilePath:      t.FilePath,
+		FolderID:      t.FolderID,
+		FolderName:    t.FolderName,
+		SrcHostname:   t.SrcHostname,
+		SrcTitle:      t.SrcTitle,
+		SrcFolderName: t.SrcFolderName,
+		Status:        t.Status,
+		Uploaded:      t.Uploaded,
+		Total:         t.Total,
+		Speed:         t.Speed,
+		Percent:       t.Percent,
+		Result:        t.Result,
+		Error:         t.Error,
+		CreatedAt:     t.CreatedAt,
+		UpdatedAt:     t.UpdatedAt,
 	}
 }
 
@@ -221,6 +231,7 @@ func pruneFinishedHostUploads() {
 
 type uploadProgressItem struct {
 	ID       string  `json:"id"`
+	Status   string  `json:"status,omitempty"`
 	Uploaded int64   `json:"uploaded"`
 	Total    int64   `json:"total"`
 	Percent  float64 `json:"percent"`
@@ -282,6 +293,7 @@ func broadcastUploadTaskProgressThrottled(minInterval time.Duration) {
 				}
 				items = append(items, uploadProgressItem{
 					ID:       t.ID,
+					Status:   status,
 					Uploaded: uploaded,
 					Total:    total,
 					Percent:  percent,
@@ -317,6 +329,7 @@ func broadcastUploadTaskProgressThrottled(minInterval time.Duration) {
 			}
 			items = append(items, uploadProgressItem{
 				ID:       t.ID,
+				Status:   "UPLOADING",
 				Uploaded: t.Uploaded,
 				Total:    t.Total,
 				Percent:  t.Percent,
@@ -762,6 +775,55 @@ func handleHostUploadClear(c *sockr.Ctx) {
 	broadcastUploadTaskProgressThrottled(0)
 }
 
+func handleUploadSetLimits(c *sockr.Ctx) {
+	appCfg, err := config.GetAppConfig()
+	if err != nil || appCfg == nil {
+		def := config.GetDefaultAppConfig()
+		appCfg = &def
+	}
+
+	if _, hasKey := c.Payload.Data["uploadLimit"]; hasKey {
+		if ulLimit := sockr.PayloadInt64(c.Payload, "uploadLimit"); ulLimit >= 0 {
+			appCfg.GlobalUploadLimit = ulLimit
+		}
+	}
+	if maxActiveUL := int(sockr.PayloadInt64(c.Payload, "maxActiveUploads")); maxActiveUL > 0 {
+		if maxActiveUL > 50 {
+			maxActiveUL = 50
+		}
+		appCfg.MaxActiveUploads = maxActiveUL
+	}
+
+	config.EnsureAppDefaults(appCfg)
+	if err := config.SaveAppConfig(appCfg); err != nil {
+		logger.Errorf("[Upload] handleUploadSetLimits: config.SaveAppConfig failed: %v", err)
+		c.Write(sockr.Msg{
+			"status":  "error",
+			"message": fmt.Sprintf("failed to save upload limits: %v", err),
+		})
+		return
+	}
+
+	progress.SetGlobalUploadLimit(appCfg.GlobalUploadLimit)
+	if engine.Instance != nil {
+		engine.Instance.SetGlobalLimits(appCfg.GlobalDownloadLimit, appCfg.GlobalUploadLimit)
+	}
+	if automotion.Instance != nil {
+		automotion.Instance.SetMaxActiveUploads(appCfg.MaxActiveUploads)
+	}
+	uploadqueue.Global.SetLimit(appCfg.MaxActiveUploads)
+
+	logger.Infof("[Upload] Updated upload limits: GlobalUploadLimit=%d B/s, MaxActiveUploads=%d",
+		appCfg.GlobalUploadLimit, appCfg.MaxActiveUploads)
+
+	c.Write(sockr.Msg{
+		"status":           "ok",
+		"message":          "Upload limits updated",
+		"uploadLimit":      appCfg.GlobalUploadLimit,
+		"maxActiveUploads": appCfg.MaxActiveUploads,
+	})
+}
+
 func handleHostUploadCancel(c *sockr.Ctx) {
 	uploadID := sockr.PayloadAs[string](c.Payload, "upload_id")
 	if uploadID == "" {
@@ -808,11 +870,20 @@ func handleHostUploadCancel(c *sockr.Ctx) {
 	c.Write(sockr.Msg{"status": "error", "message": "upload task not found or already finished"})
 }
 
+func localParentFolderName(p string) string {
+	dir := filepath.Base(filepath.Dir(strings.TrimSpace(p)))
+	if dir == "" || dir == "." || dir == "/" || dir == `\` {
+		return ""
+	}
+	return dir
+}
+
 func handleHostUpload(c *sockr.Ctx) {
 	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
 	title := sockr.PayloadAs[string](c.Payload, "title")
 	filePath := sockr.PayloadAs[string](c.Payload, "file_path")
 	folderID := sockr.PayloadAs[string](c.Payload, "folder_id")
+	folderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "folder_name"))
 	uploadID := sockr.PayloadAs[string](c.Payload, "upload_id")
 
 	if uploadID == "" {
@@ -849,37 +920,46 @@ func handleHostUpload(c *sockr.Ctx) {
 		return
 	}
 
+	srcFolderName := localParentFolderName(filePath)
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
 
 	task := &HostUploadTask{
-		ID:           uploadID,
-		Hostname:     hostname,
-		AccountTitle: title,
-		Name:         filepath.Base(filePath),
-		FilePath:     filePath,
-		FolderID:     folderID,
-		Status:       "QUEUED",
-		Total:        stat.Size(),
-		CreatedAt:    now,
-		UpdatedAt:    now,
-		Ctx:          ctx,
-		Cancel:       cancel,
+		ID:            uploadID,
+		Hostname:      hostname,
+		AccountTitle:  title,
+		Name:          filepath.Base(filePath),
+		FilePath:      filePath,
+		FolderID:      folderID,
+		FolderName:    folderName,
+		SrcHostname:   "local",
+		SrcFolderName: srcFolderName,
+		Status:        "QUEUED",
+		Total:         stat.Size(),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+		Ctx:           ctx,
+		Cancel:        cancel,
 	}
 	activeUploads.Store(uploadID, task)
 	saveHostUploadTask(task)
 
 	c.Write(sockr.Msg{"status": "ok", "message": "Upload queued", "upload_id": uploadID, "status_name": "QUEUED"})
 	broadcastHostEvent("host/upload-progress", sockr.Msg{
-		"event":     "host/upload-progress",
-		"upload_id": uploadID,
-		"hostname":  hostname,
-		"filePath":  filePath,
-		"status":    "QUEUED",
-		"uploaded":  0,
-		"total":     stat.Size(),
-		"speed":     0,
-		"percent":   0,
+		"event":           "host/upload-progress",
+		"upload_id":       uploadID,
+		"hostname":        hostname,
+		"account_title":   title,
+		"folder_id":       folderID,
+		"folder_name":     folderName,
+		"src_hostname":    "local",
+		"src_folder_name": srcFolderName,
+		"filePath":        filePath,
+		"status":          "QUEUED",
+		"uploaded":        0,
+		"total":           stat.Size(),
+		"speed":           0,
+		"percent":         0,
 	})
 	broadcastUploadTaskProgressThrottled(0)
 
@@ -887,6 +967,7 @@ func handleHostUpload(c *sockr.Ctx) {
 }
 
 func executeHostUpload(task *HostUploadTask) {
+	defer crashguard.Recover("host-upload")
 	if task == nil {
 		return
 	}
@@ -957,16 +1038,33 @@ func executeHostUpload(task *HostUploadTask) {
 	queuedPercent := task.Percent
 	task.mu.Unlock()
 	saveHostUploadTask(task)
+	task.mu.RLock()
+	folderName := task.FolderName
+	srcHostname := task.SrcHostname
+	srcFolderName := task.SrcFolderName
+	if srcHostname == "" {
+		srcHostname = "local"
+	}
+	if srcFolderName == "" && srcHostname == "local" {
+		srcFolderName = localParentFolderName(filePath)
+	}
+	task.mu.RUnlock()
+
 	broadcastHostEvent("host/upload-progress", sockr.Msg{
-		"event":     "host/upload-progress",
-		"upload_id": uploadID,
-		"hostname":  hostname,
-		"filePath":  filePath,
-		"status":    "QUEUED",
-		"uploaded":  queuedUploaded,
-		"total":     queuedTotal,
-		"speed":     0,
-		"percent":   queuedPercent,
+		"event":           "host/upload-progress",
+		"upload_id":       uploadID,
+		"hostname":        hostname,
+		"account_title":   title,
+		"folder_id":       folderID,
+		"folder_name":     folderName,
+		"src_hostname":    srcHostname,
+		"src_folder_name": srcFolderName,
+		"filePath":        filePath,
+		"status":          "QUEUED",
+		"uploaded":        queuedUploaded,
+		"total":           queuedTotal,
+		"speed":           0,
+		"percent":         queuedPercent,
 	})
 
 	if err := uploadqueue.Global.Acquire(ctx); err != nil {
@@ -1013,15 +1111,20 @@ func executeHostUpload(task *HostUploadTask) {
 		"size":      curTotal,
 	})
 	broadcastHostEvent("host/upload-progress", sockr.Msg{
-		"event":     "host/upload-progress",
-		"upload_id": uploadID,
-		"hostname":  hostname,
-		"filePath":  filePath,
-		"status":    "UPLOADING",
-		"uploaded":  curUploaded,
-		"total":     curTotal,
-		"speed":     0,
-		"percent":   curPercent,
+		"event":           "host/upload-progress",
+		"upload_id":       uploadID,
+		"hostname":        hostname,
+		"account_title":   title,
+		"folder_id":       folderID,
+		"folder_name":     folderName,
+		"src_hostname":    srcHostname,
+		"src_folder_name": srcFolderName,
+		"filePath":        filePath,
+		"status":          "UPLOADING",
+		"uploaded":        curUploaded,
+		"total":           curTotal,
+		"speed":           0,
+		"percent":         curPercent,
 	})
 	broadcastUploadTaskProgressThrottled(0)
 
@@ -1038,14 +1141,21 @@ func executeHostUpload(task *HostUploadTask) {
 		lastBroadcast = now
 
 		broadcastHostEvent("host/upload-progress", sockr.Msg{
-			"event":     "host/upload-progress",
-			"upload_id": uploadID,
-			"hostname":  hostname,
-			"filePath":  filePath,
-			"uploaded":  uploaded,
-			"total":     total,
-			"speed":     speed,
-			"percent":   percent,
+			"event":           "host/upload-progress",
+			"upload_id":       uploadID,
+			"hostname":        hostname,
+			"account_title":   title,
+			"folder_id":       folderID,
+			"folder_name":     folderName,
+			"src_hostname":    srcHostname,
+			"src_folder_name": srcFolderName,
+			"filePath":        filePath,
+			"file_name":       fileName,
+			"status":          "UPLOADING",
+			"uploaded":        uploaded,
+			"total":           total,
+			"speed":           speed,
+			"percent":         percent,
 		})
 	}
 

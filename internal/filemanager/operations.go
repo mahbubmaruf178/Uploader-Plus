@@ -217,3 +217,127 @@ func (s *Service) ReadFile(path string) (string, error) {
 
 	return string(data), nil
 }
+
+// CopyOrMove copies or moves a file or folder between two jailed directories.
+// When skipIfExists is true and the target file already exists, it returns (true, nil).
+func (s *Service) CopyOrMove(srcDir, name, dstDir string, move, skipIfExists bool) (bool, error) {
+	safeName, err := validateEntryName(name)
+	if err != nil {
+		return false, fmt.Errorf("invalid entry name: %w", err)
+	}
+
+	jailedSrcDir, err := s.resolveAndValidateJail(srcDir)
+	if err != nil {
+		return false, err
+	}
+	jailedDstDir, err := s.resolveAndValidateJail(dstDir)
+	if err != nil {
+		return false, err
+	}
+
+	srcPath, err := s.resolveAndValidateJail(filepath.Join(jailedSrcDir, safeName))
+	if err != nil {
+		return false, err
+	}
+	dstPath, err := s.resolveAndValidateJail(filepath.Join(jailedDstDir, safeName))
+	if err != nil {
+		return false, err
+	}
+
+	if strings.EqualFold(srcPath, dstPath) {
+		return true, nil
+	}
+	srcInfo, err := os.Stat(srcPath)
+	if err != nil {
+		return false, fmt.Errorf("source not found: %w", err)
+	}
+	if srcInfo.IsDir() {
+		rel, relErr := filepath.Rel(srcPath, dstPath)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return false, fmt.Errorf("cannot copy or move a folder into itself")
+		}
+	}
+
+	if err := os.MkdirAll(jailedDstDir, 0755); err != nil {
+		return false, fmt.Errorf("failed to create destination folder: %w", err)
+	}
+
+	if !srcInfo.IsDir() {
+		if _, statErr := os.Stat(dstPath); statErr == nil && skipIfExists {
+			return true, nil
+		}
+		if move {
+			if err := os.Rename(srcPath, dstPath); err == nil {
+				return false, nil
+			}
+		}
+		if err := copySingleFile(srcPath, dstPath, srcInfo.Mode()); err != nil {
+			return false, err
+		}
+		if move {
+			_ = os.Remove(srcPath)
+		}
+		return false, nil
+	}
+
+	// Recursive directory copy/move
+	if move && !skipIfExists {
+		if _, statErr := os.Stat(dstPath); os.IsNotExist(statErr) {
+			if err := os.Rename(srcPath, dstPath); err == nil {
+				return false, nil
+			}
+		}
+	}
+	if err := copyDirRecursive(srcPath, dstPath, skipIfExists); err != nil {
+		return false, err
+	}
+	if move {
+		if err := os.RemoveAll(srcPath); err != nil {
+			return false, fmt.Errorf("copied folder but failed to remove source: %w", err)
+		}
+	}
+	return false, nil
+}
+
+func copySingleFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("failed to open source file: %w", err)
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode.Perm())
+	if err != nil {
+		return fmt.Errorf("failed to create destination file: %w", err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return fmt.Errorf("failed to copy file data: %w", err)
+	}
+	if err := out.Close(); err != nil {
+		return fmt.Errorf("failed to finalize destination file: %w", err)
+	}
+	return nil
+}
+
+func copyDirRecursive(srcDir, dstDir string, skipIfExists bool) error {
+	return filepath.Walk(srcDir, func(curPath string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcDir, curPath)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dstDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		if skipIfExists {
+			if _, statErr := os.Stat(target); statErr == nil {
+				return nil
+			}
+		}
+		return copySingleFile(curPath, target, info.Mode())
+	})
+}

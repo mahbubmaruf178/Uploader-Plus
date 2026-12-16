@@ -92,7 +92,19 @@ func StartBackend(opts Options) (*Runtime, error) {
 	}
 
 	addr := opts.ListenAddr()
-	ln, err := net.Listen("tcp", addr)
+	var (
+		ln  net.Listener
+		err error
+	)
+	for attempt := 0; attempt < 12; attempt++ {
+		ln, err = net.Listen("tcp", addr)
+		if err == nil {
+			break
+		}
+		if attempt < 11 {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 	}

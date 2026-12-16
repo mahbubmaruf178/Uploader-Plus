@@ -71,7 +71,19 @@ func getOrInitSyncRunner() *syncrunner.Runner {
 			}
 
 			uploadID := fmt.Sprintf("runner_%d_%s", time.Now().UnixNano(), folderLabel)
-			virtualPath := fmt.Sprintf("[Task Runner: %s -> %s] %s/", req.SrcHostname, req.DstHostname, folderLabel)
+			srcLabel := req.SrcHostname
+			if req.SrcTitle != "" && !strings.EqualFold(req.SrcTitle, req.SrcHostname) {
+				srcLabel = fmt.Sprintf("%s (%s)", req.SrcHostname, req.SrcTitle)
+			}
+			dstLabel := req.DstHostname
+			if req.DstTitle != "" && !strings.EqualFold(req.DstTitle, req.DstHostname) {
+				dstLabel = fmt.Sprintf("%s (%s)", req.DstHostname, req.DstTitle)
+			}
+			dstFolderDisplay := strings.TrimSpace(req.DstFolderID)
+			if dstFolderDisplay == "" {
+				dstFolderDisplay = "Root"
+			}
+			virtualPath := fmt.Sprintf("[Task Runner] %s / %s ➔ %s / %s", srcLabel, folderLabel, dstLabel, dstFolderDisplay)
 			var uploadTask *HostUploadTask
 			var lastHostEmit time.Time
 
@@ -90,35 +102,42 @@ func getOrInitSyncRunner() *syncrunner.Runner {
 				}
 				now := time.Now()
 				uploadTask = &HostUploadTask{
-					ID:           uploadID,
-					Hostname:     req.DstHostname,
-					AccountTitle: req.DstTitle,
-					Name:         fmt.Sprintf("%s (Task Runner)", folderLabel),
-					FilePath:     virtualPath,
-					FolderID:     req.DstFolderID,
-					Status:       "UPLOADING",
-					CreatedAt:    now,
-					UpdatedAt:    now,
-					Ctx:          runCtx,
-					Cancel:       runCancel,
+					ID:            uploadID,
+					Hostname:      req.DstHostname,
+					AccountTitle:  req.DstTitle,
+					Name:          fmt.Sprintf("%s (Task Runner)", folderLabel),
+					FilePath:      virtualPath,
+					FolderID:      req.DstFolderID,
+					SrcHostname:   req.SrcHostname,
+					SrcTitle:      req.SrcTitle,
+					SrcFolderName: folderLabel,
+					Status:        "UPLOADING",
+					CreatedAt:     now,
+					UpdatedAt:     now,
+					Ctx:           runCtx,
+					Cancel:        runCancel,
 				}
 				uploadTask.UpdateProgress(p.BytesTransferred, p.TotalBytes, p.SpeedBps, p.Percent)
 				activeUploads.Store(uploadID, uploadTask)
 				saveHostUploadTask(uploadTask)
 
 				broadcastHostEvent("host/upload-progress", sockr.Msg{
-					"event":         "host/upload-progress",
-					"upload_id":     uploadID,
-					"hostname":      req.DstHostname,
-					"account_title": req.DstTitle,
-					"filePath":      virtualPath,
-					"file_name":     uploadTask.Name,
-					"uploaded":      p.BytesTransferred,
-					"total":         p.TotalBytes,
-					"speed":         p.SpeedBps,
-					"percent":       p.Percent,
-					"status":        "UPLOADING",
-					"createdAt":     uploadTask.CreatedAt.Format(time.RFC3339),
+					"event":           "host/upload-progress",
+					"upload_id":       uploadID,
+					"hostname":        req.DstHostname,
+					"account_title":   req.DstTitle,
+					"folder_id":       req.DstFolderID,
+					"src_hostname":    req.SrcHostname,
+					"src_title":       req.SrcTitle,
+					"src_folder_name": folderLabel,
+					"filePath":        virtualPath,
+					"file_name":       uploadTask.Name,
+					"uploaded":        p.BytesTransferred,
+					"total":           p.TotalBytes,
+					"speed":           p.SpeedBps,
+					"percent":         p.Percent,
+					"status":          "UPLOADING",
+					"createdAt":       uploadTask.CreatedAt.Format(time.RFC3339),
 				})
 				broadcastUploadTaskProgressThrottled(0)
 				lastHostEmit = now
@@ -142,17 +161,21 @@ func getOrInitSyncRunner() *syncrunner.Runner {
 				lastHostEmit = now
 
 				broadcastHostEvent("host/upload-progress", sockr.Msg{
-					"event":         "host/upload-progress",
-					"upload_id":     uploadID,
-					"hostname":      req.DstHostname,
-					"account_title": req.DstTitle,
-					"filePath":      virtualPath,
-					"file_name":     fmt.Sprintf("%s (%d/%d files · %s)", folderLabel, p.CompletedFiles+p.UpdatedFiles+p.SkippedFiles, p.TotalFiles, p.Phase),
-					"uploaded":      p.BytesTransferred,
-					"total":         p.TotalBytes,
-					"speed":         p.SpeedBps,
-					"percent":       p.Percent,
-					"status":        "UPLOADING",
+					"event":           "host/upload-progress",
+					"upload_id":       uploadID,
+					"hostname":        req.DstHostname,
+					"account_title":   req.DstTitle,
+					"folder_id":       req.DstFolderID,
+					"src_hostname":    req.SrcHostname,
+					"src_title":       req.SrcTitle,
+					"src_folder_name": folderLabel,
+					"filePath":        virtualPath,
+					"file_name":       fmt.Sprintf("%s (%d/%d files · %s)", folderLabel, p.CompletedFiles+p.UpdatedFiles+p.SkippedFiles, p.TotalFiles, p.Phase),
+					"uploaded":        p.BytesTransferred,
+					"total":           p.TotalBytes,
+					"speed":           p.SpeedBps,
+					"percent":         p.Percent,
+					"status":          "UPLOADING",
 				})
 				broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
 			})

@@ -1,6 +1,15 @@
 import { For, Show, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
-import { draftSettingsSignal, updateDraftField } from "../signals";
+import {
+  draftSettingsSignal,
+  settingsSignal,
+  updateDraftField,
+  isDirtySignal,
+  runtimeBitTorrentEnabledSignal,
+  restartRequiredSignal,
+  restartingAppSignal,
+  restartApplication,
+} from "../signals";
 import { POPULAR_TRACKERS, SettingMeta } from "../helpers";
 
 const PEER_PRESETS = [30, 50, 80, 120, 200, 300];
@@ -33,24 +42,94 @@ export default function TorrentEngineSettings(): JSX.Element {
                   BitTorrent Engine Configuration
                 </h2>
                 <p class="text-xs text-slate-400 mt-0.5">
-                  P2P protocol settings, DHT/uTP/PEX discovery, peer concurrency, and tracker
-                  management
+                  Enable or disable the BitTorrent client, P2P protocols, peer limits, and trackers
                 </p>
               </div>
             </div>
-            <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-indigo-500/10 text-indigo-400 border border-indigo-500/25 shrink-0 hidden sm:inline-block">
-              anacrolix/torrent Engine
-            </span>
+            <div class="flex items-center gap-2 shrink-0">
+              <span
+                class={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wider border ${
+                  runtimeBitTorrentEnabledSignal.value
+                    ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/25"
+                    : "bg-slate-800/80 text-slate-400 border-slate-700/80"
+                }`}
+              >
+                {runtimeBitTorrentEnabledSignal.value ? "Engine Active" : "Engine Off"}
+              </span>
+            </div>
           </div>
 
-          {/* Restart Required Notice */}
-          <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex items-center gap-2.5">
-            <span class="shrink-0 text-amber-400">{Icons.alert("w-4 h-4")}</span>
-            <span>BitTorrent engine changes take effect after restarting the app.</span>
+          {/* Master BitTorrent Engine ON/OFF Toggle */}
+          <div class="bg-slate-900/70 border border-slate-800/90 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="space-y-1">
+              <div class="flex items-center gap-2 flex-wrap">
+                <label class="font-bold text-slate-100 text-xs sm:text-sm">
+                  Enable BitTorrent Engine
+                </label>
+                <SettingMeta
+                  tomlKey="EnableBitTorrent"
+                  def="true"
+                  range="true | false"
+                  note="Takes effect on restart"
+                />
+              </div>
+              <p class="text-[11px] text-slate-400 leading-relaxed">
+                Turn OFF if you only use HTTP/Video downloads and Cloud uploads. Disabling stops
+                P2P sockets, DHT/peer background traffic, and lowers idle RAM usage.
+              </p>
+            </div>
+            <label class="relative inline-flex items-center cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={draft().EnableBitTorrent !== false}
+                onChange={(e) => updateDraftField("EnableBitTorrent", e.currentTarget.checked)}
+                class="sr-only peer"
+              />
+              <div class="w-12 h-6 bg-slate-800 rounded-full peer peer-checked:after:translate-x-6 peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-600" />
+            </label>
+          </div>
+
+          {/* Restart Required Action Banner */}
+          <div class="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <span class="shrink-0 text-amber-400">{Icons.alert("w-4 h-4")}</span>
+              <span>
+                {restartRequiredSignal.value
+                  ? "BitTorrent settings were saved and require a quick app restart to take effect."
+                  : "BitTorrent engine changes take effect after restarting Uploader Plus."}
+              </span>
+            </div>
+            <Show
+              when={
+                isDirtySignal.value ||
+                restartRequiredSignal.value ||
+                (settingsSignal.value &&
+                  draft().EnableBitTorrent !== settingsSignal.value.EnableBitTorrent)
+              }
+            >
+              <button
+                type="button"
+                disabled={restartingAppSignal.value}
+                onClick={() =>
+                  void restartApplication({
+                    saveFirst: true,
+                    reason: "Applying updated BitTorrent engine configuration",
+                  })
+                }
+                class="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-all shrink-0 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {Icons.refresh("w-3.5 h-3.5")}
+                <span>{isDirtySignal.value ? "Save & Restart App" : "Restart App Now"}</span>
+              </button>
+            </Show>
           </div>
 
           {/* Settings Grid */}
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
+          <div
+            class={`grid grid-cols-1 md:grid-cols-2 gap-5 text-xs transition-opacity ${
+              draft().EnableBitTorrent === false ? "opacity-45 pointer-events-none select-none" : ""
+            }`}
+          >
             {/* 1. Listening Port */}
             <div class="bg-slate-900/60 border border-slate-800/80 rounded-xl p-4 space-y-3">
               <div class="flex items-center justify-between">

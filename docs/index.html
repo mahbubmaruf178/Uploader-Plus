@@ -26,6 +26,7 @@
         <a href="#features">Features</a>
         <a href="#showcase">Preview</a>
         <a href="#download">Download</a>
+        <a href="#requirements">Requirements</a>
         <a href="#docs">User Guide</a>
       </nav>
 
@@ -125,7 +126,7 @@
             <span class="demo-live-dot" aria-hidden="true"></span>
             <span class="demo-float-text">
               <span class="demo-float-title">Interactive Preview</span>
-              <span class="demo-float-sub">Explore all 6 screens</span>
+              <span class="demo-float-sub">Explore all 7 screens</span>
             </span>
             <span class="demo-float-arrow" aria-hidden="true">→</span>
           </a>
@@ -304,8 +305,81 @@
           </div>
         </article>
 
-        <!-- Feature Row 3: AutoMotion Auto-Upload Pipeline -->
-        <article class="feature-row" id="feature-automotion">
+        <!-- Feature Row 3: Visual Folder Comparison -->
+        <article class="feature-row" id="feature-folder-compare">
+          <div class="feature-visual">
+            <div class="ui-panel" aria-label="Visual Folder Comparison preview panel">
+              <div class="ui-panel-head">
+                <span class="ui-panel-kicker">Folder Compare · Dual Pane</span>
+                <span class="ui-panel-status">Local ↔ Cloud · Size &amp; Time</span>
+              </div>
+              <div class="sync-route-card">
+                <div class="sync-node">
+                  <span class="sync-badge sync-s3">PC</span>
+                  <div>
+                    <div class="sync-node-title">Local Folder</div>
+                    <div class="sync-node-sub">/Studio-Exports</div>
+                  </div>
+                </div>
+                <div class="sync-arrow">⇄</div>
+                <div class="sync-node">
+                  <span class="sync-badge sync-gd">GD</span>
+                  <div>
+                    <div class="sync-node-title">Google Drive</div>
+                    <div class="sync-node-sub">/Backups/2026</div>
+                  </div>
+                </div>
+              </div>
+              <div class="ui-mini-table">
+                <div class="ui-mini-row ui-mini-head">
+                  <span>Diff Status</span>
+                  <span>Item</span>
+                  <span>Action</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="status-dot is-run">Left Only</span>
+                  <span>Master-Cut-04.mp4 (2.4 GB)</span>
+                  <span class="mono-dim">Copy →</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="status-dot is-ok">Different</span>
+                  <span>Project-Assets.zip (Newer)</span>
+                  <span class="mono-dim">Update →</span>
+                </div>
+                <div class="ui-mini-row">
+                  <span class="status-dot is-skip">Identical</span>
+                  <span>Intro-Trailer.mp4 (410 MB)</span>
+                  <span class="mono-dim">Skipped</span>
+                </div>
+              </div>
+              <div class="ui-notice-bar">
+                <span>One-click Copy (Skip if Exists), Move, Rename, Delete &amp; Recursive Sync with Dry-Run preview.</span>
+              </div>
+              <button type="button" class="ui-panel-foot-btn" data-zoom-index="5">
+                <span>View full Folder Compare screen</span>
+                <span>⤢</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="feature-content">
+            <div class="tag-pill tag-blue">FOLDER COMPARISON</div>
+            <h2 class="feature-heading">Visual Folder Comparison &amp; Dual-Pane File Management</h2>
+            <div class="title-line"></div>
+            <p class="feature-desc">
+              Easily compare any two folders side by side — <strong>Local ↔ Cloud</strong>, <strong>Cloud ↔ Cloud</strong>, or <strong>Local ↔ Local</strong> — spot differences at a glance, and organize or transfer files without guesswork.
+            </p>
+            <ul class="feature-points">
+              <li>Instant visual diff filters: <strong>Left Only</strong>, <strong>Right Only</strong>, <strong>Different</strong>, and <strong>Identical</strong>.</li>
+              <li>Flexible compare policies: match by <strong>Size &amp; Time</strong>, <strong>Size Only</strong>, <strong>Ignore Existing</strong>, or <strong>Update Newer</strong>.</li>
+              <li>Built-in dual-pane management: copy, <strong>Copy (Skip if Exists)</strong>, move, rename, create folders, or delete in one click.</li>
+              <li>Launch full <strong>Recursive Folder Sync</strong> in either direction with safe Dry-Run preview.</li>
+            </ul>
+          </div>
+        </article>
+
+        <!-- Feature Row 4: AutoMotion Auto-Upload Pipeline -->
+        <article class="feature-row feature-row-reverse" id="feature-automotion">
           <div class="feature-visual">
             <div class="ui-panel" aria-label="AutoMotion Pipeline preview panel">
               <div class="ui-panel-head">
@@ -369,8 +443,8 @@
           </div>
         </article>
 
-        <!-- Feature Row 4: Task Runner (Beta) -->
-        <article class="feature-row feature-row-reverse" id="feature-task-runner">
+        <!-- Feature Row 5: Task Runner (Beta) -->
+        <article class="feature-row" id="feature-task-runner">
           <div class="feature-visual">
             <div class="ui-panel" aria-label="Task Runner preview panel">
               <div class="ui-panel-head">
@@ -424,8 +498,8 @@
           </div>
         </article>
 
-        <!-- Feature Row 5: Quotas, Speed Schedules & Privacy -->
-        <article class="feature-row" id="feature-control">
+        <!-- Feature Row 6: Quotas, Speed Schedules & Privacy -->
+        <article class="feature-row feature-row-reverse" id="feature-control">
           <div class="feature-visual">
             <div class="ui-panel" aria-label="Storage Quotas and Speed Schedule panel">
               <div class="ui-panel-head">
@@ -493,7 +567,8 @@
           <button type="button" class="pill-tab" data-slide="2">Auto-Upload &amp; Queue</button>
           <button type="button" class="pill-tab" data-slide="3">Host Manager</button>
           <button type="button" class="pill-tab" data-slide="4">Files &amp; Cloud Copy</button>
-          <button type="button" class="pill-tab" data-slide="5">Settings &amp; Security</button>
+          <button type="button" class="pill-tab" data-slide="5">Folder Compare</button>
+          <button type="button" class="pill-tab" data-slide="6">Settings &amp; Security</button>
         </div>
 
         <div class="showcase-frame">
@@ -540,6 +615,10 @@
             <span>Files &amp; Copy</span>
           </button>
           <button type="button" class="thumb-btn" data-slide="5">
+            <img src="./screenshots/folder-compare.svg" alt="Visual Folder Compare thumbnail" loading="lazy" />
+            <span>Folder Compare</span>
+          </button>
+          <button type="button" class="thumb-btn" data-slide="6">
             <img src="./screenshots/settings-security.svg" alt="Settings thumbnail" loading="lazy" />
             <span>Settings</span>
           </button>
@@ -664,6 +743,35 @@
             </div>
           </div>
         </div>
+        <div class="req-section" id="requirements">
+          <div class="req-head">
+            <h3>System Requirements</h3>
+            <p>Single standalone app — no database server, Python, Java, or Node.js required.</p>
+          </div>
+
+          <div class="req-grid">
+            <div class="req-item">
+              <div class="req-label">OS</div>
+              <div class="req-value">Windows 10/11 (WebView2), Linux Desktop (GTK 4 &amp; WebKitGTK 6.0), or any Linux VPS (headless)</div>
+            </div>
+            <div class="req-item">
+              <div class="req-label">CPU</div>
+              <div class="req-value">1+ core <span>(2+ recommended)</span></div>
+            </div>
+            <div class="req-item">
+              <div class="req-label">RAM</div>
+              <div class="req-value">512 MB <span>(256 MB VPS; 1 GB+ rec.)</span></div>
+            </div>
+            <div class="req-item">
+              <div class="req-label">Storage</div>
+              <div class="req-value">~100 MB + space for downloads</div>
+            </div>
+            <div class="req-item">
+              <div class="req-label">Extras</div>
+              <div class="req-value">None required <span>(optional <code>yt-dlp</code>)</span></div>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -684,7 +792,7 @@
             <nav class="docs-nav" id="docsNav">
               <a href="#doc-start" class="active">1. Everyday Settings &amp; Speeds</a>
               <a href="#doc-automotion">2. Auto-Upload (AutoMotion)</a>
-              <a href="#doc-cloud-copy">3. Cloud Copy, Sync &amp; Task Runner</a>
+              <a href="#doc-cloud-copy">3. Cloud Copy, Compare &amp; Sync</a>
               <a href="#doc-oauth">4. Connecting Cloud &amp; S3 Accounts</a>
               <a href="#doc-security">5. Privacy &amp; Password Lock</a>
               <a href="#doc-shortcuts">6. Startup, Updates &amp; Tips</a>
@@ -730,9 +838,10 @@
 
             <!-- Guide 3 -->
             <article class="doc-card" id="doc-cloud-copy" data-doc-card>
-              <h3>3. Cloud Copy, Folder Sync &amp; Task Runner (Beta)</h3>
-              <p>Open <strong>Cloud Files</strong> to manage all your connected storage accounts in one place:</p>
+              <h3>3. Cloud Copy, Folder Compare &amp; Sync</h3>
+              <p>Open <strong>Cloud Files</strong> or <strong>Folder Compare</strong> to organize and transfer across all your drives:</p>
               <ul class="feature-points">
+                <li><strong>Visual Folder Comparison:</strong> Open <strong>Folder Compare</strong> (or click <strong>⇄ Compare Folders</strong> inside <strong>Cloud Files</strong>) to compare any two Local or Cloud folders, filter Left Only / Different / Identical files, and run one-click <strong>Copy (Skip if Exists)</strong>, Move, or Sync.</li>
                 <li><strong>Copy or Move Between Clouds:</strong> Right-click any file → <strong>Copy</strong> (or <strong>Cut</strong>), switch to another account &amp; folder, and click <strong>Paste</strong>.</li>
                 <li><strong>1-Time Folder Copy / Sync:</strong> Right-click any cloud folder → <strong>Folder Copy / Sync</strong>, inspect changes with <strong>Dry-Run Preview</strong>, and start.</li>
                 <li><strong>Recurring Folder Watch (Task Runner — Beta):</strong> Save a task in <strong>Task Runner</strong> to watch a folder on a schedule and sync newly added files automatically.</li>
@@ -860,6 +969,7 @@
         <a href="#features">Features</a>
         <a href="#showcase">Preview</a>
         <a href="#download">Download</a>
+        <a href="#requirements">Requirements</a>
         <a href="#docs">User Guide</a>
         <a href="https://github.com/mahbubmaruf178/uploader-plus/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
         <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer">GitHub ↗</a>

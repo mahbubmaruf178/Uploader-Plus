@@ -179,6 +179,7 @@ func (r *Repository) migrate() error {
 		connections INTEGER DEFAULT 0,
 		accept_range INTEGER DEFAULT 0,
 		delete_after_upload INTEGER DEFAULT 0,
+		skip_auto_upload INTEGER DEFAULT 0,
 		headers TEXT DEFAULT '',
 		created_at DATETIME NOT NULL,
 		updated_at DATETIME NOT NULL
@@ -425,6 +426,7 @@ func (r *Repository) migrate() error {
 		{"downloads", "connections", "INTEGER DEFAULT 0"},
 		{"downloads", "accept_range", "INTEGER DEFAULT 0"},
 		{"downloads", "delete_after_upload", "INTEGER DEFAULT 0"},
+		{"downloads", "skip_auto_upload", "INTEGER DEFAULT 0"},
 		{"downloads", "headers", "TEXT DEFAULT ''"},
 		{"auto_uploads", "folder_name", "TEXT DEFAULT ''"},
 		{"auto_uploads", "delete_after_upload", "INTEGER DEFAULT 0"},

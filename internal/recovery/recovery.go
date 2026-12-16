@@ -53,7 +53,7 @@ func (r *Subsystem) reconcileTask(task *events.Task) {
 	// a full-size finalPath means rename succeeded right before crash.
 	// Torrents write sparse files directly to finalPath (with first/last piece prioritized),
 	// so they MUST always be re-queued for piece hash verification rather than marked complete by stat size.
-	if task.Engine == events.EngineTypeHTTP {
+	if task.Engine == events.EngineTypeHTTP || task.Engine == events.EngineTypeCloud {
 		if info, err := os.Stat(finalPath); err == nil && !info.IsDir() && info.Size() >= task.Size && task.Size > 0 {
 			task.Status = events.StatusCompleted
 			task.Progress = 1.0

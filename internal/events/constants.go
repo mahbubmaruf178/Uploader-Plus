@@ -1,5 +1,7 @@
 package events
 
+import "errors"
+
 // EventType identifies the lifecycle event category.
 type EventType string
 
@@ -36,4 +38,8 @@ type EngineType string
 const (
 	EngineTypeHTTP    EngineType = "HTTP"
 	EngineTypeTorrent EngineType = "TORRENT"
+	EngineTypeCloud   EngineType = "CLOUD"
 )
+
+// ErrEngineDisabled indicates a configured download engine has been turned off in settings.
+var ErrEngineDisabled = errors.New("download engine is disabled")

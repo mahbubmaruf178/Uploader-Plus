@@ -6,7 +6,6 @@ import {
   IconPaste,
   IconRename,
   IconShare,
-  IconBookmark,
   IconPreview,
   IconTrash,
   IconExternal,
@@ -34,7 +33,6 @@ export interface PrimeContextMenuProps {
   accountTitle?: string;
   accounts?: CloudAccountEntry[];
   clipboardItem: ClipboardItem | null;
-  isFavorite: boolean;
   onClose: () => void;
   onCut: (item: RemoteItem) => void;
   onCopy: (item: RemoteItem) => void;
@@ -44,7 +42,6 @@ export interface PrimeContextMenuProps {
   onDownloadToLocal?: (item: RemoteItem) => void;
   onRename: (item: RemoteItem) => void;
   onShareAction: (mode: "link" | "embed" | "id" | "open", item: RemoteItem) => void;
-  onToggleFavorite: (item: RemoteItem) => void;
   onPreview: (item: RemoteItem) => void;
   onDelete: (item: RemoteItem) => void;
 }
@@ -86,7 +83,6 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
     const it = item();
     if (!it) return [];
     const clip = props.clipboardItem;
-    const isFav = props.isFavorite;
     const others = otherAccounts();
     const canSyncSrc = canSyncFromSource(props.hostname);
     const canDlLocal = canDownloadToLocal(props.hostname);
@@ -201,17 +197,6 @@ export default function PrimeContextMenu(props: PrimeContextMenuProps): JSX.Elem
         submenuType: "share",
         disabled: false,
         run: () => setActiveSubmenu("share"),
-      },
-      {
-        kind: "action",
-        id: "favorite",
-        label: isFav ? "Remove from favorites" : "Add to favorites",
-        icon: () => <IconBookmark filled={isFav} />,
-        disabled: false,
-        run: () => {
-          props.onToggleFavorite(it);
-          props.onClose();
-        },
       },
       {
         kind: "action",

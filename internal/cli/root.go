@@ -92,6 +92,8 @@ running the HTTP/WebSocket app server.`,
 	rootCmd.Flags().BoolVar(&forceServer, "headless", false, "Alias for --server")
 	rootCmd.Flags().BoolVar(&devTools, "devtools", false, "Enable WebView DevTools in desktop mode")
 	rootCmd.Flags().BoolVar(&openBrowser, "open", false, "Automatically open the Web Console in the default browser")
+	var noCrashGuard bool
+	rootCmd.PersistentFlags().BoolVar(&noCrashGuard, "no-crash-guard", false, "Disable automatic crash-recovery supervisor watchdog")
 
 	rootCmd.AddCommand(
 		newDesktopCmd(resolveBind),

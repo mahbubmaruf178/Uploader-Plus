@@ -90,6 +90,7 @@ export const searchQuerySignal = signal<string>("");
 // Modal & Context Menu
 export const contextMenuSignal = signal<UploadContextMenuState | null>(null);
 export const showAddModalSignal = signal<boolean>(false);
+export const showLimitsModalSignal = signal<boolean>(false);
 export const uploadModeSignal = signal<"local" | "url">("local");
 export const directUrlSignal = signal<string>("");
 export const directFileNameSignal = signal<string>("");
@@ -141,6 +142,8 @@ export const allUploadsComputed = computed<UploadTask[]>(() => {
       hostname: t.host || "streamtape",
       accountTitle: t.account_title || "",
       folderId: t.folder_id || "",
+      folderName: t.folder_name || "",
+      srcHostname: "local",
       status: t.status || "QUEUED",
       progress: pct / 100,
       percent: pct,
@@ -163,8 +166,10 @@ export const allUploadsComputed = computed<UploadTask[]>(() => {
   for (const task of normalizedAuto) {
     if (!task || !task.id || seenIds.has(task.id)) continue;
     seenIds.add(task.id);
-    const fileHostKey = `${task.filePath}::${task.hostname}::${task.accountTitle || ""}`;
-    seenFilesAndHosts.add(fileHostKey);
+    if (task.status === "UPLOADING" || task.status === "QUEUED") {
+      const fileHostKey = `${task.filePath}::${task.hostname}::${task.accountTitle || ""}`;
+      seenFilesAndHosts.add(fileHostKey);
+    }
     merged.push(task);
   }
 
@@ -205,7 +210,13 @@ export const filteredUploadsComputed = computed<UploadTask[]>(() => {
       const matchPath = task.filePath?.toLowerCase().includes(q);
       const matchHost = task.hostname?.toLowerCase().includes(q);
       const matchTitle = task.accountTitle?.toLowerCase().includes(q);
-      return Boolean(matchName || matchPath || matchHost || matchTitle);
+      const matchFolder = (task.folderName || task.folder_name || task.folderId || task.folder_id)
+        ?.toLowerCase()
+        .includes(q);
+      const matchSrc = [task.srcHostname, task.srcTitle, task.srcFolderName]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q));
+      return Boolean(matchName || matchPath || matchHost || matchTitle || matchFolder || matchSrc);
     }
     return true;
   });
@@ -279,6 +290,15 @@ export const handleClearFinished = async (): Promise<void> => {
     autoTasksSignal.value = remainingAuto;
     hostUploadsSignal.value = remainingHost;
 
+    if (selectedTaskIdSignal.value) {
+      const stillSelected =
+        remainingAuto.some((t) => t.id === selectedTaskIdSignal.value) ||
+        remainingHost.some((t) => t.id === selectedTaskIdSignal.value);
+      if (!stillSelected) {
+        selectedTaskIdSignal.value = null;
+      }
+    }
+
     if (serverMetricsSignal.value) {
       const m = serverMetricsSignal.value;
       const clearedFinished = (m.completedCount || 0) + (m.failedCount || 0);
@@ -314,7 +334,7 @@ export const handleClearFinished = async (): Promise<void> => {
     ws.request("automotion/clear-history", {}),
     ws.request("host/upload-clear", {}),
   ]);
-  showToast("Finished uploads cleared");
+  showToast("Upload history cleared");
   refreshAllUploads();
 };
 
@@ -464,6 +484,7 @@ export const handleDeleteUpload = async (task?: UploadTask | null): Promise<void
     } else {
       hostUploadsSignal.value = hostUploadsSignal.value.filter((u) => u.id !== task.id);
     }
+
     if (serverMetricsSignal.value) {
       const m = serverMetricsSignal.value;
       const next = { ...m, total: Math.max(0, m.total - 1) };
@@ -520,6 +541,7 @@ export const handleStartUpload = async (): Promise<void> => {
       name,
       filePath,
       hostname: targetHost,
+      srcHostname: "local",
       status: "QUEUED",
       progress: 0,
       percent: 0,
@@ -634,6 +656,11 @@ const normalizeManualTask = (t: any): UploadTask => {
     filePath,
     hostname: t.hostname || t.host || "",
     accountTitle: t.accountTitle || t.account_title || "",
+    folderId: t.folderID || t.folder_id || t.folderId || "",
+    folderName: t.folderName || t.folder_name || "",
+    srcHostname: t.srcHostname || t.src_hostname || "",
+    srcTitle: t.srcTitle || t.src_title || "",
+    srcFolderName: t.srcFolderName || t.src_folder_name || "",
     status,
     progress: status === "COMPLETED" ? 1 : pct / 100,
     percent: pct,
@@ -669,6 +696,8 @@ export const initWebSocketListeners = (): (() => void) => {
     }
   };
 
+  let lastMissingRefreshAt = 0;
+
   const handleUploadTaskProgress = (payload: any) => {
     const data = payload?.data || payload;
     if (!data) return;
@@ -686,11 +715,13 @@ export const initWebSocketListeners = (): (() => void) => {
 
     if (Array.isArray(data.tasks) && data.tasks.length > 0) {
       const pMap = new Map<string, any>(data.tasks.map((p: any) => [p.id, p]));
+      const seenTaskIds = new Set<string>();
 
       // Update hostUploadsSignal in-place
       let hostChanged = false;
       const currentHost = hostUploadsSignal.value || [];
       const nextHost = currentHost.map((u) => {
+        seenTaskIds.add(u.id);
         if (pMap.has(u.id)) {
           hostChanged = true;
           const p = pMap.get(u.id);
@@ -702,6 +733,7 @@ export const initWebSocketListeners = (): (() => void) => {
             nextSpeed > 0 && typeof p.eta === "number" && p.eta > 0 ? p.eta : null;
           return {
             ...u,
+            status: p.status || u.status,
             uploaded,
             total,
             size: total,
@@ -719,6 +751,7 @@ export const initWebSocketListeners = (): (() => void) => {
       let autoChanged = false;
       const currentAuto = autoTasksSignal.value || [];
       const nextAuto = currentAuto.map((t) => {
+        seenTaskIds.add(t.id);
         if (pMap.has(t.id)) {
           autoChanged = true;
           const p = pMap.get(t.id);
@@ -727,6 +760,7 @@ export const initWebSocketListeners = (): (() => void) => {
           const pct = p.percent ?? t.percent ?? 0;
           return {
             ...t,
+            status: p.status || t.status,
             uploaded,
             total,
             percent: pct,
@@ -736,6 +770,16 @@ export const initWebSocketListeners = (): (() => void) => {
         return t;
       });
       if (autoChanged) autoTasksSignal.value = nextAuto;
+
+      // Refresh full upload list (throttled) if an active backend task isn't yet in local state
+      const hasMissingActive = data.tasks.some((p: any) => p?.id && !seenTaskIds.has(p.id));
+      if (hasMissingActive) {
+        const now = Date.now();
+        if (now - lastMissingRefreshAt >= 2000) {
+          lastMissingRefreshAt = now;
+          refreshAllUploads();
+        }
+      }
     }
   };
 
@@ -775,6 +819,11 @@ export const initWebSocketListeners = (): (() => void) => {
     const rawUploadId = data.upload_id ? String(data.upload_id) : "";
     const uploadId = rawUploadId || `up_${filePath}_${hostname}`;
     const accountTitle = data.account_title || data.accountTitle || "";
+    const folderId = data.folder_id || data.folderID || data.folderId || "";
+    const folderName = data.folder_name || data.folderName || "";
+    const srcHostname = data.src_hostname || data.srcHostname || "";
+    const srcTitle = data.src_title || data.srcTitle || "";
+    const srcFolderName = data.src_folder_name || data.srcFolderName || "";
 
     if (String(uploadId).startsWith("auto_")) return;
 
@@ -797,6 +846,11 @@ export const initWebSocketListeners = (): (() => void) => {
       filePath,
       hostname,
       accountTitle,
+      folderId,
+      folderName,
+      srcHostname,
+      srcTitle,
+      srcFolderName,
       status,
       progress: (data.percent || 0) / 100,
       percent: data.percent || 0,
@@ -817,6 +871,11 @@ export const initWebSocketListeners = (): (() => void) => {
         total: total || existing.total || 0,
         size: total || existing.size || existing.total || 0,
         accountTitle: accountTitle || existing.accountTitle || "",
+        folderId: folderId || existing.folderId || "",
+        folderName: folderName || existing.folderName || "",
+        srcHostname: srcHostname || existing.srcHostname || "",
+        srcTitle: srcTitle || existing.srcTitle || "",
+        srcFolderName: srcFolderName || existing.srcFolderName || "",
       };
       hostUploadsSignal.value = next;
     } else {

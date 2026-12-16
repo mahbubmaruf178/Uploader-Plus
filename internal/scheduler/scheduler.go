@@ -2,8 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"sync"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/internal/events"
 	"uploaderplus/internal/persistence"
 	"uploaderplus/pkg/logger"
@@ -123,6 +125,15 @@ func (s *Scheduler) ProcessQueue() {
 		t := queued[i]
 		eng, err := s.engineResolver(t.Engine)
 		if err != nil {
+			if errors.Is(err, events.ErrEngineDisabled) {
+				logger.Warnf("Scheduler paused queued task %s: %v", t.ID, err)
+				t.Status = events.StatusPaused
+				t.Error = "Paused: BitTorrent engine is disabled"
+				_ = s.repo.SaveTask(t)
+				snap := *t
+				s.eventBus.Publish(events.Event{Type: events.EventTaskPaused, Task: &snap, Error: t.Error})
+				continue
+			}
 			logger.Errorf("Scheduler failed resolving engine for task %s: %v", t.ID, err)
 			t.Status = events.StatusFailed
 			t.Error = err.Error()
@@ -139,6 +150,7 @@ func (s *Scheduler) ProcessQueue() {
 		s.eventBus.Publish(events.Event{Type: events.EventTaskUpdated, Task: &snap})
 
 		go func(task *events.Task, engine events.Engine) {
+			defer crashguard.Recover("scheduler-start-task")
 			if err := engine.Start(context.Background(), task); err != nil {
 				logger.Errorf("Scheduler error starting task %s: %v", task.ID, err)
 				if current, getErr := s.repo.GetTask(task.ID); getErr == nil && current != nil && current.Status == events.StatusStarting {

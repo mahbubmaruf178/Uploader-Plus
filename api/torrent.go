@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"uploaderplus/internal/config"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/internal/engine"
 	torrentpkg "uploaderplus/internal/engine/torrent"
 	"uploaderplus/pkg/logger"
@@ -99,6 +101,7 @@ func startSharedTorrentStreamBroadcaster(hub *sockr.Hub) {
 	torrentStreamMu.Unlock()
 
 	go func() {
+		defer crashguard.Recover("torrent-stream-broadcaster")
 		defer func() {
 			cancel()
 			torrentStreamMu.Lock()
@@ -148,6 +151,14 @@ func broadcastStreamUpdate() {
 }
 
 func ensureTorrentManager(c *sockr.Ctx) bool {
+	if !config.IsBitTorrentEnabled() || (engine.Instance != nil && !engine.Instance.IsBitTorrentEnabled()) {
+		c.JSON(http.StatusServiceUnavailable, map[string]any{
+			"status":  "error",
+			"error":   "BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.",
+			"message": "BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.",
+		})
+		return false
+	}
 	if torrentpkg.Manager == nil {
 		if err := torrentpkg.InitManager(); err != nil {
 			logger.Errorf("[Torrent] Lazy InitManager failed: %v", err)

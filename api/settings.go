@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,8 +14,10 @@ import (
 
 	"uploaderplus/internal/automotion"
 	"uploaderplus/internal/config"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/internal/notifications"
 	"uploaderplus/internal/persistence"
+	"uploaderplus/internal/progress"
 	"uploaderplus/internal/uploadqueue"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
@@ -23,7 +26,53 @@ import (
 var (
 	settingsHub   *sockr.Hub
 	settingsHubMu sync.RWMutex
+
+	bootSettingsOnce sync.Once
+	bootSettingsSnap config.AppSettings
 )
+
+func captureBootSettingsSnapshot() {
+	bootSettingsOnce.Do(func() {
+		if cfg, err := config.GetAppConfig(); err == nil && cfg != nil {
+			bootSettingsSnap = *cfg
+		} else {
+			bootSettingsSnap = config.GetDefaultAppConfig()
+		}
+	})
+}
+
+func isRestartRequired(cfg *config.AppSettings) bool {
+	if cfg == nil {
+		return false
+	}
+	captureBootSettingsSnapshot()
+	return cfg.EnableBitTorrent != bootSettingsSnap.EnableBitTorrent ||
+		cfg.TorrentPort != bootSettingsSnap.TorrentPort ||
+		cfg.EnableDHT != bootSettingsSnap.EnableDHT ||
+		cfg.EnableUTP != bootSettingsSnap.EnableUTP ||
+		cfg.EnablePEX != bootSettingsSnap.EnablePEX ||
+		cfg.EnableUPnP != bootSettingsSnap.EnableUPnP ||
+		cfg.MaxPeersPerTorrent != bootSettingsSnap.MaxPeersPerTorrent ||
+		cfg.AllowSeeding != bootSettingsSnap.AllowSeeding ||
+		cfg.CustomTrackers != bootSettingsSnap.CustomTrackers ||
+		cfg.ServerHost != bootSettingsSnap.ServerHost ||
+		cfg.ServerPort != bootSettingsSnap.ServerPort
+}
+
+func buildSettingsRuntimeInfo(cfg *config.AppSettings) map[string]any {
+	runtimeBT := config.IsBitTorrentEnabled()
+	if engine.Instance != nil {
+		runtimeBT = engine.Instance.IsBitTorrentEnabled()
+	}
+	return map[string]any{
+		"bittorrent_enabled":   runtimeBT,
+		"restart_required":     isRestartRequired(cfg),
+		"crash_guard_active":   crashguard.IsSupervised(),
+		"recovered_from_crash": crashguard.WasRecoveredFromCrash(),
+		"crash_recovery_count": crashguard.CrashRecoveryCount(),
+		"pid":                  os.Getpid(),
+	}
+}
 
 // SetSettingsHub registers the SockR hub for broadcasting settings changes.
 func SetSettingsHub(hub *sockr.Hub) {
@@ -34,6 +83,7 @@ func SetSettingsHub(hub *sockr.Hub) {
 
 // InitSettingsRoutes registers WebSocket endpoints for full system and engine configuration.
 func InitSettingsRoutes(router *sockr.Router) {
+	captureBootSettingsSnapshot()
 	router.On("settings/get", handleSettingsGet)
 	router.On("settings/save", handleSettingsSave)
 	router.On("settings/reset", handleSettingsReset)
@@ -66,6 +116,7 @@ func handleSettingsGet(c *sockr.Ctx) {
 		"status":                "ok",
 		"settings":              sanitizeSettingsForUI(*appCfg),
 		"resolved_download_dir": dlDir,
+		"runtime":               buildSettingsRuntimeInfo(appCfg),
 		"disk": map[string]any{
 			"free_bytes":  freeBytes,
 			"total_bytes": totalBytes,
@@ -177,6 +228,9 @@ func handleSettingsSave(c *sockr.Ctx) {
 	}
 
 	// 5. BitTorrent Engine Settings
+	if val, ok := c.Payload.Data["EnableBitTorrent"].(bool); ok {
+		updated.EnableBitTorrent = val
+	}
 	if _, hasKey := c.Payload.Data["TorrentPort"]; hasKey {
 		if port := int(sockr.PayloadInt64(c.Payload, "TorrentPort")); port >= 0 && port <= 65535 {
 			updated.TorrentPort = port
@@ -227,6 +281,7 @@ func handleSettingsSave(c *sockr.Ctx) {
 		engine.Instance.SetMaxActiveDownloads(updated.MaxActiveDownloads)
 		engine.Instance.SetDataDir(dlDir)
 	}
+	progress.SetGlobalUploadLimit(updated.GlobalUploadLimit)
 	if automotion.Instance != nil {
 		automotion.Instance.SetMaxActiveUploads(updated.MaxActiveUploads)
 	}
@@ -257,7 +312,8 @@ func handleSettingsSave(c *sockr.Ctx) {
 		},
 	})
 
-	torrentChanged := updated.TorrentPort != prevCfg.TorrentPort ||
+	torrentChanged := updated.EnableBitTorrent != prevCfg.EnableBitTorrent ||
+		updated.TorrentPort != prevCfg.TorrentPort ||
 		updated.EnableDHT != prevCfg.EnableDHT ||
 		updated.EnableUTP != prevCfg.EnableUTP ||
 		updated.EnablePEX != prevCfg.EnablePEX ||
@@ -266,16 +322,20 @@ func handleSettingsSave(c *sockr.Ctx) {
 		updated.AllowSeeding != prevCfg.AllowSeeding ||
 		updated.CustomTrackers != prevCfg.CustomTrackers
 
+	runtimeInfo := buildSettingsRuntimeInfo(&updated)
+	restartNeeded, _ := runtimeInfo["restart_required"].(bool)
+
 	saveMsg := "Configuration saved and applied successfully"
-	if torrentChanged {
-		saveMsg = "Configuration saved. BitTorrent engine changes take effect after restarting the app."
+	if torrentChanged || restartNeeded {
+		saveMsg = "Configuration saved. BitTorrent or server changes take effect after restarting the app."
 	}
 
 	safeUpdated := sanitizeSettingsForUI(updated)
 	c.Write(sockr.Msg{
 		"status":                "ok",
 		"message":               saveMsg,
-		"restart_required":      torrentChanged,
+		"restart_required":      restartNeeded,
+		"runtime":               runtimeInfo,
 		"settings":              safeUpdated,
 		"resolved_download_dir": dlDir,
 	})
@@ -288,6 +348,7 @@ func handleSettingsSave(c *sockr.Ctx) {
 		h.BroadcastEvent("settings/updated", map[string]any{
 			"status":                "ok",
 			"settings":              safeUpdated,
+			"runtime":               runtimeInfo,
 			"resolved_download_dir": dlDir,
 		})
 	}
@@ -320,6 +381,7 @@ func handleSettingsReset(c *sockr.Ctx) {
 		engine.Instance.SetMaxActiveDownloads(def.MaxActiveDownloads)
 		engine.Instance.SetDataDir(dlDir)
 	}
+	progress.SetGlobalUploadLimit(def.GlobalUploadLimit)
 	if automotion.Instance != nil {
 		automotion.Instance.SetMaxActiveUploads(def.MaxActiveUploads)
 	}
@@ -341,10 +403,13 @@ func handleSettingsReset(c *sockr.Ctx) {
 		},
 	})
 
+	runtimeInfo := buildSettingsRuntimeInfo(&def)
 	safeDef := sanitizeSettingsForUI(def)
 	c.Write(sockr.Msg{
 		"status":                "ok",
 		"message":               "Settings restored to factory defaults",
+		"restart_required":      runtimeInfo["restart_required"],
+		"runtime":               runtimeInfo,
 		"settings":              safeDef,
 		"resolved_download_dir": dlDir,
 	})
@@ -356,6 +421,7 @@ func handleSettingsReset(c *sockr.Ctx) {
 		h.BroadcastEvent("settings/updated", map[string]any{
 			"status":                "ok",
 			"settings":              safeDef,
+			"runtime":               runtimeInfo,
 			"resolved_download_dir": dlDir,
 		})
 	}

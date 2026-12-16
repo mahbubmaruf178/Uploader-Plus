@@ -15,6 +15,7 @@ import (
 	"uploaderplus/api"
 	"uploaderplus/internal/app"
 	"uploaderplus/internal/crashguard"
+	"uploaderplus/internal/updater"
 	"uploaderplus/internal/version"
 	"uploaderplus/pkg/logger"
 
@@ -166,10 +167,15 @@ func RunDesktop(opts Options) error {
 				}
 			}
 			reportPath := crashguard.WriteCrashReport("wails-desktop", errVal, stack)
+			crashguard.SetPlannedExitCode(1)
 			rt.Shutdown()
-			if reportPath != "" {
-				fmt.Fprintf(os.Stderr, "[Uploader Plus] Desktop panic captured. Report: %s\n", reportPath)
+			if !crashguard.IsSupervised() {
+				_ = updater.RestartSelf(os.Args[1:])
 			}
+			if reportPath != "" {
+				fmt.Fprintf(os.Stderr, "[Uploader Plus] Desktop panic captured — recovering automatically. Report: %s\n", reportPath)
+			}
+			shell.quitApp()
 		},
 	})
 
@@ -242,6 +248,11 @@ func RunDesktop(opts Options) error {
 		return shell.wailsApp.Run()
 	}()
 	if runErr != nil {
+		if !shell.allowQuit.Load() && crashguard.IsSupervised() {
+			logger.Errorf("[Desktop] Wails v3 exited unexpectedly (%v) — triggering supervisor crash recovery.", runErr)
+			crashguard.SetPlannedExitCode(1)
+			return runErr
+		}
 		logger.Errorf("[Desktop] Wails v3 failed (%v) — falling back to HTTP/WebSocket server mode.", runErr)
 		fmt.Printf("[Uploader Plus] WebView exited with error (%v). Continuing in server mode at %s...\n", runErr, rt.URL)
 		<-sigChan

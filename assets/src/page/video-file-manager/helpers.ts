@@ -82,7 +82,6 @@ const NON_DOWNLOADABLE_LOCAL_HOSTS = new Set([
   "mixdrop",
   "terabox",
   "ftp",
-  "mega",
   "netstorage",
 ]);
 
@@ -104,25 +103,6 @@ export function canDownloadToLocal(hostname: string): boolean {
 export function canSyncFromSource(hostname: string): boolean {
   const h = (hostname || "").toLowerCase().trim();
   return Boolean(h) && !NON_SYNCABLE_SOURCE_HOSTS.has(h);
-}
-
-export const FAVORITES_STORAGE_KEY = "up_vfm_favorites_v1";
-
-export function loadFavoritesSet(): Set<string> {
-  try {
-    const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
-    if (!raw) return new Set();
-    return new Set(JSON.parse(raw));
-  } catch (_) {
-    return new Set();
-  }
-}
-
-export function saveFavoritesSet(favSet: Set<string> | string[]): void {
-  try {
-    const arr = Array.from(favSet || []);
-    localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(arr));
-  } catch (_) {}
 }
 
 export function resolveItemName(item: RemoteItem | null | undefined): string {

@@ -83,6 +83,7 @@ export interface DownloadTask {
   files?: Array<Record<string, any>>;
   delete_after_upload?: boolean;
   speed_limit?: number;
+  headers?: Record<string, string>;
   created_at?: number | string;
   createdAt?: number | string;
   updated_at?: number | string;
@@ -103,6 +104,12 @@ export interface UploadTask {
   account_title?: string;
   accountTitle?: string;
   folder_id?: string;
+  folderId?: string;
+  folder_name?: string;
+  folderName?: string;
+  srcHostname?: string;
+  srcTitle?: string;
+  srcFolderName?: string;
   status: string;
   total_size?: number;
   total?: number;
@@ -234,6 +241,7 @@ export interface AppSettings {
   MinSplitSizeMB?: number;
   ChunkBufferSizeKB?: number;
   UserAgent?: string;
+  EnableBitTorrent?: boolean;
   TorrentPort?: number;
   EnableDHT?: boolean;
   EnableUTP?: boolean;

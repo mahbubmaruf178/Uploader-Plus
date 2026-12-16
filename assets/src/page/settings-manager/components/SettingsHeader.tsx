@@ -6,10 +6,13 @@ import {
   savingSignal,
   loadingSignal,
   saveStatusSignal,
+  restartRequiredSignal,
+  restartingAppSignal,
   saveCurrentSettings,
   resetToDefaults,
   revertDraft,
   fetchSettings,
+  restartApplication,
 } from "../signals";
 
 export default function SettingsHeader(): JSX.Element {
@@ -23,6 +26,23 @@ export default function SettingsHeader(): JSX.Element {
     });
     if (ok) {
       void resetToDefaults();
+    }
+  };
+
+  const handleRestartWithConfirm = async () => {
+    const ok = await showConfirm({
+      title: "Restart Uploader Plus",
+      message: isDirtySignal.value
+        ? "Save unsaved changes and restart Uploader Plus now? Active transfers will automatically recover after restart."
+        : "Restart Uploader Plus now? Saved downloads and settings will automatically recover.",
+      confirmText: isDirtySignal.value ? "Save & Restart" : "Restart App",
+      variant: "warning",
+    });
+    if (ok) {
+      void restartApplication({
+        saveFirst: isDirtySignal.value,
+        reason: "Applying updated settings from UI",
+      });
     }
   };
 
@@ -87,6 +107,24 @@ export default function SettingsHeader(): JSX.Element {
             </svg>
           </button>
 
+          {/* Restart App Button */}
+          <button
+            type="button"
+            disabled={restartingAppSignal.value}
+            onClick={() => void handleRestartWithConfirm()}
+            class={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center gap-1.5 border ${
+              restartRequiredSignal.value
+                ? "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300 shadow-sm"
+                : "bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-white"
+            }`}
+            title="Restart Uploader Plus"
+          >
+            <span class={restartingAppSignal.value ? "animate-spin inline-flex" : "inline-flex"}>
+              {Icons.refresh("w-3.5 h-3.5")}
+            </span>
+            <span>{restartingAppSignal.value ? "Restarting..." : "Restart App"}</span>
+          </button>
+
           {/* Reset Defaults Button */}
           <button
             type="button"
@@ -137,6 +175,32 @@ export default function SettingsHeader(): JSX.Element {
           </button>
         </div>
       </div>
+
+      {/* Restart Required Banner */}
+      <Show when={restartRequiredSignal.value}>
+        <div class="p-3.5 rounded-2xl border bg-amber-500/10 border-amber-500/30 text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-semibold animate-fadeIn">
+          <div class="flex items-center gap-2.5">
+            <span class="text-amber-400 shrink-0">{Icons.alert("w-4 h-4")}</span>
+            <span>
+              Engine or server settings were modified — restart Uploader Plus to apply changes.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={restartingAppSignal.value}
+            onClick={() =>
+              void restartApplication({
+                saveFirst: isDirtySignal.value,
+                reason: "Applying pending engine/server configuration changes",
+              })
+            }
+            class="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            {Icons.refresh("w-3.5 h-3.5")}
+            <span>{isDirtySignal.value ? "Save & Restart Now" : "Restart Now"}</span>
+          </button>
+        </div>
+      </Show>
 
       {/* Live Feedback Status Banner */}
       <Show when={saveStatusSignal.value}>

@@ -9,6 +9,7 @@ import (
 	"uploaderplus/internal/config"
 	"uploaderplus/internal/engine"
 	"uploaderplus/internal/events"
+	"uploaderplus/internal/progress"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -408,6 +409,9 @@ func handleDLSetLimits(c *sockr.Ctx) {
 	ulLimit := sockr.PayloadInt64(c.Payload, "uploadLimit")
 
 	engine.Instance.SetGlobalLimits(dlLimit, ulLimit)
+	if ulLimit >= 0 {
+		progress.SetGlobalUploadLimit(ulLimit)
+	}
 
 	if appCfg, err := config.GetAppConfig(); err == nil && appCfg != nil {
 		if dlLimit >= 0 {

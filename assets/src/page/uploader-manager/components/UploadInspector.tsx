@@ -1,6 +1,13 @@
 import { Show, createSignal, type JSX } from "solid-js";
 import { Icons } from "@/components/Icons";
-import { formatBytes, formatETA, formatSpeed, getHostBadgeMeta, canRetryUpload } from "../helpers";
+import {
+  formatBytes,
+  formatETA,
+  formatSpeed,
+  getHostBadgeMeta,
+  canRetryUpload,
+  formatUploadRoute,
+} from "../helpers";
 import {
   selectedTaskComputed,
   selectedTaskIdSignal,
@@ -29,6 +36,7 @@ export default function UploadInspector(): JSX.Element {
         const hostMeta = () => getHostBadgeMeta(task().hostname);
         const isCopy = () =>
           task().source === "COPY" || String(task().id || "").includes("copy");
+        const route = () => formatUploadRoute(task());
 
         return (
           <>
@@ -208,7 +216,27 @@ export default function UploadInspector(): JSX.Element {
                 <div class="space-y-3 text-xs">
                   <div class="bg-slate-900/40 p-3 rounded-xl border border-slate-800/60 space-y-2">
                     <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                      Source File Path
+                      Transfer Route
+                    </div>
+                    <div class="space-y-1.5 text-[11px]">
+                      <div class="flex items-start justify-between gap-2">
+                        <span class="text-slate-500 shrink-0">Source:</span>
+                        <span class="text-slate-200 font-medium text-right break-all">
+                          {route().sourceDisplay}
+                        </span>
+                      </div>
+                      <div class="flex items-start justify-between gap-2">
+                        <span class="text-slate-500 shrink-0">Destination:</span>
+                        <span class="text-sky-300 font-medium text-right break-all">
+                          {route().destDisplay}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="bg-slate-900/40 p-3 rounded-xl border border-slate-800/60 space-y-2">
+                    <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                      Source Path / URL
                     </div>
                     <p class="text-slate-300 font-mono text-[11px] break-all">
                       {task().filePath || "—"}

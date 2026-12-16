@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,10 +42,88 @@ func SetUpdateRestartHook(fn func()) {
 	updateRestartMu.Unlock()
 }
 
-// InitUpdateRoutes registers SockR WebSocket RPC endpoints for checking and applying application updates.
+// InitUpdateRoutes registers SockR WebSocket RPC endpoints for checking, applying updates, and restarting the app.
 func InitUpdateRoutes(r *sockr.Router) {
 	r.On("system/update-check", handleUpdateCheck)
 	r.On("system/update-apply", handleUpdateApply)
+	r.On("system/restart", handleSystemRestart)
+}
+
+func triggerAppRestart() error {
+	if crashguard.IsSupervised() {
+		crashguard.SetPlannedExitCode(crashguard.ExitCodeRestart)
+		updateRestartMu.RLock()
+		hook := updateRestartHook
+		updateRestartMu.RUnlock()
+		if hook != nil {
+			hook()
+			return nil
+		}
+		logger.Shutdown()
+		os.Exit(crashguard.ExitCodeRestart)
+		return nil
+	}
+
+	if err := updater.RestartSelf(os.Args[1:]); err != nil {
+		return err
+	}
+	updateRestartMu.RLock()
+	hook := updateRestartHook
+	updateRestartMu.RUnlock()
+	if hook != nil {
+		hook()
+		return nil
+	}
+	logger.Shutdown()
+	os.Exit(0)
+	return nil
+}
+
+func handleSystemRestart(c *sockr.Ctx) {
+	reason := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "reason"))
+	if reason == "" {
+		reason = "User requested application restart from UI"
+	}
+
+	logger.Infof("[System] Application restart requested (%s)", reason)
+	notifications.PublishAndLog(notifications.Notification{
+		Type:     notifications.EventSystemAlert,
+		Category: notifications.CategorySystem,
+		Severity: notifications.SeverityInfo,
+		Title:    "Restarting Uploader Plus",
+		Message:  reason,
+		Host:     "System",
+	})
+
+	pid := os.Getpid()
+	c.Write(sockr.Msg{
+		"status":     "ok",
+		"restarting": true,
+		"pid":        pid,
+		"message":    "Restarting Uploader Plus...",
+	})
+
+	payload := map[string]any{
+		"restarting": true,
+		"pid":        pid,
+		"reason":     reason,
+	}
+	if automotionHub != nil {
+		automotionHub.BroadcastEvent("system/restarting", payload)
+	}
+	settingsHubMu.RLock()
+	sh := settingsHub
+	settingsHubMu.RUnlock()
+	if sh != nil && sh != automotionHub {
+		sh.BroadcastEvent("system/restarting", payload)
+	}
+
+	crashguard.Go("system-restart", func() {
+		time.Sleep(450 * time.Millisecond)
+		if err := triggerAppRestart(); err != nil {
+			logger.Errorf("[System] triggerAppRestart failed: %v", err)
+		}
+	})
 }
 
 func handleUpdateCheck(c *sockr.Ctx) {
@@ -202,17 +281,10 @@ func handleUpdateApply(c *sockr.Ctx) {
 		broadcast("restarting", 100, info.AssetSize, info.AssetSize, fmt.Sprintf("Installed v%s — restarting...", info.LatestVersion))
 		time.Sleep(600 * time.Millisecond)
 
-		if err := updater.RestartSelf(os.Args[1:]); err != nil {
-			logger.Errorf("[Updater] RestartSelf failed: %v", err)
+		if err := triggerAppRestart(); err != nil {
+			logger.Errorf("[Updater] triggerAppRestart failed: %v", err)
 			broadcast("completed", 100, info.AssetSize, info.AssetSize, fmt.Sprintf("Installed v%s. Please restart manually (%v).", info.LatestVersion, err))
 			return
-		}
-
-		updateRestartMu.RLock()
-		hook := updateRestartHook
-		updateRestartMu.RUnlock()
-		if hook != nil {
-			hook()
 		}
 	}()
 }

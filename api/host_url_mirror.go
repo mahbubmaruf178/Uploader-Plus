@@ -8,6 +8,7 @@ import (
 	"time"
 
 	copy2 "uploaderplus/internal/copy"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -29,6 +30,7 @@ func handleHostURLUpload(c *sockr.Ctx) {
 	if folderID == "" {
 		folderID = strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "dst_folder_id"))
 	}
+	folderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "folder_name"))
 	fileName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "file_name"))
 	uploadID := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "upload_id"))
 
@@ -58,6 +60,8 @@ func handleHostURLUpload(c *sockr.Ctx) {
 		Name:         fileName,
 		FilePath:     sourceURL,
 		FolderID:     folderID,
+		FolderName:   folderName,
+		SrcHostname:  "url",
 		Status:       "UPLOADING",
 		Uploaded:     0,
 		Total:        0,
@@ -83,6 +87,9 @@ func handleHostURLUpload(c *sockr.Ctx) {
 		"upload_id":     uploadID,
 		"hostname":      hostname,
 		"account_title": title,
+		"folder_id":     folderID,
+		"folder_name":   folderName,
+		"src_hostname":  "url",
 		"filePath":      sourceURL,
 		"file_name":     fileName,
 		"uploaded":      int64(0),
@@ -103,6 +110,7 @@ func handleHostURLUpload(c *sockr.Ctx) {
 	}
 
 	go func() {
+		defer crashguard.Recover("host-url-mirror")
 		defer cancel()
 		var lastBroadcast time.Time
 
@@ -121,6 +129,9 @@ func handleHostURLUpload(c *sockr.Ctx) {
 				"upload_id":     uploadID,
 				"hostname":      hostname,
 				"account_title": title,
+				"folder_id":     folderID,
+				"folder_name":   folderName,
+				"src_hostname":  "url",
 				"filePath":      sourceURL,
 				"file_name":     fileName,
 				"uploaded":      uploaded,

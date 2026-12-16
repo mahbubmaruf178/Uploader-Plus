@@ -1,4 +1,5 @@
 import type { JSX } from "solid-js";
+import { Icons } from "@/components/Icons";
 import { getProviderBadge } from "@/lib/providers";
 import type { UploadTask } from "@/types/app";
 
@@ -62,6 +63,13 @@ export interface HostBadgeMeta {
  * Returns icon, display label, and Tailwind color classes for a target host provider.
  */
 export const getHostBadgeMeta = (host?: string | null): HostBadgeMeta => {
+  if ((host || "").toLowerCase().trim() === "local") {
+    return {
+      icon: Icons.folder,
+      label: "LOCAL",
+      cls: "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30",
+    };
+  }
   const b = getProviderBadge(host);
   return {
     icon: b.icon,
@@ -87,7 +95,7 @@ export const compareUploadTasksLIFO = (
       tsFromId = raw > 1e15 ? raw / 1e6 : raw; // convert ns to ms
       subIdx = (Number(autoMatch[2]) || 0) * 1000 + (Number(autoMatch[3]) || 0);
     } else {
-      const upMatch = idStr.match(/^(?:up_copy|up|copy)_(\d+)_/);
+      const upMatch = idStr.match(/^(?:up_copy|copy_dl_task|copy_dl|copy_local|copyfolder|up|copy)_(\d+)_/);
       if (upMatch) {
         const raw = Number(upMatch[1]) || 0;
         tsFromId = raw > 1e15 ? raw / 1e6 : raw;
@@ -115,4 +123,155 @@ export const compareUploadTasksLIFO = (
     return metaB.subIdx - metaA.subIdx;
   }
   return String(b?.id || "").localeCompare(String(a?.id || ""));
+};
+
+export interface UploadRouteInfo {
+  taskName: string;
+  sourceHost: string;
+  sourceFolder: string;
+  sourceDisplay: string;
+  destHost: string;
+  destFolder: string;
+  destDisplay: string;
+  routeText: string;
+  tooltip: string;
+}
+
+const formatHostWithAccount = (rawHost?: string | null, rawTitle?: string | null): string => {
+  const hostKey = String(rawHost || "").trim();
+  const title = String(rawTitle || "").trim();
+  if (!hostKey) return "Cloud";
+  if (hostKey.toLowerCase() === "local" || hostKey.toLowerCase() === "local file") {
+    return "Local";
+  }
+  if (hostKey.toLowerCase() === "url") {
+    return "URL";
+  }
+  const badge = getProviderBadge(hostKey);
+  const label = badge.label || hostKey;
+  if (
+    title &&
+    title.toLowerCase() !== label.toLowerCase() &&
+    title.toLowerCase() !== hostKey.toLowerCase() &&
+    title.toLowerCase() !== "local disk"
+  ) {
+    return `${label} (${title})`;
+  }
+  return label;
+};
+
+const extractLocalParentFolder = (filePath: string): string => {
+  const parts = filePath.split(/[/\\]+/).filter(Boolean);
+  if (parts.length < 2) return "Root";
+  const parent = parts[parts.length - 2];
+  if (!parent || /^[a-zA-Z]:$/.test(parent)) return "Root";
+  return parent;
+};
+
+const parseHostAndAccountExpr = (expr: string): string => {
+  const trimmed = expr.trim();
+  const parenIdx = trimmed.indexOf(" (");
+  if (parenIdx > 0 && trimmed.endsWith(")")) {
+    const h = trimmed.slice(0, parenIdx).trim();
+    const t = trimmed.slice(parenIdx + 2, -1).trim();
+    return formatHostWithAccount(h, t);
+  }
+  return formatHostWithAccount(trimmed, "");
+};
+
+/**
+ * Formats an upload/copy/sync task into a clear task name and
+ * "Source / Folder → Destination / Folder" route summary.
+ */
+export const formatUploadRoute = (task: UploadTask): UploadRouteInfo => {
+  const fp = String(task.filePath || task.file_path || "").trim();
+  const rawName = String(task.name || task.file_name || task.filename || "").trim();
+  const taskName = rawName || (fp ? fp.split(/[/\\]/).pop() || "Video File" : "Video File");
+
+  const destHost = formatHostWithAccount(
+    task.hostname || task.host || "cloud",
+    task.accountTitle || task.account_title
+  );
+  let destFolder = String(
+    task.folderName || task.folder_name || task.folderId || task.folder_id || ""
+  ).trim();
+
+  let sourceHost = "";
+  let sourceFolder = String(task.srcFolderName || "").trim();
+  const explicitSrcHost = String(task.srcHostname || "").trim();
+
+  if (explicitSrcHost && explicitSrcHost.toLowerCase() !== "local" && explicitSrcHost.toLowerCase() !== "url") {
+    sourceHost = formatHostWithAccount(explicitSrcHost, task.srcTitle);
+    if (!sourceFolder) sourceFolder = "Root";
+  }
+
+  // Fallback / legacy parsing for virtual cross-host & Task Runner paths starting with "["
+  if (fp.startsWith("[")) {
+    const colonRunnerMatch = fp.match(/^\[Task Runner:\s*([^\]-]+?)\s*(?:->|➔)\s*([^\]]+)\]\s*(.*)$/);
+    const bracketPairMatch = !colonRunnerMatch
+      ? fp.match(/^\[([^\]-]+?)\s*(?:->|➔)\s*([^\]]+)\]\s*(.*)$/)
+      : null;
+
+    if (colonRunnerMatch || bracketPairMatch) {
+      const m = (colonRunnerMatch || bracketPairMatch)!;
+      if (!sourceHost) sourceHost = formatHostWithAccount(m[1], task.srcTitle);
+      const fld = m[3].replace(/\/+$/, "").trim();
+      if (!sourceFolder && fld) sourceFolder = fld;
+    } else {
+      const actionArrowMatch = fp.match(/^\[([^\]]+)\]\s*(.+?)\s*(?:➔|->)\s*(.+)$/);
+      if (actionArrowMatch) {
+        const srcExpr = actionArrowMatch[2].trim();
+        const dstExpr = actionArrowMatch[3].trim();
+        const srcSlash = srcExpr.indexOf(" / ");
+        if (srcSlash > 0) {
+          if (!sourceHost) sourceHost = parseHostAndAccountExpr(srcExpr.slice(0, srcSlash));
+          if (!sourceFolder) sourceFolder = srcExpr.slice(srcSlash + 3).trim();
+        } else if (!sourceHost) {
+          sourceHost = parseHostAndAccountExpr(srcExpr);
+        }
+
+        const dstSlash = dstExpr.indexOf(" / ");
+        if (dstSlash > 0 && !destFolder) {
+          destFolder = dstExpr.slice(dstSlash + 3).trim();
+        }
+      }
+    }
+  }
+
+  if (!sourceHost) {
+    if (explicitSrcHost.toLowerCase() === "url" || /^https?:\/\//i.test(fp)) {
+      sourceHost = "URL";
+      try {
+        const parsed = new URL(fp);
+        sourceFolder = sourceFolder || parsed.hostname || "Remote URL";
+      } catch {
+        sourceFolder = sourceFolder || "Remote URL";
+      }
+    } else {
+      sourceHost = "Local";
+      if (!sourceFolder && fp && !fp.startsWith("[")) {
+        sourceFolder = extractLocalParentFolder(fp);
+      }
+    }
+  }
+
+  if (!sourceFolder) sourceFolder = "Root";
+  if (!destFolder) destFolder = "Root";
+
+  const sourceDisplay = `${sourceHost} / ${sourceFolder}`;
+  const destDisplay = `${destHost} / ${destFolder}`;
+  const routeText = `${sourceDisplay} → ${destDisplay}`;
+  const tooltip = fp && !fp.startsWith("[") ? `${taskName}\n${routeText}\n${fp}` : `${taskName}\n${routeText}`;
+
+  return {
+    taskName,
+    sourceHost,
+    sourceFolder,
+    sourceDisplay,
+    destHost,
+    destFolder,
+    destDisplay,
+    routeText,
+    tooltip,
+  };
 };

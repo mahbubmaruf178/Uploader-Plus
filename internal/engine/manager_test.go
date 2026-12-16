@@ -174,3 +174,52 @@ func TestDownloadManager_RedownloadChecksDisk(t *testing.T) {
 	}
 	_ = dm.DeleteTask(ctx, autoRedlTask.ID, true)
 }
+
+func TestDownloadManager_CreateTaskWithConfig_SkipAutoUpload(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "128")
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(make([]byte, 128))
+		}
+	}))
+	defer server.Close()
+
+	tempDir, err := os.MkdirTemp("", "dm_skip_auto_*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	dbPath := filepath.Join(tempDir, "dm_skip_auto.db")
+	dm, err := NewDownloadManager(tempDir, dbPath)
+	if err != nil {
+		t.Fatalf("NewDownloadManager failed: %v", err)
+	}
+	defer dm.Close()
+
+	ctx := context.Background()
+	task, err := dm.CreateTaskWithConfig(ctx, CreateTaskOpts{
+		Name:           "cloud-file.bin",
+		URL:            server.URL + "/cloud-file.bin",
+		DestDir:        tempDir,
+		EngineType:     events.EngineTypeHTTP,
+		Connections:    2,
+		SkipAutoUpload: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskWithConfig failed: %v", err)
+	}
+	if !task.SkipAutoUpload {
+		t.Fatal("expected returned task to have SkipAutoUpload=true")
+	}
+
+	persisted, err := dm.Repo().GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("GetTask failed: %v", err)
+	}
+	if !persisted.SkipAutoUpload {
+		t.Fatal("expected persisted task in SQLite to have SkipAutoUpload=true")
+	}
+	_ = dm.DeleteTask(ctx, task.ID, true)
+}

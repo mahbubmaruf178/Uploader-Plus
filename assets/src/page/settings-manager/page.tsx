@@ -19,6 +19,7 @@ import {
   revertDraft,
   loadingSignal,
   settingsSignal,
+  restartingAppSignal,
 } from "./signals";
 
 import { SETTINGS_TABS } from "./helpers";
@@ -167,6 +168,38 @@ export default function SettingsManagerPage(): JSX.Element {
                 Saving...
               </Show>
             </button>
+          </div>
+        </div>
+      </Show>
+
+      {/* Fullscreen Restarting Overlay */}
+      <Show when={restartingAppSignal.value}>
+        <div class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div class="bg-[#0D1424] border border-indigo-500/35 rounded-2xl p-6 max-w-sm w-full text-center space-y-3 shadow-2xl">
+            <svg
+              class="animate-spin h-8 w-8 text-indigo-400 mx-auto"
+              fill="none"
+              viewBox="0 0 24 24"
+            >
+              <circle
+                class="opacity-25"
+                cx="12"
+                cy="12"
+                r="10"
+                stroke="currentColor"
+                stroke-width="4"
+              />
+              <path
+                class="opacity-75"
+                fill="currentColor"
+                d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+              />
+            </svg>
+            <h3 class="text-sm font-bold text-white">Restarting Uploader Plus...</h3>
+            <p class="text-xs text-slate-400 leading-relaxed">
+              Stopping engines cleanly and relaunching with your updated settings. The app will
+              reconnect automatically.
+            </p>
           </div>
         </div>
       </Show>

@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 860" fill="none">
+  <defs>
+    <linearGradient id="logoG" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5"/><stop offset="50%" stop-color="#7C3AED"/><stop offset="100%" stop-color="#F43F5E"/>
+    </linearGradient>
+    <linearGradient id="progG" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366F1"/><stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <style>
+      .f { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    </style>
+  </defs>
+
+  <rect width="1440" height="860" rx="16" fill="#0B0F19"/>
+  <rect x="0.5" y="0.5" width="1439" height="859" rx="15.5" stroke="#1E293B"/>
+
+  <!-- Sidebar -->
+  <rect x="0" y="0" width="224" height="860" rx="16" fill="#090D16"/>
+  <rect x="208" y="0" width="16" height="860" fill="#090D16"/>
+  <line x1="224" y1="0" x2="224" y2="860" stroke="#1E293B"/>
+  <g transform="translate(18, 20)">
+    <rect width="34" height="34" rx="10" fill="url(#logoG)"/>
+    <text x="17" y="22" text-anchor="middle" fill="#FFF" font-size="13" font-weight="800" class="f">U+</text>
+    <text x="44" y="16" fill="#F8FAFC" font-size="14" font-weight="800" class="f">Uploader Plus</text>
+    <text x="44" y="31" fill="#34D399" font-size="10" class="m">● v1.0 BETA</text>
+  </g>
+  <g font-size="12.5" class="f">
+    <text x="40" y="114" fill="#94A3B8">Dashboard</text>
+    <text x="40" y="152" fill="#94A3B8">Download Manager</text>
+    <text x="40" y="190" fill="#94A3B8">Upload Manager</text>
+    <text x="40" y="228" fill="#94A3B8">Local Files</text>
+    <text x="40" y="266" fill="#94A3B8">Cloud Files</text>
+    <rect x="10" y="282" width="204" height="36" rx="10" fill="#4F46E5" fill-opacity="0.2" stroke="#6366F1" stroke-opacity="0.45"/>
+    <text x="40" y="305" fill="#E0E7FF" font-weight="700">Folder Compare</text>
+    <text x="40" y="344" fill="#94A3B8">Auto Motion</text>
+    <text x="40" y="380" fill="#94A3B8">Task Runner</text>
+    <text x="40" y="416" fill="#94A3B8">Host Manager</text>
+    <text x="40" y="452" fill="#94A3B8">Settings</text>
+  </g>
+
+  <!-- Main Workspace -->
+  <g transform="translate(224, 0)">
+    <!-- Top Header Bar -->
+    <rect width="1216" height="72" fill="#0B0F19"/>
+    <line x1="0" y1="72" x2="1216" y2="72" stroke="#1E293B"/>
+    <text x="24" y="32" fill="#FFFFFF" font-size="19" font-weight="800" class="f">⇄ Visual Folder Comparison</text>
+    <text x="24" y="53" fill="#94A3B8" font-size="11.5" class="f">Compare any two Local or Cloud folders side by side, spot differences, and copy (skip if exists), move, or sync.</text>
+
+    <!-- Action Controls -->
+    <rect x="742" y="20" width="152" height="32" rx="9" fill="#0F172A" stroke="#334155"/>
+    <text x="818" y="40" text-anchor="middle" fill="#CBD5E1" font-size="11" font-weight="700" class="f">Size &amp; ModTime ▾</text>
+    <rect x="904" y="20" width="136" height="32" rx="9" fill="#10B981" fill-opacity="0.18" stroke="#10B981" stroke-opacity="0.45"/>
+    <text x="972" y="40" text-anchor="middle" fill="#6EE7B7" font-size="11" font-weight="700" class="f">Copy Missing →</text>
+    <rect x="1050" y="20" width="142" height="32" rx="9" fill="#4F46E5"/>
+    <text x="1121" y="40" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700" class="f">↻ Recursive Sync</text>
+
+    <!-- Dual Pane Headers -->
+    <g transform="translate(24, 88)">
+      <!-- Left Source Card -->
+      <rect width="574" height="72" rx="12" fill="#0D1424" stroke="#1E293B"/>
+      <rect x="14" y="14" width="38" height="38" rx="10" fill="#F59E0B" fill-opacity="0.16"/>
+      <text x="33" y="38" text-anchor="middle" fill="#FBBF24" font-size="14" font-weight="800" class="f">PC</text>
+      <text x="64" y="30" fill="#F8FAFC" font-size="13" font-weight="800" class="f">Local Folder · Studio-Exports</text>
+      <text x="64" y="48" fill="#94A3B8" font-size="11" class="m">C:\Users\Studio\Downloads\Studio-Exports</text>
+      <rect x="464" y="18" width="96" height="28" rx="8" fill="#0F172A" stroke="#334155"/>
+      <text x="512" y="36" text-anchor="middle" fill="#CBD5E1" font-size="10.5" font-weight="700" class="f">+ New Folder</text>
+
+      <!-- Right Destination Card -->
+      <g transform="translate(594, 0)">
+        <rect width="574" height="72" rx="12" fill="#0D1424" stroke="#1E293B"/>
+        <rect x="14" y="14" width="38" height="38" rx="10" fill="#10B981" fill-opacity="0.16"/>
+        <text x="33" y="38" text-anchor="middle" fill="#34D399" font-size="13" font-weight="800" class="f">GD</text>
+        <text x="64" y="30" fill="#F8FAFC" font-size="13" font-weight="800" class="f">Google Drive (Primary) · Backups/2026</text>
+        <text x="64" y="48" fill="#34D399" font-size="11" class="m">11.97 GB free / 15.00 GB · /Backups/2026</text>
+        <rect x="464" y="18" width="96" height="28" rx="8" fill="#0F172A" stroke="#334155"/>
+        <text x="512" y="36" text-anchor="middle" fill="#CBD5E1" font-size="10.5" font-weight="700" class="f">+ New Folder</text>
+      </g>
+    </g>
+
+    <!-- Diff Filter Chips + Search -->
+    <g transform="translate(24, 174)" font-size="11" font-weight="700" class="f">
+      <rect width="74" height="28" rx="8" fill="#4F46E5"/><text x="37" y="18" text-anchor="middle" fill="#FFF">All · 7</text>
+      <rect x="82" width="102" height="28" rx="8" fill="#0EA5E9" fill-opacity="0.15" stroke="#38BDF8" stroke-opacity="0.35"/><text x="133" y="18" text-anchor="middle" fill="#7DD3FC">Left Only · 2</text>
+      <rect x="192" width="108" height="28" rx="8" fill="#A855F7" fill-opacity="0.15" stroke="#C084FC" stroke-opacity="0.35"/><text x="246" y="18" text-anchor="middle" fill="#D8B4FE">Right Only · 1</text>
+      <rect x="308" width="104" height="28" rx="8" fill="#F59E0B" fill-opacity="0.15" stroke="#FBBF24" stroke-opacity="0.35"/><text x="360" y="18" text-anchor="middle" fill="#FCD34D">Different · 2</text>
+      <rect x="420" width="104" height="28" rx="8" fill="#10B981" fill-opacity="0.15" stroke="#34D399" stroke-opacity="0.35"/><text x="472" y="18" text-anchor="middle" fill="#6EE7B7">Identical · 2</text>
+
+      <rect x="556" width="212" height="28" rx="8" fill="#0F172A" stroke="#334155"/>
+      <text x="662" y="18" text-anchor="middle" fill="#A5B4FC">Copy (Skip if Exists) →</text>
+      <rect x="936" width="232" height="28" rx="8" fill="#0F172A" stroke="#1E293B"/>
+      <text x="950" y="18" fill="#64748B" font-weight="500">Filter compared files...</text>
+    </g>
+
+    <!-- Dual-Pane Diff Comparison Table -->
+    <g transform="translate(24, 218)">
+      <rect width="1168" height="534" rx="14" fill="#0D1424" stroke="#1E293B"/>
+      <!-- Table Header -->
+      <rect width="1168" height="38" rx="14" fill="#090D16"/>
+      <line x1="0" y1="38" x2="1168" y2="38" stroke="#1E293B"/>
+      <text x="20" y="23" fill="#94A3B8" font-size="10.5" font-weight="800" class="f">LEFT PANE (LOCAL DISK)</text>
+      <text x="584" y="23" text-anchor="middle" fill="#94A3B8" font-size="10.5" font-weight="800" class="f">STATUS &amp; ACTIONS</text>
+      <text x="720" y="23" fill="#94A3B8" font-size="10.5" font-weight="800" class="f">RIGHT PANE (GOOGLE DRIVE)</text>
+
+      <!-- Row 1: Folder -->
+      <g transform="translate(0, 38)">
+        <line x1="0" y1="68" x2="1168" y2="68" stroke="#1E293B"/>
+        <text x="20" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">📁  4K-Masters</text>
+        <text x="46" y="49" fill="#64748B" font-size="10.5" class="m">Folder · Double-click to open both panes</text>
+        <rect x="524" y="20" width="120" height="26" rx="7" fill="#1E293B"/>
+        <text x="584" y="37" text-anchor="middle" fill="#94A3B8" font-size="10.5" font-weight="700" class="f">● Matched Folder</text>
+        <text x="720" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">📁  4K-Masters</text>
+        <text x="746" y="49" fill="#64748B" font-size="10.5" class="m">Folder · Ready</text>
+      </g>
+
+      <!-- Row 2: Left Only -->
+      <g transform="translate(0, 106)">
+        <rect width="1168" height="68" fill="#0EA5E9" fill-opacity="0.06"/>
+        <line x1="0" y1="68" x2="1168" y2="68" stroke="#1E293B"/>
+        <text x="20" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">🎬  Master-Cut-04.mp4</text>
+        <text x="46" y="49" fill="#94A3B8" font-size="10.5" class="m">2.40 GB · Today 18:10</text>
+        <rect x="498" y="20" width="84" height="26" rx="7" fill="#0EA5E9" fill-opacity="0.18" stroke="#38BDF8" stroke-opacity="0.4"/>
+        <text x="540" y="37" text-anchor="middle" fill="#7DD3FC" font-size="10.5" font-weight="700" class="f">Left Only</text>
+        <rect x="590" y="20" width="72" height="26" rx="7" fill="#4F46E5"/>
+        <text x="626" y="37" text-anchor="middle" fill="#FFF" font-size="10.5" font-weight="700" class="f">Copy →</text>
+        <text x="720" y="38" fill="#475569" font-size="11.5" font-style="italic" class="f">— Not present in destination —</text>
+      </g>
+
+      <!-- Row 3: Different -->
+      <g transform="translate(0, 174)">
+        <rect width="1168" height="68" fill="#F59E0B" fill-opacity="0.05"/>
+        <line x1="0" y1="68" x2="1168" y2="68" stroke="#1E293B"/>
+        <text x="20" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">📦  Project-Assets.zip</text>
+        <text x="46" y="49" fill="#94A3B8" font-size="10.5" class="m">942 MB · Newer (18:42)</text>
+        <rect x="498" y="20" width="84" height="26" rx="7" fill="#F59E0B" fill-opacity="0.18" stroke="#FBBF24" stroke-opacity="0.4"/>
+        <text x="540" y="37" text-anchor="middle" fill="#FCD34D" font-size="10.5" font-weight="700" class="f">Different</text>
+        <rect x="590" y="20" width="72" height="26" rx="7" fill="#0F172A" stroke="#334155"/>
+        <text x="626" y="37" text-anchor="middle" fill="#CBD5E1" font-size="10.5" font-weight="700" class="f">Sync →</text>
+        <text x="720" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">📦  Project-Assets.zip</text>
+        <text x="746" y="49" fill="#94A3B8" font-size="10.5" class="m">890 MB · Older (Yesterday)</text>
+      </g>
+
+      <!-- Row 4: Identical -->
+      <g transform="translate(0, 242)">
+        <line x1="0" y1="68" x2="1168" y2="68" stroke="#1E293B"/>
+        <text x="20" y="30" fill="#CBD5E1" font-size="12.5" font-weight="700" class="f">🎬  Intro-Trailer.mp4</text>
+        <text x="46" y="49" fill="#64748B" font-size="10.5" class="m">410.5 MB · Dec 14</text>
+        <rect x="524" y="20" width="120" height="26" rx="7" fill="#10B981" fill-opacity="0.15" stroke="#34D399" stroke-opacity="0.35"/>
+        <text x="584" y="37" text-anchor="middle" fill="#6EE7B7" font-size="10.5" font-weight="700" class="f">✓ Identical</text>
+        <text x="720" y="30" fill="#CBD5E1" font-size="12.5" font-weight="700" class="f">🎬  Intro-Trailer.mp4</text>
+        <text x="746" y="49" fill="#64748B" font-size="10.5" class="m">410.5 MB · Dec 14</text>
+      </g>
+
+      <!-- Row 5: Left Only -->
+      <g transform="translate(0, 310)">
+        <rect width="1168" height="68" fill="#0EA5E9" fill-opacity="0.06"/>
+        <line x1="0" y1="68" x2="1168" y2="68" stroke="#1E293B"/>
+        <text x="20" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">🎵  Raw-Audio-Stems.flac</text>
+        <text x="46" y="49" fill="#94A3B8" font-size="10.5" class="m">184.2 MB · Today 17:05</text>
+        <rect x="498" y="20" width="84" height="26" rx="7" fill="#0EA5E9" fill-opacity="0.18" stroke="#38BDF8" stroke-opacity="0.4"/>
+        <text x="540" y="37" text-anchor="middle" fill="#7DD3FC" font-size="10.5" font-weight="700" class="f">Left Only</text>
+        <rect x="590" y="20" width="72" height="26" rx="7" fill="#4F46E5"/>
+        <text x="626" y="37" text-anchor="middle" fill="#FFF" font-size="10.5" font-weight="700" class="f">Copy →</text>
+        <text x="720" y="38" fill="#475569" font-size="11.5" font-style="italic" class="f">— Not present in destination —</text>
+      </g>
+
+      <!-- Row 6: Right Only -->
+      <g transform="translate(0, 378)">
+        <rect width="1168" height="68" fill="#A855F7" fill-opacity="0.06"/>
+        <line x1="0" y1="68" x2="1168" y2="68" stroke="#1E293B"/>
+        <text x="20" y="38" fill="#475569" font-size="11.5" font-style="italic" class="f">— Not present on local disk —</text>
+        <rect x="496" y="20" width="74" height="26" rx="7" fill="#10B981" fill-opacity="0.2" stroke="#34D399" stroke-opacity="0.4"/>
+        <text x="533" y="37" text-anchor="middle" fill="#6EE7B7" font-size="10.5" font-weight="700" class="f">← Pull</text>
+        <rect x="578" y="20" width="90" height="26" rx="7" fill="#A855F7" fill-opacity="0.18" stroke="#C084FC" stroke-opacity="0.4"/>
+        <text x="623" y="37" text-anchor="middle" fill="#D8B4FE" font-size="10.5" font-weight="700" class="f">Right Only</text>
+        <text x="720" y="30" fill="#F8FAFC" font-size="12.5" font-weight="700" class="f">📄  Archive-Notes.pdf</text>
+        <text x="746" y="49" fill="#94A3B8" font-size="10.5" class="m">2.4 MB · Cloud Only</text>
+      </g>
+
+      <!-- Row 7: Identical -->
+      <g transform="translate(0, 446)">
+        <text x="20" y="30" fill="#CBD5E1" font-size="12.5" font-weight="700" class="f">🎬  Episode-01-Final.mkv</text>
+        <text x="46" y="49" fill="#64748B" font-size="10.5" class="m">1.82 GB · Dec 12</text>
+        <rect x="524" y="20" width="120" height="26" rx="7" fill="#10B981" fill-opacity="0.15" stroke="#34D399" stroke-opacity="0.35"/>
+        <text x="584" y="37" text-anchor="middle" fill="#6EE7B7" font-size="10.5" font-weight="700" class="f">✓ Identical</text>
+        <text x="720" y="30" fill="#CBD5E1" font-size="12.5" font-weight="700" class="f">🎬  Episode-01-Final.mkv</text>
+        <text x="746" y="49" fill="#64748B" font-size="10.5" class="m">1.82 GB · Dec 12</text>
+      </g>
+    </g>
+
+    <!-- Bottom Live Sync Progress Strip -->
+    <g transform="translate(24, 770)">
+      <rect width="1168" height="66" rx="14" fill="#4F46E5" fill-opacity="0.12" stroke="#6366F1" stroke-opacity="0.4"/>
+      <text x="20" y="27" fill="#E0E7FF" font-size="12.5" font-weight="700" class="f">↻ Copying Missing Files (Skip if Exists) · Studio-Exports → Google Drive / Backups/2026</text>
+      <text x="1084" y="27" text-anchor="end" fill="#7DD3FC" font-size="12" font-weight="800" class="m">68%</text>
+      <rect x="1096" y="12" width="56" height="22" rx="6" fill="#F43F5E" fill-opacity="0.2" stroke="#F43F5E" stroke-opacity="0.4"/>
+      <text x="1124" y="27" text-anchor="middle" fill="#FDA4AF" font-size="10" font-weight="700" class="f">Cancel</text>
+      <rect x="20" y="42" width="1128" height="7" rx="3.5" fill="#0F172A"/>
+      <rect x="20" y="42" width="768" height="7" rx="3.5" fill="url(#progG)"/>
+    </g>
+  </g>
+</svg>

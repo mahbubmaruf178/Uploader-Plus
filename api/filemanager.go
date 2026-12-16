@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"uploaderplus/internal/filemanager"
 	"uploaderplus/pkg/logger"
@@ -26,6 +28,7 @@ func InitFileManagerRoutes(router *sockr.Router) {
 	router.On("filemanager/batch-delete", handleFileManagerBatchDelete)
 	router.On("filemanager/mkdir", handleFileManagerMkdir)
 	router.On("filemanager/read", handleFileManagerRead)
+	router.On("filemanager/copy", handleFileManagerCopy)
 }
 
 // handleFileManagerList handles WebSocket directory listing requests.
@@ -132,6 +135,125 @@ func handleFileManagerRead(c *sockr.Ctx) {
 	}
 
 	c.JSONMap(http.StatusOK, "status", "ok", "content", content)
+}
+
+// handleFileManagerCopy copies or moves a local file or folder between directories.
+func handleFileManagerCopy(c *sockr.Ctx) {
+	srcPath := sockr.PayloadAs[string](c.Payload, "src_path")
+	dstPath := sockr.PayloadAs[string](c.Payload, "dst_path")
+	name := sockr.PayloadAs[string](c.Payload, "name")
+	move := sockr.PayloadAs[bool](c.Payload, "move")
+	skipExisting := sockr.PayloadAs[bool](c.Payload, "skip_existing")
+	trackInUploader := sockr.PayloadAs[bool](c.Payload, "track_in_uploader")
+	srcFolderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "src_folder_name"))
+	dstFolderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "dst_folder_name"))
+
+	var mirrorTask *HostUploadTask
+	if trackInUploader {
+		srcDisplay := srcFolderName
+		if srcDisplay == "" {
+			srcDisplay = filepath.Base(strings.TrimSpace(srcPath))
+		}
+		if srcDisplay == "" || srcDisplay == "." {
+			srcDisplay = "Root"
+		}
+		dstDisplay := dstFolderName
+		if dstDisplay == "" {
+			dstDisplay = filepath.Base(strings.TrimSpace(dstPath))
+		}
+		if dstDisplay == "" || dstDisplay == "." {
+			dstDisplay = "Root"
+		}
+		actionWord := "Copy"
+		if move {
+			actionWord = "Move"
+		}
+		virtualPath := fmt.Sprintf("[%s] Local / %s ➔ Local / %s", actionWord, srcDisplay, dstDisplay)
+		taskID := fmt.Sprintf("copy_local_%d_%s", time.Now().UnixNano(), filepath.Base(name))
+		now := time.Now()
+		var initTotal int64
+		if resolvedSrc, rErr := fileManagerService.CleanPath(filepath.Join(srcPath, name)); rErr == nil {
+			if st, sErr := os.Stat(resolvedSrc); sErr == nil && !st.IsDir() {
+				initTotal = st.Size()
+			}
+		}
+		mirrorTask = &HostUploadTask{
+			ID:            taskID,
+			Hostname:      "local",
+			Name:          name,
+			FilePath:      virtualPath,
+			FolderName:    dstDisplay,
+			SrcHostname:   "local",
+			SrcFolderName: srcDisplay,
+			Status:        "UPLOADING",
+			Total:         initTotal,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		activeUploads.Store(taskID, mirrorTask)
+		broadcastHostEvent("host/upload-progress", sockr.Msg{
+			"event":           "host/upload-progress",
+			"upload_id":       taskID,
+			"hostname":        "local",
+			"folder_name":     dstDisplay,
+			"src_hostname":    "local",
+			"src_folder_name": srcDisplay,
+			"filePath":        virtualPath,
+			"file_name":       name,
+			"uploaded":        int64(0),
+			"total":           initTotal,
+			"speed":           float64(0),
+			"percent":         float64(0),
+			"status":          "UPLOADING",
+			"createdAt":       now.Format(time.RFC3339),
+		})
+		broadcastUploadTaskProgressThrottled(0)
+	}
+
+	skipped, err := fileManagerService.CopyOrMove(srcPath, name, dstPath, move, skipExisting)
+	if err != nil {
+		logger.Errorf("[FileManager] handleFileManagerCopy failed: %v", err)
+		if mirrorTask != nil {
+			mirrorTask.MarkFailed(err.Error())
+			saveHostUploadTask(mirrorTask)
+			pruneFinishedHostUploads()
+			broadcastHostEvent("host/upload-error", sockr.Msg{
+				"event":     "host/upload-error",
+				"upload_id": mirrorTask.ID,
+				"hostname":  "local",
+				"filePath":  mirrorTask.FilePath,
+				"message":   err.Error(),
+			})
+			broadcastUploadTaskProgressThrottled(0)
+		}
+		c.JSONMap(http.StatusBadRequest, "status", "error", "message", err.Error())
+		return
+	}
+	if mirrorTask != nil {
+		if skipped {
+			activeUploads.Delete(mirrorTask.ID)
+			broadcastUploadTaskProgressThrottled(0)
+		} else {
+			sz := mirrorTask.Total
+			if resolvedDst, rErr := fileManagerService.CleanPath(filepath.Join(dstPath, name)); rErr == nil {
+				if st, sErr := os.Stat(resolvedDst); sErr == nil && !st.IsDir() {
+					sz = st.Size()
+				}
+			}
+			mirrorTask.UpdateProgress(sz, sz, 0, 100)
+			mirrorTask.MarkCompleted(nil)
+			saveHostUploadTask(mirrorTask)
+			pruneFinishedHostUploads()
+			broadcastHostEvent("host/upload-complete", sockr.Msg{
+				"event":     "host/upload-complete",
+				"upload_id": mirrorTask.ID,
+				"hostname":  "local",
+				"filePath":  mirrorTask.FilePath,
+			})
+			broadcastUploadTaskProgressThrottled(0)
+		}
+	}
+	c.JSONMap(http.StatusOK, "status", "ok", "skipped", skipped)
 }
 
 // HandleUpload handles HTTP POST multipart file uploads to server storage.

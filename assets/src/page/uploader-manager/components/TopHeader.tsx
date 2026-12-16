@@ -1,22 +1,27 @@
 import type { JSX } from "solid-js";
-import { A } from "@solidjs/router";
 import { Icons } from "@/components/Icons";
 import {
+  autoTasksSignal,
+  hostUploadsSignal,
   metricsComputed,
-  checkingLinksSignal,
-  showAddModalSignal,
-  errorSignal,
-  fetchLocalFiles,
-  refreshAllUploads,
   handleClearFinished,
-  handleCheckLinksBatch,
+  showLimitsModalSignal,
 } from "../signals";
 
 export default function TopHeader(): JSX.Element {
-  const openNewUploadModal = () => {
-    errorSignal.value = null;
-    void fetchLocalFiles();
-    showAddModalSignal.value = true;
+  const finishedCount = () => {
+    const metrics = metricsComputed.value;
+    const fromMetrics = (metrics.completedCount || 0) + (metrics.failedCount || 0);
+    if (fromMetrics > 0) return fromMetrics;
+
+    let count = 0;
+    for (const t of autoTasksSignal.value) {
+      if (t.status !== "UPLOADING" && t.status !== "QUEUED" && t.status !== "PAUSED") count++;
+    }
+    for (const t of hostUploadsSignal.value) {
+      if (t.status !== "UPLOADING" && t.status !== "QUEUED" && t.status !== "PAUSED") count++;
+    }
+    return count;
   };
 
   return (
@@ -33,47 +38,34 @@ export default function TopHeader(): JSX.Element {
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      {/* Action Buttons */}
+      <div class="flex flex-wrap items-center gap-2 sm:gap-2.5">
         <button
           type="button"
-          onClick={openNewUploadModal}
-          class="px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-500 shadow-lg shadow-indigo-600/20 transition-all flex items-center gap-1.5 cursor-pointer"
-        >
-          <span class="inline-flex">{Icons.plus("w-3.5 h-3.5")}</span>
-          <span>New Upload</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleCheckLinksBatch()}
-          disabled={checkingLinksSignal.value}
-          class="px-3 py-1.5 sm:py-2 rounded-xl text-xs font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:bg-emerald-500/20 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          title="Check uploaded links for expired/deleted files"
-        >
-          <span class="inline-flex">{Icons.shield("w-3.5 h-3.5")}</span>
-          <span>{checkingLinksSignal.value ? "Checking Links..." : "Check Links"}</span>
-        </button>
-        <button
-          onClick={() => refreshAllUploads()}
-          class="px-3 py-1.5 sm:py-2 rounded-xl text-xs font-semibold text-slate-300 bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-all flex items-center gap-1.5 cursor-pointer"
-          title="Refresh Uploads"
-        >
-          <span class="inline-flex">{Icons.refresh("w-3.5 h-3.5")}</span>
-          <span>Refresh</span>
-        </button>
-        <button
           onClick={() => void handleClearFinished()}
-          class="px-3 py-1.5 sm:py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer"
+          disabled={finishedCount() === 0}
+          class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={
+            finishedCount() === 0
+              ? "No finished upload history to clear"
+              : "Clear completed, failed, and canceled uploads from history"
+          }
         >
-          <span class="inline-flex">{Icons.clear("w-3.5 h-3.5")}</span>
-          <span>Clear Finished</span>
+          {Icons.clear("w-3.5 h-3.5")}
+          <span>Clear History{finishedCount() > 0 ? ` (${finishedCount()})` : ""}</span>
         </button>
-        <A
-          href="/automotion"
-          class="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl text-xs font-semibold text-indigo-300 bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/30 transition-all flex items-center gap-1.5 cursor-pointer"
+
+        <button
+          type="button"
+          onClick={() => {
+            showLimitsModalSignal.value = true;
+          }}
+          class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer"
+          title="Configure upload speed & concurrency limits"
         >
-          <span class="inline-flex">{Icons.settings("w-3.5 h-3.5")}</span>
-          <span>AutoMotion Config</span>
-        </A>
+          {Icons.settings("w-3.5 h-3.5")}
+          <span>Limits</span>
+        </button>
       </div>
     </div>
   );

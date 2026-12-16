@@ -56,6 +56,17 @@
       ],
     },
     {
+      title: "Visual Folder Comparison & Dual-Pane Manager",
+      url: "Uploader Plus — Folder Compare",
+      src: "./screenshots/folder-compare.svg",
+      desc: "Compare Local and Cloud folders side by side, filter Left Only / Right Only / Different / Identical files, copy skipping duplicates, or launch Recursive Sync.",
+      badges: [
+        { text: "Local ↔ Cloud Diff", cls: "" },
+        { text: "Copy (Skip if Exists)", cls: "cap-emerald" },
+        { text: "Recursive Sync", cls: "cap-amber" },
+      ],
+    },
+    {
       title: "Easy Settings, Speed Schedules & Security",
       url: "Uploader Plus — Settings",
       src: "./screenshots/settings-security.svg",

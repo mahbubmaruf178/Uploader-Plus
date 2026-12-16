@@ -6,9 +6,6 @@ import {
   testingItemsSignal,
   searchQuerySignal,
   oauthFlowSignal,
-  quotasSignal,
-  quotasLoadingSignal,
-  fetchHostQuotas,
   toggleVisibility,
   testConnection,
   openEditModal,
@@ -18,13 +15,6 @@ import {
   type HostServiceItem,
 } from "../signals";
 import { getProviderOAuthHref } from "../helpers";
-
-const formatQuotaBytes = (bytes: number): string => {
-  if (!bytes || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${(bytes / Math.pow(1024, idx)).toFixed(idx >= 3 ? 2 : 1)} ${units[idx]}`;
-};
 
 export interface HostCardProps {
   service: HostServiceItem;
@@ -112,7 +102,6 @@ export function HostCard(props: HostCardProps): JSX.Element {
                 const itemKey = () => `${props.service.key}-${account.title}`;
                 const isVisible = () => !!visibleKeysSignal.value[itemKey()];
                 const isTesting = () => !!testingItemsSignal.value[itemKey()];
-                const quota = () => quotasSignal.value[itemKey()];
                 const isOAuthHost = () =>
                   props.service.key === "google_drive" ||
                   props.service.key === "onedrive" ||
@@ -360,94 +349,6 @@ export function HostCard(props: HostCardProps): JSX.Element {
                         </div>
                       </Show>
                     </div>
-
-                    {/* Cloud Storage Quota Bar */}
-                    <Show
-                      when={(() => {
-                        const qv = quota();
-                        return qv && qv.supported && qv.total_bytes > 0 ? qv : null;
-                      })()}
-                      fallback={
-                        <Show
-                          when={(() => {
-                            const qv = quota();
-                            return qv && qv.supported && qv.error ? qv : null;
-                          })()}
-                        >
-                          {(qErr) => (
-                            <div
-                              class="bg-slate-900/50 px-2.5 py-2 rounded-lg border border-slate-800/70 flex items-center justify-between text-[11px]"
-                              title={qErr().error}
-                            >
-                              <span class="text-slate-500">Quota unavailable</span>
-                              <button
-                                type="button"
-                                disabled={quotasLoadingSignal.value}
-                                onClick={() => void fetchHostQuotas(true)}
-                                class="text-slate-500 hover:text-indigo-400 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
-                                title={qErr().error || "Retry cloud storage quota"}
-                              >
-                                <span
-                                  class={
-                                    quotasLoadingSignal.value ? "animate-spin inline-flex" : "inline-flex"
-                                  }
-                                >
-                                  {Icons.refresh("w-3 h-3")}
-                                </span>
-                                <span class="text-[10px]">Retry</span>
-                              </button>
-                            </div>
-                          )}
-                        </Show>
-                      }
-                    >
-                      {(q) => (
-                        <div class="bg-slate-900/70 p-2.5 rounded-lg border border-slate-800/80 space-y-1.5">
-                          <div class="flex items-center justify-between text-[11px]">
-                            <span class="text-slate-400 font-semibold">Cloud Storage</span>
-                            <div class="flex items-center gap-2 font-mono text-slate-300">
-                              <span>
-                                {formatQuotaBytes(q().used_bytes)} /{" "}
-                                {formatQuotaBytes(q().total_bytes)}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={quotasLoadingSignal.value}
-                                onClick={() => void fetchHostQuotas(true)}
-                                class="text-slate-500 hover:text-indigo-400 disabled:opacity-50 cursor-pointer"
-                                title="Refresh cloud storage quota"
-                              >
-                                <span
-                                  class={
-                                    quotasLoadingSignal.value
-                                      ? "animate-spin inline-flex text-indigo-400"
-                                      : "inline-flex"
-                                  }
-                                >
-                                  {Icons.refresh("w-3 h-3")}
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                          <div class="w-full h-1.5 rounded-full bg-slate-950 overflow-hidden">
-                            <div
-                              class={`h-1.5 rounded-full transition-all ${
-                                q().used_percent > 90
-                                  ? "bg-rose-500"
-                                  : q().used_percent > 75
-                                    ? "bg-amber-500"
-                                    : "bg-emerald-500"
-                              }`}
-                              style={{ width: `${Math.min(100, Math.max(1, q().used_percent))}%` }}
-                            />
-                          </div>
-                          <div class="flex items-center justify-between text-[10px] text-slate-500 font-mono">
-                            <span>{formatQuotaBytes(q().free_bytes)} free</span>
-                            <span>{q().used_percent.toFixed(1)}% used</span>
-                          </div>
-                        </div>
-                      )}
-                    </Show>
                   </div>
                 );
               }}

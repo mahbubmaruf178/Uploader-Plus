@@ -123,6 +123,18 @@ export function TaskFilters(): JSX.Element {
             >
               <span class="inline-flex">{Icons.magnet("w-3 h-3")}</span> <span>BitTorrent</span>
             </button>
+            <button
+              onClick={() => {
+                engineFilterSignal.value = "CLOUD";
+              }}
+              class={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors flex items-center gap-1 ${
+                engineFilterSignal.value === "CLOUD"
+                  ? "bg-emerald-600 text-white"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span class="inline-flex">{Icons.cloud("w-3 h-3")}</span> <span>Cloud</span>
+            </button>
           </div>
         </div>
 

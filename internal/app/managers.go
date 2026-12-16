@@ -1,13 +1,17 @@
 package app
 
 import (
+	"fmt"
+
 	"uploaderplus/api"
 	"uploaderplus/internal/automotion"
 	"uploaderplus/internal/cache"
 	"uploaderplus/internal/config"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/internal/engine"
 	"uploaderplus/internal/notifications"
 	"uploaderplus/internal/persistence"
+	"uploaderplus/internal/progress"
 	"uploaderplus/internal/uploadqueue"
 	"uploaderplus/pkg/logger"
 )
@@ -58,6 +62,40 @@ func initManagers() {
 		})
 	})
 
+	// Notify UI in-app whenever crashguard recovers a background panic without closing the app
+	crashguard.SetOnPanicHook(func(component string, recovered any, reportPath string) {
+		if component == "supervisor" {
+			return
+		}
+		msg := fmt.Sprintf("Recovered from an unexpected error in %s (%v). The app remains running.", component, recovered)
+		if reportPath != "" {
+			msg += fmt.Sprintf(" Report: %s", reportPath)
+		}
+		notifications.Publish(notifications.Notification{
+			Type:        notifications.EventSystemAlert,
+			Category:    notifications.CategoryError,
+			Severity:    notifications.SeverityWarning,
+			Title:       fmt.Sprintf("Recovered Error (%s)", component),
+			Message:     msg,
+			Host:        "CrashGuard",
+			ActionLabel: "View Notifications",
+			ActionHref:  "/notifications",
+		})
+	})
+
+	if crashguard.WasRecoveredFromCrash() {
+		notifications.PublishAndLog(notifications.Notification{
+			Type:        notifications.EventSystemAlert,
+			Category:    notifications.CategorySystem,
+			Severity:    notifications.SeverityWarning,
+			Title:       "App Automatically Recovered",
+			Message:     fmt.Sprintf("Uploader Plus automatically recovered from an unexpected crash (recovery #%d). Saved downloads and settings remain intact.", crashguard.CrashRecoveryCount()),
+			Host:        "CrashGuard",
+			ActionLabel: "Open Diagnostics",
+			ActionHref:  "/settings",
+		})
+	}
+
 	// Legacy standalone torrentpkg.Manager is intentionally lazy-initialized in api/torrent.go
 	// only if legacy torrent/* endpoints are invoked, avoiding a duplicate anacrolix/torrent.Client
 	// competing with DownloadManager's torrent engine for sockets, DHT/uTP loops, and BoltDB locks.
@@ -82,6 +120,7 @@ func applyConcurrencyLimits() {
 			engine.Instance.SetGlobalLimits(appCfg.GlobalDownloadLimit, appCfg.GlobalUploadLimit)
 		}
 	}
+	progress.SetGlobalUploadLimit(appCfg.GlobalUploadLimit)
 	if appCfg.MaxActiveUploads > 0 {
 		automotion.Instance.SetMaxActiveUploads(appCfg.MaxActiveUploads)
 		uploadqueue.Global.SetLimit(appCfg.MaxActiveUploads)

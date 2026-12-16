@@ -337,7 +337,8 @@ func replaceBinary(exePath, tmpPath string) error {
 	return nil
 }
 
-// RestartSelf spawns the newly installed binary with the original arguments so the caller can exit cleanly.
+// RestartSelf spawns the newly installed or current binary with UP_RESTART_WAIT_PID set
+// so the child waits for this process to finish releasing ports/locks before starting.
 func RestartSelf(args []string) error {
 	exePath, err := os.Executable()
 	if err != nil {
@@ -350,6 +351,8 @@ func RestartSelf(args []string) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
+	cmd.Env = buildRestartEnv(os.Environ(), os.Getpid())
+	configureDetachedRelaunch(cmd)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to relaunch %s: %w", exePath, err)
 	}

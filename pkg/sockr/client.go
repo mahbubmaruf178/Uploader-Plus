@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,6 +185,9 @@ func (c *Ctx) readPump() {
 func (c *Ctx) writePump() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer func() {
+		if rec := recover(); rec != nil {
+			logger.Errorf("[SockR] Recovered panic in writePump for client %s: %v\n%s", c.UserID, rec, string(debug.Stack()))
+		}
 		ticker.Stop()
 		if c.conn != nil {
 			_ = c.conn.CloseNow()

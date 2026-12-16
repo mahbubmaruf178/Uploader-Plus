@@ -39,6 +39,7 @@ func GetDefaultAppConfig() AppSettings {
 		MinSplitSizeMB:         1,
 		ChunkBufferSizeKB:      64,
 		UserAgent:              "UploaderPlus/2.0",
+		EnableBitTorrent:       true,
 		TorrentPort:            0,
 		EnableDHT:              false,
 		EnableUTP:              false,
@@ -138,7 +139,7 @@ func ReloadAppConfig() (*AppSettings, error) {
 		return nil, fmt.Errorf("failed to read config file %s: %w", appConfigPath, err)
 	}
 
-	var settings AppSettings
+	settings := GetDefaultAppConfig()
 	if err := toml.Unmarshal(file, &settings); err != nil {
 		logger.Errorf("[Config] ReloadAppConfig: toml.Unmarshal failed: %v", err)
 		return nil, fmt.Errorf("failed to parse config file %s: %w", appConfigPath, err)
@@ -201,4 +202,12 @@ func GetServerAddr() (string, int) {
 		}
 	}
 	return host, port
+}
+
+// IsBitTorrentEnabled reports whether the BitTorrent engine is enabled in app configuration (defaults to true).
+func IsBitTorrentEnabled() bool {
+	if cfg, err := GetAppConfig(); err == nil && cfg != nil {
+		return cfg.EnableBitTorrent
+	}
+	return true
 }

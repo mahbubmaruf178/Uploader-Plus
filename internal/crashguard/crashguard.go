@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"uploaderplus/pkg/logger"
@@ -18,12 +19,37 @@ import (
 const (
 	defaultCrashDir = "./data/crashes"
 	maxCrashReports = 20
+
+	// ExitCodeRestart instructs the crash-recovery supervisor to intentionally restart the process.
+	ExitCodeRestart = 42
 )
 
 var (
 	crashDirMu sync.RWMutex
 	crashDir   = defaultCrashDir
+
+	onPanicMu       sync.RWMutex
+	onPanicHook     func(component string, recovered any, reportPath string)
+	plannedExitCode atomic.Int32
 )
+
+// SetPlannedExitCode overrides the process exit code returned by main when shutting down cleanly
+// (e.g., ExitCodeRestart when restarting from the UI under the supervisor).
+func SetPlannedExitCode(code int) {
+	plannedExitCode.Store(int32(code))
+}
+
+// PlannedExitCode returns the configured planned exit code (0 by default).
+func PlannedExitCode() int {
+	return int(plannedExitCode.Load())
+}
+
+// SetOnPanicHook registers a callback invoked whenever WriteCrashReport records a recovered panic.
+func SetOnPanicHook(fn func(component string, recovered any, reportPath string)) {
+	onPanicMu.Lock()
+	onPanicHook = fn
+	onPanicMu.Unlock()
+}
 
 // SetCrashDir overrides the directory where crash reports are written (useful for tests).
 func SetCrashDir(dir string) {
@@ -113,6 +139,16 @@ func WriteCrashReport(component string, recovered any, stack []byte) string {
 	} else {
 		logger.Errorf("[PANIC RECOVERED] [%s] %v\n%s", component, recovered, string(stack))
 		fmt.Fprintf(os.Stderr, "[Uploader Plus] Panic recovered in %s: %v\n", component, recovered)
+	}
+
+	onPanicMu.RLock()
+	hook := onPanicHook
+	onPanicMu.RUnlock()
+	if hook != nil {
+		func() {
+			defer func() { _ = recover() }()
+			hook(component, recovered, reportPath)
+		}()
 	}
 
 	return reportPath

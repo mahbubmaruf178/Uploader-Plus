@@ -31,6 +31,40 @@ export const autostartSignal = signal<AutostartStatus | null>(null);
 export const autostartSavingSignal = signal<boolean>(false);
 export const autostartFeedbackSignal = signal<SettingsFeedback | null>(null);
 
+// Runtime Engine & Restart / Crash-Guard status
+export const runtimeBitTorrentEnabledSignal = signal<boolean>(true);
+export const restartRequiredSignal = signal<boolean>(false);
+export const restartingAppSignal = signal<boolean>(false);
+export const crashGuardActiveSignal = signal<boolean>(false);
+export const recoveredFromCrashSignal = signal<boolean>(false);
+export const serverPidSignal = signal<number | null>(null);
+
+let restartPollTimer: ReturnType<typeof setTimeout> | null = null;
+
+const applyRuntimeMeta = (res: any): void => {
+  if (!res) return;
+  const rt = res.runtime;
+  if (rt && typeof rt === "object") {
+    if (typeof rt.bittorrent_enabled === "boolean") {
+      runtimeBitTorrentEnabledSignal.value = rt.bittorrent_enabled;
+    }
+    if (typeof rt.restart_required === "boolean") {
+      restartRequiredSignal.value = rt.restart_required;
+    }
+    if (typeof rt.crash_guard_active === "boolean") {
+      crashGuardActiveSignal.value = rt.crash_guard_active;
+    }
+    if (typeof rt.recovered_from_crash === "boolean") {
+      recoveredFromCrashSignal.value = rt.recovered_from_crash;
+    }
+    if (typeof rt.pid === "number" && rt.pid > 0) {
+      serverPidSignal.value = rt.pid;
+    }
+  } else if (typeof res.restart_required === "boolean") {
+    restartRequiredSignal.value = res.restart_required;
+  }
+};
+
 export const activeTabSignal = signal<string>("HTTP"); // "HTTP" | "TORRENT" | "LIMITS" | "STORAGE" | "SYSTEM" | "SECURITY" | "DIAGNOSTICS"
 export const loadingSignal = signal<boolean>(false);
 export const savingSignal = signal<boolean>(false);
@@ -89,6 +123,7 @@ export const fetchSettings = async (): Promise<void> => {
         resolvedDirSignal.value = res.resolved_download_dir || "";
         diskInfoSignal.value = res.disk || null;
         systemInfoSignal.value = res.system || null;
+        applyRuntimeMeta(res);
       });
     }
   } catch (err) {
@@ -98,9 +133,9 @@ export const fetchSettings = async (): Promise<void> => {
   }
 };
 
-export const saveCurrentSettings = async (): Promise<void> => {
+export const saveCurrentSettings = async (): Promise<boolean> => {
   const draft = draftSettingsSignal.value;
-  if (!draft || savingSignal.value) return;
+  if (!draft || savingSignal.value) return false;
 
   savingSignal.value = true;
   saveStatusSignal.value = null;
@@ -115,6 +150,7 @@ export const saveCurrentSettings = async (): Promise<void> => {
     ...draft,
     DownloadPath: String(draft.DownloadPath ?? "").trim() || "UploaderPlus",
     UserAgent: String(draft.UserAgent ?? "").trim() || "UploaderPlus/2.0",
+    EnableBitTorrent: draft.EnableBitTorrent !== false,
     MaxActiveDownloads: clampInt(draft.MaxActiveDownloads, 1, 50, 5),
     MaxActiveUploads: clampInt(draft.MaxActiveUploads, 1, 30, 5),
     Timeout: clampInt(draft.Timeout, 5, 300, 30),
@@ -130,6 +166,7 @@ export const saveCurrentSettings = async (): Promise<void> => {
         settingsSignal.value = res.settings;
         draftSettingsSignal.value = JSON.parse(JSON.stringify(res.settings));
         resolvedDirSignal.value = res.resolved_download_dir || resolvedDirSignal.value;
+        applyRuntimeMeta(res);
         saveStatusSignal.value = {
           type: "success",
           message: res.message || "Settings saved and applied successfully!",
@@ -142,19 +179,101 @@ export const saveCurrentSettings = async (): Promise<void> => {
           saveStatusSignal.value = null;
         }
       }, 4000);
+      return true;
     } else {
       saveStatusSignal.value = {
         type: "error",
         message: res?.message || "Failed to save settings.",
       };
+      return false;
     }
   } catch (err: any) {
     saveStatusSignal.value = {
       type: "error",
       message: err?.message || "An unexpected error occurred while saving.",
     };
+    return false;
   } finally {
     savingSignal.value = false;
+  }
+};
+
+const beginRestartReconnectPoll = (prevPid: number | null): void => {
+  if (restartPollTimer) {
+    clearTimeout(restartPollTimer);
+    restartPollTimer = null;
+  }
+  const startedAt = Date.now();
+  let sawDisconnect = false;
+
+  const poll = async () => {
+    if (Date.now() - startedAt > 35000) {
+      restartingAppSignal.value = false;
+      saveStatusSignal.value = {
+        type: "error",
+        message: "Restart timed out waiting for the app to come back online. Please reload.",
+      };
+      return;
+    }
+    try {
+      const resp = await fetch("/api/health", { cache: "no-store" });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => null);
+        const newPid = typeof data?.pid === "number" ? data.pid : null;
+        if (sawDisconnect || (prevPid && newPid && newPid !== prevPid)) {
+          window.location.reload();
+          return;
+        }
+      } else {
+        sawDisconnect = true;
+      }
+    } catch {
+      sawDisconnect = true;
+    }
+    restartPollTimer = setTimeout(() => {
+      void poll();
+    }, 750);
+  };
+
+  restartPollTimer = setTimeout(() => {
+    void poll();
+  }, 1200);
+};
+
+export const restartApplication = async (opts?: {
+  saveFirst?: boolean;
+  reason?: string;
+}): Promise<void> => {
+  if (restartingAppSignal.value) return;
+
+  if (opts?.saveFirst && isDirtySignal.value) {
+    const saved = await saveCurrentSettings();
+    if (!saved) return;
+  }
+
+  restartingAppSignal.value = true;
+  const knownPid = serverPidSignal.value;
+
+  try {
+    const res = await ws.request("system/restart", {
+      reason: opts?.reason || "User initiated restart from Settings",
+    });
+    if (res && res.status !== "ok") {
+      restartingAppSignal.value = false;
+      saveStatusSignal.value = {
+        type: "error",
+        message: res.message || "Failed to restart application.",
+      };
+      return;
+    }
+    const respPid = typeof res?.pid === "number" ? res.pid : knownPid;
+    beginRestartReconnectPoll(respPid);
+  } catch (err: any) {
+    // If socket dropped immediately because server already exited for restart, still poll /api/health
+    beginRestartReconnectPoll(knownPid);
+    if (err?.message && !String(err.message).toLowerCase().includes("close")) {
+      console.warn("Restart request notice:", err.message);
+    }
   }
 };
 
@@ -170,6 +289,7 @@ export const resetToDefaults = async (): Promise<void> => {
         settingsSignal.value = res.settings;
         draftSettingsSignal.value = JSON.parse(JSON.stringify(res.settings));
         resolvedDirSignal.value = res.resolved_download_dir || resolvedDirSignal.value;
+        applyRuntimeMeta(res);
         saveStatusSignal.value = {
           type: "success",
           message: "Settings successfully restored to recommended defaults!",
@@ -350,6 +470,7 @@ export const initWebSocketListeners = (): (() => void) | undefined => {
         if (data.resolved_download_dir) {
           resolvedDirSignal.value = data.resolved_download_dir;
         }
+        applyRuntimeMeta(data);
       });
     }
   };
@@ -360,11 +481,18 @@ export const initWebSocketListeners = (): (() => void) | undefined => {
     }
   };
 
+  const onSystemRestarting = (data: any) => {
+    restartingAppSignal.value = true;
+    const pid = typeof data?.pid === "number" ? data.pid : serverPidSignal.value;
+    beginRestartReconnectPoll(pid);
+  };
+
   ws.on("ws/open", onOpen);
   ws.on("ws/close", onClose);
   ws.on("ws/error", onError);
   ws.on("settings/updated", onSettingsUpdated);
   ws.on("system/autostart-updated", onAutostartUpdated);
+  ws.on("system/restarting", onSystemRestarting);
 
   void fetchSettings();
   void fetchAutostartStatus();
@@ -375,6 +503,11 @@ export const initWebSocketListeners = (): (() => void) | undefined => {
     ws.off("ws/error", onError);
     ws.off("settings/updated", onSettingsUpdated);
     ws.off("system/autostart-updated", onAutostartUpdated);
+    ws.off("system/restarting", onSystemRestarting);
+    if (restartPollTimer) {
+      clearTimeout(restartPollTimer);
+      restartPollTimer = null;
+    }
     isWsInitialized = false;
   };
 };

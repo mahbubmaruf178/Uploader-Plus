@@ -7,6 +7,7 @@ import (
 	"time"
 
 	copy2 "uploaderplus/internal/copy"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/pkg/logger"
 	sockr "uploaderplus/pkg/sockr"
 )
@@ -116,9 +117,31 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 		return
 	}
 
+	dstFolderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "dst_folder_name"))
 	taskID := fmt.Sprintf("copyfolder_%d_%s", time.Now().UnixNano(), req.SrcFolderName)
-	virtualPath := fmt.Sprintf("[%s -> %s] %s/", req.SrcHostname, req.DstHostname, req.SrcFolderName)
-	ctx, cancel := context.WithCancel(context.Background())
+
+	srcLabel := req.SrcHostname
+	if req.SrcTitle != "" && !strings.EqualFold(req.SrcTitle, req.SrcHostname) {
+		srcLabel = fmt.Sprintf("%s (%s)", req.SrcHostname, req.SrcTitle)
+	}
+	dstLabel := req.DstHostname
+	if req.DstTitle != "" && !strings.EqualFold(req.DstTitle, req.DstHostname) {
+		dstLabel = fmt.Sprintf("%s (%s)", req.DstHostname, req.DstTitle)
+	}
+	srcFolderDisplay := strings.TrimSpace(req.SrcFolderName)
+	if srcFolderDisplay == "" {
+		srcFolderDisplay = strings.TrimSpace(req.SrcFolderID)
+	}
+	if srcFolderDisplay == "" {
+		srcFolderDisplay = "Root"
+	}
+	dstFolderDisplay := dstFolderName
+	if dstFolderDisplay == "" {
+		dstFolderDisplay = strings.TrimSpace(req.DstFolderID)
+	}
+	if dstFolderDisplay == "" {
+		dstFolderDisplay = "Root"
+	}
 
 	modeLabel := "Folder Sync"
 	switch req.Mode {
@@ -127,22 +150,49 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 	case copy2.SyncModeMove:
 		modeLabel = "Folder Move"
 	}
+	virtualPath := fmt.Sprintf("[%s] %s / %s ➔ %s / %s", modeLabel, srcLabel, srcFolderDisplay, dstLabel, dstFolderDisplay)
+	ctx, cancel := context.WithCancel(context.Background())
 
 	task := &HostUploadTask{
-		ID:           taskID,
-		Hostname:     req.DstHostname,
-		AccountTitle: req.DstTitle,
-		Name:         fmt.Sprintf("%s (%s)", req.SrcFolderName, modeLabel),
-		FilePath:     virtualPath,
-		FolderID:     req.DstFolderID,
-		Status:       "UPLOADING",
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-		Ctx:          ctx,
-		Cancel:       cancel,
+		ID:            taskID,
+		Hostname:      req.DstHostname,
+		AccountTitle:  req.DstTitle,
+		Name:          fmt.Sprintf("%s (%s)", srcFolderDisplay, modeLabel),
+		FilePath:      virtualPath,
+		FolderID:      req.DstFolderID,
+		FolderName:    dstFolderName,
+		SrcHostname:   req.SrcHostname,
+		SrcTitle:      req.SrcTitle,
+		SrcFolderName: srcFolderDisplay,
+		Status:        "UPLOADING",
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+		Ctx:           ctx,
+		Cancel:        cancel,
 	}
 	activeUploads.Store(taskID, task)
 	saveHostUploadTask(task)
+
+	broadcastHostEvent("host/upload-progress", sockr.Msg{
+		"event":           "host/upload-progress",
+		"upload_id":       taskID,
+		"hostname":        req.DstHostname,
+		"account_title":   req.DstTitle,
+		"folder_id":       req.DstFolderID,
+		"folder_name":     dstFolderName,
+		"src_hostname":    req.SrcHostname,
+		"src_title":       req.SrcTitle,
+		"src_folder_name": srcFolderDisplay,
+		"filePath":        virtualPath,
+		"file_name":       task.Name,
+		"uploaded":        int64(0),
+		"total":           int64(0),
+		"speed":           float64(0),
+		"percent":         float64(0),
+		"status":          "UPLOADING",
+		"createdAt":       task.CreatedAt.Format(time.RFC3339),
+	})
+	broadcastUploadTaskProgressThrottled(0)
 
 	c.Write(sockr.Msg{
 		"status":       "ok",
@@ -156,6 +206,7 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 	})
 
 	go func() {
+		defer crashguard.Recover("host-copy-folder")
 		defer func() {
 			cancel()
 			task.mu.Lock()
@@ -167,6 +218,7 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 		var lastEmit time.Time
 		summary, err := copy2.CopyOrSyncFolderBetweenHosts(ctx, req, func(p copy2.FolderSyncProgress) {
 			task.UpdateProgress(p.BytesTransferred, p.TotalBytes, p.SpeedBps, p.Percent)
+			broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
 
 			now := time.Now()
 			if p.Phase == "transferring" && p.Percent < 100 && now.Sub(lastEmit) < 400*time.Millisecond {
@@ -197,18 +249,23 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 				"speed_bps":         p.SpeedBps,
 				"percent":           p.Percent,
 			})
-			c.BroadcastEvent("host/upload-progress", sockr.Msg{
-				"event":         "host/upload-progress",
-				"upload_id":     taskID,
-				"hostname":      req.DstHostname,
-				"account_title": req.DstTitle,
-				"filePath":      virtualPath,
-				"file_name":     fmt.Sprintf("%s (%d/%d files · %s)", req.SrcFolderName, p.CompletedFiles+p.UpdatedFiles+p.SkippedFiles, p.TotalFiles, p.Phase),
-				"uploaded":      p.BytesTransferred,
-				"total":         p.TotalBytes,
-				"speed":         p.SpeedBps,
-				"percent":       p.Percent,
-				"status":        "UPLOADING",
+			broadcastHostEvent("host/upload-progress", sockr.Msg{
+				"event":           "host/upload-progress",
+				"upload_id":       taskID,
+				"hostname":        req.DstHostname,
+				"account_title":   req.DstTitle,
+				"folder_id":       req.DstFolderID,
+				"folder_name":     dstFolderName,
+				"src_hostname":    req.SrcHostname,
+				"src_title":       req.SrcTitle,
+				"src_folder_name": srcFolderDisplay,
+				"filePath":        virtualPath,
+				"file_name":       fmt.Sprintf("%s (%d/%d files · %s)", req.SrcFolderName, p.CompletedFiles+p.UpdatedFiles+p.SkippedFiles, p.TotalFiles, p.Phase),
+				"uploaded":        p.BytesTransferred,
+				"total":           p.TotalBytes,
+				"speed":           p.SpeedBps,
+				"percent":         p.Percent,
+				"status":          "UPLOADING",
 			})
 		})
 
@@ -221,7 +278,8 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 					cancelFn()
 				}
 				saveHostUploadTask(task)
-				c.BroadcastEvent("host/upload-cancelled", sockr.Msg{
+				broadcastUploadTaskProgressThrottled(0)
+				broadcastHostEvent("host/upload-cancelled", sockr.Msg{
 					"event":     "host/upload-cancelled",
 					"upload_id": taskID,
 					"hostname":  req.DstHostname,
@@ -245,8 +303,9 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 			task.MarkFailed(err.Error())
 			saveHostUploadTask(task)
 			pruneFinishedHostUploads()
+			broadcastUploadTaskProgressThrottled(0)
 
-			c.BroadcastEvent("host/upload-error", sockr.Msg{
+			broadcastHostEvent("host/upload-error", sockr.Msg{
 				"event":     "host/upload-error",
 				"upload_id": taskID,
 				"hostname":  req.DstHostname,
@@ -272,6 +331,7 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 		task.MarkCompleted(compactSummary)
 		saveHostUploadTask(task)
 		pruneFinishedHostUploads()
+		broadcastUploadTaskProgressThrottled(0)
 
 		msg := fmt.Sprintf("Completed %s %q: %d copied, %d updated, %d skipped, %d deleted, %d failed",
 			req.Mode, req.SrcFolderName, summary.CompletedFiles, summary.UpdatedFiles,
@@ -280,7 +340,7 @@ func handleHostCopyFolder(c *sockr.Ctx) {
 			msg += " (" + summary.DeleteSkippedReason + ")"
 		}
 
-		c.BroadcastEvent("host/upload-complete", sockr.Msg{
+		broadcastHostEvent("host/upload-complete", sockr.Msg{
 			"event":     "host/upload-complete",
 			"upload_id": taskID,
 			"hostname":  req.DstHostname,

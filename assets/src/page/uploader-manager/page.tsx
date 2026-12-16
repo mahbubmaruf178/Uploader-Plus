@@ -7,9 +7,11 @@ import UploadTable from "./components/UploadTable";
 import UploadInspector from "./components/UploadInspector";
 import ContextMenu from "./components/ContextMenu";
 import NewUploadModal from "./components/NewUploadModal";
+import UploadLimitsModal from "./components/UploadLimitsModal";
 import {
   initWebSocketListeners,
   contextMenuSignal,
+  showLimitsModalSignal,
   toastSignal,
   errorSignal,
 } from "./signals";
@@ -116,6 +118,13 @@ export default function UploadManagerPage(): JSX.Element {
       <ErrorBoundary name="NewUploadModal" variant="inline">
         <NewUploadModal />
       </ErrorBoundary>
+
+      {/* Upload Limits Modal */}
+      <Show when={showLimitsModalSignal.value}>
+        <ErrorBoundary name="UploadLimitsModal" variant="inline">
+          <UploadLimitsModal />
+        </ErrorBoundary>
+      </Show>
     </div>
   );
 }

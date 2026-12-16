@@ -16,8 +16,6 @@ import {
   formatCreatedAt,
   formatDuration,
   formatSpeed,
-  loadFavoritesSet,
-  saveFavoritesSet,
   resolveItemName,
   resolveItemID,
   resolveItemShareURL,
@@ -108,7 +106,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
   const [search, setSearch] = createSignal("");
   const [selected, setSelected] = createSignal<Set<string>>(new Set());
   const [contextMenu, setContextMenu] = createSignal<ContextMenuState | null>(null);
-  const [favorites, setFavorites] = createSignal<Set<string>>(loadFavoritesSet());
   const [renameTarget, setRenameTarget] = createSignal<RemoteItem | null>(null);
   const [previewTarget, setPreviewTarget] = createSignal<RemoteItem | null>(null);
   const [toastMsg, setToastMsg] = createSignal<string | null>(null);
@@ -134,6 +131,12 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     const b = breadcrumbs();
     const last = b[b.length - 1];
     return last?.id !== undefined && last?.id !== null ? String(last.id) : "";
+  });
+
+  const currentFldName = createMemo(() => {
+    const b = breadcrumbs();
+    const last = b[b.length - 1];
+    return last?.name && last.name !== "Home" ? last.name : "Root";
   });
 
   const load = (fldID: string, noCache = false, pageToken = "") => {
@@ -629,6 +632,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       mode: "cut",
       srcHostname: hostname(),
       srcAccountTitle: accountTitle(),
+      srcFolderName: currentFldName(),
       fileId,
       fileName,
       downloadUrl,
@@ -647,6 +651,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       mode: "copy",
       srcHostname: hostname(),
       srcAccountTitle: accountTitle(),
+      srcFolderName: currentFldName(),
       isFolder,
       fileId,
       fileName,
@@ -664,8 +669,9 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
   const handlePasteItem = (clickedItem: RemoteItem | null) => {
     const clip = clipboardItem();
     if (!clip) return;
-    const targetFolderID =
-      clickedItem && clickedItem._type === "folder" ? resolveItemID(clickedItem) : currentFldID();
+    const isTargetFolder = Boolean(clickedItem && clickedItem._type === "folder");
+    const targetFolderID = isTargetFolder ? resolveItemID(clickedItem) : currentFldID();
+    const targetFolderName = isTargetFolder ? resolveItemName(clickedItem) : currentFldName();
     const fileName = clip.fileName || resolveItemName(clip.item);
     const srcHost = clip.srcHostname || hostname();
     const isLocal = srcHost === "local";
@@ -688,6 +694,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
         dst_hostname: hostname(),
         dst_title: accountTitle(),
         dst_folder_id: targetFolderID || "",
+        dst_folder_name: targetFolderName || "Root",
       });
       return;
     }
@@ -700,12 +707,14 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       mode: clip.mode || "copy",
       src_hostname: srcHost,
       src_title: clip.srcAccountTitle ?? (isLocal ? "Local Disk" : accountTitle()),
+      src_folder_name: clip.srcFolderName || "",
       file_id: clip.fileId || resolveItemID(clip.item),
       file_name: fileName,
       download_url: clip.downloadUrl || (isLocal ? "" : resolveItemShareURL(srcHost, clip.item)),
       dst_hostname: hostname(),
       dst_title: accountTitle(),
       dst_folder_id: targetFolderID || "",
+      dst_folder_name: targetFolderName || "Root",
     });
   };
 
@@ -730,6 +739,7 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
         dst_hostname: targetAccount.hostname,
         dst_title: targetAccount.title || "",
         dst_folder_id: "",
+        dst_folder_name: "Root",
       });
       return;
     }
@@ -742,12 +752,14 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       mode: "copy",
       src_hostname: hostname(),
       src_title: accountTitle(),
+      src_folder_name: currentFldName(),
       file_id: fileId,
       file_name: fileName,
       download_url: downloadUrl,
       dst_hostname: targetAccount.hostname,
       dst_title: targetAccount.title || "",
       dst_folder_id: "",
+      dst_folder_name: "Root",
     });
   };
 
@@ -851,22 +863,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
     }
   };
 
-  const handleToggleFavorite = (item: RemoteItem) => {
-    const favKey = `${hostname()}:${resolveItemID(item)}`;
-    setFavorites((prev) => {
-      const next = new Set(prev);
-      if (next.has(favKey)) {
-        next.delete(favKey);
-        showToast(`Removed "${resolveItemName(item)}" from favorites`);
-      } else {
-        next.add(favKey);
-        showToast(`Added "${resolveItemName(item)}" to favorites`);
-      }
-      saveFavoritesSet(next);
-      return next;
-    });
-  };
-
   const handlePreviewItem = (item: RemoteItem) => {
     if (item._type === "folder") {
       navigateInto(item);
@@ -874,12 +870,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
       setPreviewTarget(item);
     }
   };
-
-  const isContextMenuFavorite = createMemo(() => {
-    const cm = contextMenu();
-    if (!cm?.item) return false;
-    return favorites().has(`${hostname()}:${resolveItemID(cm.item)}`);
-  });
 
   const pageNumbers = createMemo(() => buildPageNumbers(safePage(), totalPages()));
 
@@ -1122,7 +1112,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
                 <For each={pageItems()}>
                   {(item) => {
                     const itemKey = item._key || "";
-                    const isFav = () => favorites().has(`${hostname()}:${resolveItemID(item)}`);
                     const isMenuOpen = () => contextMenu()?.item?._key === itemKey;
                     const isSel = () => selected().has(itemKey);
 
@@ -1153,14 +1142,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
                               >
                                 {item.title || item.name || item.file_code}
                               </span>
-                              <Show when={isFav()}>
-                                <span
-                                  class="pr-cm-fav-badge inline-flex items-center"
-                                  title="Favorited"
-                                >
-                                  {Icons.star("w-3 h-3 text-amber-400 fill-amber-400")}
-                                </span>
-                              </Show>
                             </td>
                             <td class="fm-td fm-td-action" style="position: relative">
                               <button
@@ -1207,14 +1188,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
                                 <IconFolder />
                               </span>
                               <span>{item.name}</span>
-                              <Show when={isFav()}>
-                                <span
-                                  class="pr-cm-fav-badge inline-flex items-center"
-                                  title="Favorited"
-                                >
-                                  {Icons.star("w-3 h-3 text-amber-400 fill-amber-400")}
-                                </span>
-                              </Show>
                             </button>
                           </td>
                           <td class="fm-td fm-td-action" style="position: relative">
@@ -1354,7 +1327,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
         accountTitle={accountTitle()}
         accounts={accounts()}
         clipboardItem={clipboardItem()}
-        isFavorite={isContextMenuFavorite()}
         onClose={() => setContextMenu(null)}
         onCut={handleCutItem}
         onCopy={handleCopyItem}
@@ -1364,7 +1336,6 @@ export default function DoodstreamManager(props: DoodstreamManagerProps): JSX.El
         onDownloadToLocal={(item) => void handleDownloadToLocal(item)}
         onRename={(item) => setRenameTarget(item)}
         onShareAction={handleShareAction}
-        onToggleFavorite={handleToggleFavorite}
         onPreview={handlePreviewItem}
         onDelete={(item) => void deleteItem(item)}
       />

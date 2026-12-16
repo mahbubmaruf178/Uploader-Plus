@@ -47,6 +47,7 @@ type AppSettings struct {
 	UserAgent              string `toml:"UserAgent" json:"UserAgent"`                           // custom User-Agent
 
 	// BitTorrent Engine Settings
+	EnableBitTorrent   bool   `toml:"EnableBitTorrent" json:"EnableBitTorrent"`     // Enable/Disable BitTorrent engine (default: true)
 	TorrentPort        int    `toml:"TorrentPort" json:"TorrentPort"`               // 0 = random dynamic, or custom (e.g. 6881)
 	EnableDHT          bool   `toml:"EnableDHT" json:"EnableDHT"`                   // Distributed Hash Table (default: true)
 	EnableUTP          bool   `toml:"EnableUTP" json:"EnableUTP"`                   // Micro Transport Protocol uTP (default: false)

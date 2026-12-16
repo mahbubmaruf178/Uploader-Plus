@@ -28,6 +28,20 @@ func (e *ErrFileAlreadyExists) Error() string {
 	return fmt.Sprintf("file %q already exists on disk at %s", e.Name, e.FilePath)
 }
 
+// CreateTaskOpts configures download task creation for DownloadManager.CreateTaskWithConfig.
+type CreateTaskOpts struct {
+	Name              string
+	URL               string
+	Magnet            string
+	DestDir           string
+	EngineType        events.EngineType
+	Connections       int
+	Headers           map[string]string
+	DeleteAfterUpload bool
+	ForceRedownload   bool
+	SkipAutoUpload    bool
+}
+
 // CreateTask creates a new download task and enqueues it.
 func (m *DownloadManager) CreateTask(ctx context.Context, name, urlStr, magnet, destDir string, engType events.EngineType) (*events.Task, error) {
 	return m.CreateTaskWithOptions(ctx, name, urlStr, magnet, destDir, engType, 8, nil, false)
@@ -36,10 +50,37 @@ func (m *DownloadManager) CreateTask(ctx context.Context, name, urlStr, magnet, 
 // CreateTaskWithOptions creates a new download task with Gopeed-style connection count and custom headers.
 // Pass optional forceRedownload=true to overwrite an existing completed file on disk.
 func (m *DownloadManager) CreateTaskWithOptions(ctx context.Context, name, urlStr, magnet, destDir string, engType events.EngineType, connections int, headers map[string]string, deleteAfterUpload bool, forceRedownload ...bool) (*events.Task, error) {
+	return m.CreateTaskWithConfig(ctx, CreateTaskOpts{
+		Name:              name,
+		URL:               urlStr,
+		Magnet:            magnet,
+		DestDir:           destDir,
+		EngineType:        engType,
+		Connections:       connections,
+		Headers:           headers,
+		DeleteAfterUpload: deleteAfterUpload,
+		ForceRedownload:   len(forceRedownload) > 0 && forceRedownload[0],
+	})
+}
+
+// CreateTaskWithConfig creates a new download task from structured options.
+func (m *DownloadManager) CreateTaskWithConfig(ctx context.Context, opts CreateTaskOpts) (*events.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	force := len(forceRedownload) > 0 && forceRedownload[0]
+	engType := opts.EngineType
+	if engType == events.EngineTypeTorrent && !m.torrentEnabled {
+		return nil, fmt.Errorf("BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.")
+	}
+
+	force := opts.ForceRedownload
+	name := opts.Name
+	urlStr := opts.URL
+	magnet := opts.Magnet
+	destDir := opts.DestDir
+	connections := opts.Connections
+	headers := opts.Headers
+	deleteAfterUpload := opts.DeleteAfterUpload
 
 	cleanedDest := strings.TrimSpace(destDir)
 	if cleanedDest == "" || cleanedDest == "./downloads" || cleanedDest == "downloads" || cleanedDest == `.\downloads` {
@@ -63,6 +104,10 @@ func (m *DownloadManager) CreateTaskWithOptions(ctx context.Context, name, urlSt
 				return dup, nil
 			}
 			if dup.Status == events.StatusPaused {
+				if opts.SkipAutoUpload && !dup.SkipAutoUpload {
+					dup.SkipAutoUpload = true
+					_ = m.repo.UpdateTask(dup)
+				}
 				logger.Infof("Task %s already exists in paused state. Resuming task.", dup.ID)
 				_ = m.ResumeTask(ctx, dup.ID)
 				return dup, nil
@@ -104,7 +149,7 @@ func (m *DownloadManager) CreateTaskWithOptions(ctx context.Context, name, urlSt
 	}
 
 	// Also check if a non-empty file already exists on disk at destPath even if the old completed task was cleared
-	if engType == events.EngineTypeHTTP && destPath != "" {
+	if (engType == events.EngineTypeHTTP || engType == events.EngineTypeCloud) && destPath != "" {
 		if existingPath, existingSize, existsOnDisk := checkPathExistsOnDisk(destPath); existsOnDisk {
 			if !force {
 				logger.Infof("Destination file already exists on disk (%s); awaiting redownload confirmation.", existingPath)
@@ -137,6 +182,7 @@ func (m *DownloadManager) CreateTaskWithOptions(ctx context.Context, name, urlSt
 		Connections:       connections,
 		Headers:           headers,
 		DeleteAfterUpload: deleteAfterUpload,
+		SkipAutoUpload:    opts.SkipAutoUpload,
 		Status:            events.StatusQueued,
 		Category:          AutoClassifyCategory(filename),
 		CreatedAt:         time.Now(),
@@ -331,6 +377,10 @@ func (m *DownloadManager) ResumeTask(ctx context.Context, id string) error {
 		return nil
 	default:
 		return fmt.Errorf("cannot resume task %s in status %s", id, task.Status)
+	}
+
+	if task.Engine == events.EngineTypeTorrent && !m.IsBitTorrentEnabled() {
+		return fmt.Errorf("BitTorrent engine is disabled. Enable it in Settings -> BitTorrent Engine and restart the app.")
 	}
 
 	if err := m.scheduler.Requeue(ctx, task); err != nil {

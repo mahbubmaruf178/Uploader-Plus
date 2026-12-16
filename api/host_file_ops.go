@@ -13,6 +13,7 @@ import (
 	"uploaderplus/internal/cache"
 	"uploaderplus/internal/config"
 	copy2 "uploaderplus/internal/copy"
+	"uploaderplus/internal/crashguard"
 	"uploaderplus/internal/host_regiester"
 	"uploaderplus/pkg/driver/s3"
 	"uploaderplus/pkg/logger"
@@ -281,12 +282,17 @@ func handleHostCopyFile(c *sockr.Ctx) {
 	mode := sockr.PayloadAs[string](c.Payload, "mode")
 	srcHostname := sockr.PayloadAs[string](c.Payload, "src_hostname")
 	srcTitle := sockr.PayloadAs[string](c.Payload, "src_title")
+	srcFolderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "src_folder_name"))
 	fileID := sockr.PayloadAs[string](c.Payload, "file_id")
 	fileName := sockr.PayloadAs[string](c.Payload, "file_name")
 	downloadURL := sockr.PayloadAs[string](c.Payload, "download_url")
 	dstHostname := sockr.PayloadAs[string](c.Payload, "dst_hostname")
 	dstTitle := sockr.PayloadAs[string](c.Payload, "dst_title")
 	dstFolderID := sockr.PayloadAs[string](c.Payload, "dst_folder_id")
+	dstFolderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "dst_folder_name"))
+	if dstFolderName == "" {
+		dstFolderName = strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "folder_name"))
+	}
 
 	if srcHostname == "" {
 		srcHostname = sockr.PayloadAs[string](c.Payload, "hostname")
@@ -305,6 +311,9 @@ func handleHostCopyFile(c *sockr.Ctx) {
 	}
 	if fileName == "" && fileID != "" {
 		fileName = filepath.Base(fileID)
+	}
+	if strings.EqualFold(srcHostname, "local") && srcFolderName == "" && fileID != "" {
+		srcFolderName = localParentFolderName(fileID)
 	}
 
 	req := copy2.CopyFileRequest{
@@ -339,62 +348,85 @@ func handleHostCopyFile(c *sockr.Ctx) {
 	if req.DstTitle != "" && !strings.EqualFold(req.DstTitle, req.DstHostname) {
 		dstLabel = fmt.Sprintf("%s (%s)", req.DstHostname, req.DstTitle)
 	}
-	virtualPath := fmt.Sprintf("[%s] %s ➔ %s", actionWord, srcLabel, dstLabel)
+	srcFolderDisplay := srcFolderName
+	if srcFolderDisplay == "" {
+		srcFolderDisplay = "Root"
+	}
+	dstFolderDisplay := dstFolderName
+	if dstFolderDisplay == "" {
+		dstFolderDisplay = req.DstFolderID
+	}
+	if dstFolderDisplay == "" {
+		dstFolderDisplay = "Root"
+	}
+	virtualPath := fmt.Sprintf("[%s] %s / %s ➔ %s / %s", actionWord, srcLabel, srcFolderDisplay, dstLabel, dstFolderDisplay)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Hour)
 
-	var initialTotal int64
-	if strings.EqualFold(req.SrcHostname, "local") {
+	initialTotal := sockr.PayloadInt64(c.Payload, "file_size")
+	if initialTotal <= 0 && strings.EqualFold(req.SrcHostname, "local") {
 		if st, err := os.Stat(req.FileID); err == nil {
 			initialTotal = st.Size()
 		}
 	}
 
 	copyTask := &HostUploadTask{
-		ID:           taskID,
-		Hostname:     req.DstHostname,
-		AccountTitle: req.DstTitle,
-		Name:         req.FileName,
-		FilePath:     virtualPath,
-		FolderID:     req.DstFolderID,
-		Status:       "UPLOADING",
-		Uploaded:     0,
-		Total:        initialTotal,
-		Speed:        0,
-		Percent:      0,
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-		Cancel:       cancel,
+		ID:            taskID,
+		Hostname:      req.DstHostname,
+		AccountTitle:  req.DstTitle,
+		Name:          req.FileName,
+		FilePath:      virtualPath,
+		FolderID:      req.DstFolderID,
+		FolderName:    dstFolderName,
+		SrcHostname:   req.SrcHostname,
+		SrcTitle:      req.SrcTitle,
+		SrcFolderName: srcFolderName,
+		Status:        "UPLOADING",
+		Uploaded:      0,
+		Total:         initialTotal,
+		Speed:         0,
+		Percent:       0,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+		Ctx:           ctx,
+		Cancel:        cancel,
 	}
 	activeUploads.Store(taskID, copyTask)
 	saveHostUploadTask(copyTask)
 
 	// Broadcast initial upload task so Upload Manager displays it right away
-	c.BroadcastEvent("host/upload-progress", sockr.Msg{
-		"event":         "host/upload-progress",
-		"upload_id":     taskID,
-		"hostname":      req.DstHostname,
-		"account_title": req.DstTitle,
-		"filePath":      virtualPath,
-		"file_name":     req.FileName,
-		"uploaded":      int64(0),
-		"total":         int64(0),
-		"speed":         float64(0),
-		"percent":       float64(0),
-		"status":        "UPLOADING",
-		"createdAt":     copyTask.CreatedAt.Format(time.RFC3339),
+	broadcastHostEvent("host/upload-progress", sockr.Msg{
+		"event":           "host/upload-progress",
+		"upload_id":       taskID,
+		"hostname":        req.DstHostname,
+		"account_title":   req.DstTitle,
+		"folder_id":       req.DstFolderID,
+		"folder_name":     dstFolderName,
+		"src_hostname":    req.SrcHostname,
+		"src_title":       req.SrcTitle,
+		"src_folder_name": srcFolderName,
+		"filePath":        virtualPath,
+		"file_name":       req.FileName,
+		"uploaded":        int64(0),
+		"total":           initialTotal,
+		"speed":           float64(0),
+		"percent":         float64(0),
+		"status":          "UPLOADING",
+		"createdAt":       copyTask.CreatedAt.Format(time.RFC3339),
 	})
+	broadcastUploadTaskProgressThrottled(0)
 
 	go func() {
+		defer crashguard.Recover("host-copy-file")
 		defer cancel()
 
 		var lastCopyBroadcast time.Time
 		res, err := copy2.CopyOrMoveFileBetweenHosts(ctx, req, func(transferred, total int64, speedBps, pct float64) {
-			copyTask.Uploaded = transferred
-			copyTask.Total = total
-			copyTask.Speed = speedBps
-			copyTask.Percent = pct
-			copyTask.UpdatedAt = time.Now()
+			if total <= 0 && initialTotal > 0 {
+				total = initialTotal
+			}
+			copyTask.UpdateProgress(transferred, total, speedBps, pct)
+			broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
 
 			now := time.Now()
 			if pct < 100 && now.Sub(lastCopyBroadcast) < 1500*time.Millisecond {
@@ -403,18 +435,23 @@ func handleHostCopyFile(c *sockr.Ctx) {
 			lastCopyBroadcast = now
 
 			// Broadcast for Upload Manager
-			c.BroadcastEvent("host/upload-progress", sockr.Msg{
-				"event":         "host/upload-progress",
-				"upload_id":     taskID,
-				"hostname":      req.DstHostname,
-				"account_title": req.DstTitle,
-				"filePath":      virtualPath,
-				"file_name":     req.FileName,
-				"uploaded":      transferred,
-				"total":         total,
-				"speed":         speedBps,
-				"percent":       pct,
-				"status":        "UPLOADING",
+			broadcastHostEvent("host/upload-progress", sockr.Msg{
+				"event":           "host/upload-progress",
+				"upload_id":       taskID,
+				"hostname":        req.DstHostname,
+				"account_title":   req.DstTitle,
+				"folder_id":       req.DstFolderID,
+				"folder_name":     dstFolderName,
+				"src_hostname":    req.SrcHostname,
+				"src_title":       req.SrcTitle,
+				"src_folder_name": srcFolderName,
+				"filePath":        virtualPath,
+				"file_name":       req.FileName,
+				"uploaded":        transferred,
+				"total":           total,
+				"speed":           speedBps,
+				"percent":         pct,
+				"status":          "UPLOADING",
 			})
 
 			// Broadcast for Video File Manager floating banner
@@ -438,13 +475,11 @@ func handleHostCopyFile(c *sockr.Ctx) {
 		if err != nil {
 			if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
 				logger.Infof("[Host] Cross-host copy canceled by user: %s (%s -> %s)", req.FileName, req.SrcHostname, req.DstHostname)
-				copyTask.Status = "CANCELLED"
-				copyTask.Error = ""
-				copyTask.Speed = 0
-				copyTask.UpdatedAt = time.Now()
+				copyTask.MarkCancelled()
 				saveHostUploadTask(copyTask)
+				broadcastUploadTaskProgressThrottled(0)
 
-				c.BroadcastEvent("host/upload-cancelled", sockr.Msg{
+				broadcastHostEvent("host/upload-cancelled", sockr.Msg{
 					"event":     "host/upload-cancelled",
 					"upload_id": taskID,
 					"hostname":  req.DstHostname,
@@ -462,13 +497,12 @@ func handleHostCopyFile(c *sockr.Ctx) {
 				return
 			}
 			logger.Errorf("[Host] handleHostCopyFile: copy2.CopyOrMoveFileBetweenHosts failed: %v", err)
-			copyTask.Status = "FAILED"
-			copyTask.Error = err.Error()
-			copyTask.Speed = 0
-			copyTask.UpdatedAt = time.Now()
+			copyTask.MarkFailed(err.Error())
 			saveHostUploadTask(copyTask)
+			pruneFinishedHostUploads()
+			broadcastUploadTaskProgressThrottled(0)
 
-			c.BroadcastEvent("host/upload-error", sockr.Msg{
+			broadcastHostEvent("host/upload-error", sockr.Msg{
 				"event":     "host/upload-error",
 				"upload_id": taskID,
 				"hostname":  req.DstHostname,
@@ -499,17 +533,15 @@ func handleHostCopyFile(c *sockr.Ctx) {
 			msg = fmt.Sprintf("Copied to destination, but could not delete source file: %s", warning)
 		}
 
-		copyTask.Status = "COMPLETED"
-		copyTask.Percent = 100
-		copyTask.Speed = 0
-		if copyTask.Total > 0 {
-			copyTask.Uploaded = copyTask.Total
+		completedTotal := copyTask.MarkCompleted(res)
+		if completedTotal > 0 {
+			copyTask.UpdateProgress(completedTotal, completedTotal, 0, 100)
 		}
-		copyTask.Result = res
-		copyTask.UpdatedAt = time.Now()
 		saveHostUploadTask(copyTask)
+		pruneFinishedHostUploads()
+		broadcastUploadTaskProgressThrottled(0)
 
-		c.BroadcastEvent("host/upload-complete", sockr.Msg{
+		broadcastHostEvent("host/upload-complete", sockr.Msg{
 			"event":     "host/upload-complete",
 			"upload_id": taskID,
 			"hostname":  req.DstHostname,

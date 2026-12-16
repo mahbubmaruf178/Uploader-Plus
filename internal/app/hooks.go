@@ -30,7 +30,7 @@ func registerDownloadHooks() {
 					Title:       evt.Task.Name,
 					Message:     fmt.Sprintf("Started downloading %s.", evt.Task.Name),
 					TaskID:      evt.Task.ID,
-					Host:        "Download Manager",
+					Host:        taskNotificationHost(evt.Task),
 					FileName:    evt.Task.Name,
 					FileSize:    evt.Task.Size,
 					ActionLabel: "Download Manager",
@@ -48,7 +48,7 @@ func registerDownloadHooks() {
 					Title:       evt.Task.Name,
 					Message:     fmt.Sprintf("Download paused for %s.", evt.Task.Name),
 					TaskID:      evt.Task.ID,
-					Host:        "Download Manager",
+					Host:        taskNotificationHost(evt.Task),
 					FileName:    evt.Task.Name,
 					FileSize:    evt.Task.Size,
 					ActionLabel: "Download Manager",
@@ -66,7 +66,7 @@ func registerDownloadHooks() {
 					Title:       evt.Task.Name,
 					Message:     fmt.Sprintf("Resumed downloading %s.", evt.Task.Name),
 					TaskID:      evt.Task.ID,
-					Host:        "Download Manager",
+					Host:        taskNotificationHost(evt.Task),
 					FileName:    evt.Task.Name,
 					FileSize:    evt.Task.Size,
 					ActionLabel: "Download Manager",
@@ -88,7 +88,7 @@ func registerDownloadHooks() {
 					Title:       evt.Task.Name,
 					Message:     errMsg,
 					TaskID:      evt.Task.ID,
-					Host:        "Download Manager",
+					Host:        taskNotificationHost(evt.Task),
 					FileName:    evt.Task.Name,
 					FileSize:    evt.Task.Size,
 					ActionLabel: "Download Manager",
@@ -108,9 +108,9 @@ func registerDownloadHooks() {
 					Category:    notifications.CategoryDownload,
 					Severity:    notifications.SeveritySuccess,
 					Title:       evt.Task.Name,
-					Message:     fmt.Sprintf("Finished downloading %s. Saved in your downloads folder.", evt.Task.Name),
+					Message:     fmt.Sprintf("Finished downloading %s. Saved to %s.", evt.Task.Name, filepath.Dir(target)),
 					TaskID:      evt.Task.ID,
-					Host:        "Download Manager",
+					Host:        taskNotificationHost(evt.Task),
 					FileName:    evt.Task.Name,
 					FileSize:    evt.Task.Size,
 					SavedPath:   target,
@@ -118,7 +118,11 @@ func registerDownloadHooks() {
 					ActionHref:  "/files",
 				})
 			}
-			triggerAutoMotionAsync(target, "")
+			if shouldTriggerAutoMotion(evt.Task) {
+				triggerAutoMotionAsync(target, "")
+			} else {
+				logger.Infof("[AutoMotion] Skipping auto-upload for host-to-local download %s (%s)", evt.Task.ID, evt.Task.Name)
+			}
 		})
 
 		bus.Subscribe(events.EventFileCompleted, func(evt events.Event) {
@@ -139,6 +143,15 @@ func registerDownloadHooks() {
 			triggerAutoMotionAsync(filePath, "single file")
 		}
 	})
+}
+
+func taskNotificationHost(task *events.Task) string {
+	if task != nil {
+		if cloudHost := strings.TrimSpace(task.Headers["X-Cloud-Host"]); cloudHost != "" {
+			return cloudHost
+		}
+	}
+	return "Download Manager"
 }
 
 func isValidTaskName(s string) bool {
@@ -167,6 +180,10 @@ func resolveCompletedTargetPath(task *events.Task) string {
 	}
 
 	return target
+}
+
+func shouldTriggerAutoMotion(task *events.Task) bool {
+	return task != nil && !task.SkipAutoUpload
 }
 
 func triggerAutoMotionAsync(targetPath, label string) {

@@ -18,8 +18,9 @@ type DownloadManager struct {
 	limiter   *bandwidth.Limiter
 	registry  *Registry
 	scheduler *scheduler.Scheduler
-	recovery  *recovery.Subsystem
-	dataDir   string
+	recovery       *recovery.Subsystem
+	dataDir        string
+	torrentEnabled bool
 
 	activeMu      sync.RWMutex
 	activeTasks   map[string]events.Task
