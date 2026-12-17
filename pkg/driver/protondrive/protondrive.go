@@ -855,11 +855,65 @@ func (p *ProtonDriveManager) OpenDownloadStream(ctx context.Context, fileID stri
 	if err != nil {
 		return nil, -1, err
 	}
-	rc, size, _, err := drive.DownloadFileByID(ctx, strings.TrimSpace(fileID), 0)
+	rc, size, attrs, err := drive.DownloadFileByID(ctx, strings.TrimSpace(fileID), 0)
 	if err != nil {
 		return nil, -1, fmt.Errorf("Proton Drive download failed: %w", err)
 	}
+	if size <= 0 && attrs != nil && attrs.Size > 0 {
+		size = attrs.Size
+	}
 	return rc, size, nil
+}
+
+func validateProtonWrittenFile(dstPath string, written, totalSize int64, copyErr, closeErr error) (int64, error) {
+	if copyErr != nil {
+		_ = os.Remove(dstPath)
+		return 0, fmt.Errorf("Proton Drive download stream failed: %w", copyErr)
+	}
+	if closeErr != nil {
+		_ = os.Remove(dstPath)
+		return 0, closeErr
+	}
+	if totalSize > 0 && written == 0 {
+		_ = os.Remove(dstPath)
+		return 0, fmt.Errorf("Proton Drive download returned 0 bytes (expected %d bytes)", totalSize)
+	}
+	return written, nil
+}
+
+func (p *ProtonDriveManager) copyProtonStreamToFile(
+	rc io.ReadCloser, dstPath string, totalSize int64, progressFn config.HostUploadProgressFunc,
+) (int64, error) {
+	out, err := os.Create(dstPath)
+	if err != nil {
+		return 0, err
+	}
+	startTime := time.Now()
+	var src io.Reader = rc
+	if progressFn != nil {
+		src = &progress.HostProgressReader{
+			HostName: "ProtonDrive-Download", Reader: rc, Total: totalSize,
+			StartTime: startTime, LastReport: startTime, ProgressFn: progressFn,
+		}
+	}
+	written, copyErr := io.CopyBuffer(out, src, make([]byte, 128*1024))
+	return validateProtonWrittenFile(dstPath, written, totalSize, copyErr, out.Close())
+}
+
+func reportProtonDownloadDone(written, totalSize int64, start time.Time, progressFn config.HostUploadProgressFunc) {
+	if progressFn == nil {
+		return
+	}
+	finalTotal := totalSize
+	if finalTotal <= 0 {
+		finalTotal = written
+	}
+	elapsed := time.Since(start).Seconds()
+	var speed float64
+	if elapsed > 0 {
+		speed = float64(written) / elapsed
+	}
+	progressFn(written, finalTotal, speed, 100.0)
 }
 
 // DownloadFileToPath downloads and decrypts a Proton Drive file to dstPath.
@@ -873,47 +927,11 @@ func (p *ProtonDriveManager) DownloadFileToPath(ctx context.Context, fileID stri
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return err
 	}
-	out, err := os.Create(dstPath)
+	startTime := time.Now()
+	written, err := p.copyProtonStreamToFile(rc, dstPath, totalSize, progressFn)
 	if err != nil {
 		return err
 	}
-
-	startTime := time.Now()
-	var src io.Reader = rc
-	if progressFn != nil {
-		src = &progress.HostProgressReader{
-			HostName:   "ProtonDrive-Download",
-			Reader:     rc,
-			Total:      totalSize,
-			StartTime:  startTime,
-			LastReport: startTime,
-			ProgressFn: progressFn,
-		}
-	}
-
-	buf := make([]byte, 128*1024)
-	written, copyErr := io.CopyBuffer(out, src, buf)
-	closeErr := out.Close()
-	if copyErr != nil {
-		_ = os.Remove(dstPath)
-		return fmt.Errorf("Proton Drive download stream failed: %w", copyErr)
-	}
-	if closeErr != nil {
-		_ = os.Remove(dstPath)
-		return closeErr
-	}
-
-	if progressFn != nil {
-		finalTotal := totalSize
-		if finalTotal <= 0 {
-			finalTotal = written
-		}
-		elapsed := time.Since(startTime).Seconds()
-		speed := 0.0
-		if elapsed > 0 {
-			speed = float64(written) / elapsed
-		}
-		progressFn(written, finalTotal, speed, 100.0)
-	}
+	reportProtonDownloadDone(written, totalSize, startTime, progressFn)
 	return nil
 }

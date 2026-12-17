@@ -5,10 +5,12 @@ import { openAddModal, type HostServiceItem } from "../../signals";
 function HostHeaderInfo(props: { service: HostServiceItem }): JSX.Element {
   const badgeColor = () => props.service.badge || "bg-cyan-500/10 text-cyan-400 border-cyan-500/20";
   const iconEl = () =>
-    typeof props.service.icon === "function" ? props.service.icon("w-5 h-5") : getHostIcon(props.service.key, "w-5 h-5");
+    typeof props.service.icon === "function"
+      ? props.service.icon("w-5 h-5")
+      : getHostIcon(props.service.key, "w-5 h-5", props.service.s3ProviderId);
   return (
     <div class="flex items-center gap-3">
-      <div class="h-10 w-10 rounded-xl bg-slate-800 border border-slate-700/60 flex items-center justify-center text-slate-300">
+      <div class="h-10 w-10 rounded-xl bg-slate-900/90 border border-slate-700/70 flex items-center justify-center shadow-inner">
         {iconEl()}
       </div>
       <div>

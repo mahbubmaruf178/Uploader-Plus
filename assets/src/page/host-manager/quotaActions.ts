@@ -2,12 +2,14 @@
  * Host service listing, configuration loading, and connection/quota probes.
  */
 
+import { getHostIcon } from "@/components/Icons";
 import {
   providersSignal,
   s3ProvidersSignal,
   providersLoadedSignal,
   fetchProviders,
   getS3ProviderSpec,
+  type S3ProviderSpec,
 } from "@/lib/providers";
 import type { HostAccount, HostServiceConfig } from "@/types/app";
 import { getHostMeta } from "./helpers";
@@ -32,40 +34,33 @@ const mapDriverCategory = (
   return "cloud";
 };
 
+const toS3ServiceItem = (sp: S3ProviderSpec, subAccounts: HostAccount[], badge: string): HostServiceItem => ({
+  cardKey: `s3:${sp.id}`,
+  key: "s3",
+  s3ProviderId: sp.id,
+  name: sp.name,
+  category: "s3",
+  badgeLabel: sp.location_constraint_required ? "S3 · REGION" : "S3",
+  icon: (cls = "w-5 h-5") => getHostIcon("s3", cls, sp.id),
+  badge,
+  upload_url: sp.default_endpoint || sp.endpoint_placeholder,
+  upload: subAccounts,
+});
+
 const buildS3ServiceItems = (s3Config: HostServiceConfig): HostServiceItem[] => {
   const s3Meta = getHostMeta("s3");
   const accountsBySub = new Map<string, HostAccount[]>();
-
   for (const acc of s3Config.upload || []) {
     const subId = getS3ProviderSpec(acc.device_id).id;
     const bucket = accountsBySub.get(subId);
-    if (bucket) {
-      bucket.push(acc);
-    } else {
-      accountsBySub.set(subId, [acc]);
-    }
+    if (bucket) bucket.push(acc);
+    else accountsBySub.set(subId, [acc]);
   }
-
   const items: HostServiceItem[] = [];
   for (const sp of s3ProvidersSignal.value) {
     const subAccounts = accountsBySub.get(sp.id) || [];
-    // Cloudflare R2 and Storj already have dedicated top-level cards;
-    // only show their S3-subcard if the user has existing S3 accounts mapped to them.
-    if ((sp.id === "cloudflare" || sp.id === "storj") && subAccounts.length === 0) {
-      continue;
-    }
-    items.push({
-      cardKey: `s3:${sp.id}`,
-      key: "s3",
-      s3ProviderId: sp.id,
-      name: sp.name,
-      category: "s3",
-      badgeLabel: sp.location_constraint_required ? "S3 · REGION" : "S3",
-      icon: s3Meta.icon,
-      badge: s3Meta.badge,
-      upload_url: sp.default_endpoint || sp.endpoint_placeholder,
-      upload: subAccounts,
-    });
+    if ((sp.id === "cloudflare" || sp.id === "storj") && subAccounts.length === 0) continue;
+    items.push(toS3ServiceItem(sp, subAccounts, s3Meta.badge));
   }
   return items;
 };

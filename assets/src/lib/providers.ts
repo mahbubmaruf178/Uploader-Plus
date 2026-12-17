@@ -300,7 +300,7 @@ export const getProviderFields = (idOrAlias?: string | null): ProviderFieldSpec[
   return found?.fields || [];
 };
 
-export const getProviderBadge = (idOrAlias?: string | null): ProviderBadgeMeta => {
+export const getProviderBadge = (idOrAlias?: string | null, s3ProviderId?: string): ProviderBadgeMeta => {
   const found = getProvider(idOrAlias);
   const id = found?.id || String(idOrAlias || "").trim().toLowerCase() || "host";
   const label = found?.display_name || String(idOrAlias || "HOST");
@@ -316,6 +316,6 @@ export const getProviderBadge = (idOrAlias?: string | null): ProviderBadgeMeta =
     badge: style.badge,
     colorClass: style.colorClass,
     btnClass: style.btnClass,
-    icon: (cls = "w-3.5 h-3.5") => getHostIcon(id, cls),
+    icon: (cls = "w-3.5 h-3.5") => getHostIcon(id, cls, s3ProviderId),
   };
 };

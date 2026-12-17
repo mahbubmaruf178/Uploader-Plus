@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/gopenpgp/v2/crypto"
+
 	"uploaderplus/internal/config"
 )
 
@@ -47,5 +49,27 @@ func TestNewProtonDriveManagerFields(t *testing.T) {
 	}
 	if mgr.ClientUID != "uid-123" || mgr.RefreshToken != "ref-456" || mgr.RootFolderID != "folder-abc" {
 		t.Fatalf("unexpected compatibility fields: %+v", mgr)
+	}
+}
+
+func TestProtonDrive_V6SessionKeyCipherFunc(t *testing.T) {
+	sk, err := crypto.GenerateSessionKey()
+	if err != nil {
+		t.Fatalf("GenerateSessionKey failed: %v", err)
+	}
+	v6Key := crypto.NewSessionKeyFromToken(sk.Key, "")
+	if !v6Key.V6 {
+		t.Fatal("expected v6 SessionKey flag for empty cipher algo")
+	}
+	if _, err := v6Key.GetCipherFunc(); err != nil {
+		t.Fatalf("v6 GetCipherFunc failed: %v", err)
+	}
+	enc, err := sk.Encrypt(crypto.NewPlainMessageFromString("proton-drive-v6-test"))
+	if err != nil {
+		t.Fatalf("SessionKey.Encrypt failed: %v", err)
+	}
+	dec, err := sk.Decrypt(enc)
+	if err != nil || dec.GetString() != "proton-drive-v6-test" {
+		t.Fatalf("SessionKey.Decrypt failed: got %q, err=%v", dec.GetString(), err)
 	}
 }
