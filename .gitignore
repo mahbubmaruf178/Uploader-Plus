@@ -20,3 +20,5 @@ internal\host_regiester\logs.txt
 internal\host_regiester\data
 node_modules/
 AGENTS.md
+assets/dist/*
+!assets/dist/.gitkeep

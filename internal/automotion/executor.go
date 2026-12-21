@@ -374,12 +374,14 @@ func isUploadAttemptAborted(task *AutoUploadTask, ctx context.Context, runGen ui
 	curStatus := task.Status
 	task.mu.RUnlock()
 
-	if stale || curStatus == StatusPaused || errors.Is(uploadErr, context.Canceled) || ctx.Err() != nil {
-		if errors.Is(uploadErr, context.Canceled) || ctx.Err() == context.Canceled {
+	userCanceled := errors.Is(ctx.Err(), context.Canceled)
+	if stale || curStatus == StatusPaused || userCanceled || ctx.Err() != nil {
+		if userCanceled {
 			logger.Infof("[AutoMotion] Upload canceled by user: %s (%s)", fileName, host)
 		}
 		return true
 	}
+	_ = uploadErr
 	return false
 }
 

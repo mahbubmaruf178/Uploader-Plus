@@ -4,7 +4,6 @@ import { DestinationFolderPicker } from "./DestinationFolderPicker";
 import { HostAccountSelector } from "./HostAccountSelector";
 import { HostUploadFooter } from "./HostUploadFooter";
 import { HostUploadHeader } from "./HostUploadHeader";
-import { UploadLogsPanel } from "./UploadLogsPanel";
 import { UploadProgressCard } from "./UploadProgressCard";
 import { UploadResultCard } from "./UploadResultCard";
 import {
@@ -64,7 +63,6 @@ function HostUploadBody(): JSX.Element {
         />
       </Show>
       <UploadFeedbackSection />
-      <UploadLogsPanel logs={fileStore.uploadLogs.value} active={Boolean(modal().open && modal().item)} />
     </div>
   );
 }

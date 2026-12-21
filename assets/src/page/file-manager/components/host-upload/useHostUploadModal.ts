@@ -1,5 +1,4 @@
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
-import { batch } from "@/lib/signal";
 import ws from "@/lib/ws";
 import { setSharedClipboard } from "@/page/video-file-manager/signals";
 import { getHostMeta, getHostProviders } from "../../helpers";
@@ -65,30 +64,24 @@ export function useRemoteFolders(modal: () => HostUploadModalState) {
 }
 
 export function changeUploadHost(newHost: string, clearFolders: () => void): void {
-  const newMeta = getHostMeta(newHost);
   const accounts = fileStore.hostConfigs.value?.[newHost]?.upload || [];
   const defaultAcc = accounts[0]?.title || "";
-  const now = new Date().toLocaleTimeString();
   clearFolders();
-  batch(() => {
-    fileStore.hostUploadModal.value = {
-      ...fileStore.hostUploadModal.value,
-      hostname: newHost,
-      accountTitle: defaultAcc,
-      folderID: "",
-    };
-    const suffix = defaultAcc ? ` (${defaultAcc})` : "";
-    actions.appendUploadLogs(`[${now}] [CONFIG] Changed target host to ${newMeta.label.toUpperCase()}${suffix}`);
-  });
+  fileStore.hostUploadModal.value = {
+    ...fileStore.hostUploadModal.value,
+    hostname: newHost,
+    accountTitle: defaultAcc,
+    folderID: "",
+  };
 }
 
 export function changeUploadAccount(newAcc: string, clearFolders: () => void): void {
-  const now = new Date().toLocaleTimeString();
   clearFolders();
-  batch(() => {
-    fileStore.hostUploadModal.value = { ...fileStore.hostUploadModal.value, accountTitle: newAcc, folderID: "" };
-    actions.appendUploadLogs(`[${now}] [CONFIG] Selected account: ${newAcc || "Default"}`);
-  });
+  fileStore.hostUploadModal.value = {
+    ...fileStore.hostUploadModal.value,
+    accountTitle: newAcc,
+    folderID: "",
+  };
 }
 
 export function updateUploadFolder(val: string): void {

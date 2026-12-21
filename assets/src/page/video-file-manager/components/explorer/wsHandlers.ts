@@ -101,6 +101,7 @@ export function bindExplorerWsEvents(cb: ExplorerWsCallbacks): () => void {
     cb.setCopyStatus(formatCopyFolderProgress(d));
   };
   const onFolderDone = (d: any) => handleCopyFolderDone(d, cb);
+  const onHostUploadDone = (d: any) => { if (String(d?.hostname || "").toLowerCase() === h.toLowerCase()) cb.reload(); };
   const pairs: Array<[string, (d: any) => void]> = [
     [`host/${h}-createfolder`, onCreate],
     [`host/${h}-deletefile`, onDelete],
@@ -109,6 +110,7 @@ export function bindExplorerWsEvents(cb: ExplorerWsCallbacks): () => void {
     ["host/copyfile", onCopyDone],
     ["host/copyfolder-progress", onFolderProg],
     ["host/copyfolder", onFolderDone],
+    ["host/upload-complete", onHostUploadDone],
   ];
   pairs.forEach(([evt, fn]) => ws.on(evt, fn));
   return () => pairs.forEach(([evt, fn]) => ws.off(evt, fn));

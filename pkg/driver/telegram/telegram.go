@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -143,6 +144,37 @@ func BuildCaption(folder, customName string) string {
 		lines = append(lines, fmt.Sprintf("[Name: %s]", customName))
 	}
 	return strings.Join(lines, "\n")
+}
+
+const telegramMaxCaptionRunes = 900
+
+func truncateCaptionText(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes])
+}
+
+// BuildUploadCaption constructs a Telegram media caption displaying the video name along with folder metadata.
+func BuildUploadCaption(folder, fileName string) string {
+	metaCaption := BuildCaption(folder, "")
+	if !isVideoFile(fileName) {
+		return metaCaption
+	}
+	cleanName := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(fileName, "\r", " "), "\n", " "))
+	cleanName = strings.TrimSpace(strings.TrimSuffix(cleanName, filepath.Ext(cleanName)))
+	cleanName = truncateCaptionText(cleanName, telegramMaxCaptionRunes)
+	if cleanName == "" {
+		return metaCaption
+	}
+	if metaCaption == "" {
+		return cleanName
+	}
+	return cleanName + "\n" + metaCaption
 }
 
 // ParseMessageID parses a Telegram fileID string into a numeric Telegram message ID.
@@ -801,24 +833,31 @@ func (p *tgUploadProgress) Chunk(_ context.Context, state uploader.ProgressState
 	return nil
 }
 
-func buildDocumentAttributes(fileName string) ([]tg.DocumentAttributeClass, string) {
+func buildVideoAttribute(meta *videoMetadata) *tg.DocumentAttributeVideo {
+	attr := &tg.DocumentAttributeVideo{
+		SupportsStreaming: true,
+	}
+	if meta != nil {
+		attr.Duration = meta.Duration
+		attr.W = meta.Width
+		attr.H = meta.Height
+	}
+	return attr
+}
+
+func buildDocumentAttributes(fileName string, meta *videoMetadata) ([]tg.DocumentAttributeClass, string) {
 	ext := strings.ToLower(filepath.Ext(fileName))
 	mimeType := mime.TypeByExtension(ext)
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-
-	attrs := []tg.DocumentAttributeClass{
-		&tg.DocumentAttributeFilename{FileName: fileName},
+	attrs := []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: fileName}}
+	if isVideoFile(fileName) {
+		attrs = append(attrs, buildVideoAttribute(meta))
+		mimeType = videoMimeType(fileName)
+		return attrs, mimeType
 	}
 	switch ext {
-	case ".mp4", ".m4v", ".mov", ".mkv", ".webm":
-		attrs = append(attrs, &tg.DocumentAttributeVideo{
-			SupportsStreaming: true,
-		})
-		if mimeType == "application/octet-stream" {
-			mimeType = "video/mp4"
-		}
 	case ".mp3", ".m4a", ".flac", ".ogg", ".wav", ".aac", ".opus":
 		attrs = append(attrs, &tg.DocumentAttributeAudio{
 			Title: strings.TrimSuffix(fileName, filepath.Ext(fileName)),
@@ -865,46 +904,20 @@ func extractSentMessageID(updates tg.UpdatesClass) int {
 	return 0
 }
 
-func (m *TelegramManager) sendUploadedDocument(
-	ctx context.Context,
-	pc *pooledClient,
-	inputFile tg.InputFileClass,
-	fileName string,
-	fileSize int64,
-	folderID string,
-) (map[string]any, error) {
-	peer, err := resolveTargetPeer(ctx, pc, m.Config.RootFolderID)
+func uploadThumbBytes(ctx context.Context, pc *pooledClient, thumbBytes []byte) tg.InputFileClass {
+	if len(thumbBytes) == 0 || pc == nil || pc.client == nil {
+		return nil
+	}
+	thumbFile, err := pc.client.Uploader().FromBytes(ctx, "thumb.jpg", thumbBytes)
 	if err != nil {
-		return nil, err
+		logger.Warnf("[Telegram] uploadThumbBytes: failed uploading thumbnail: %v", err)
+		return nil
 	}
+	return thumbFile
+}
 
-	attrs, mimeType := buildDocumentAttributes(fileName)
-	targetFolder := NormalizeFolderPath(folderID)
-	caption := BuildCaption(targetFolder, "")
-
-	media := &tg.InputMediaUploadedDocument{
-		File:       inputFile,
-		MimeType:   mimeType,
-		Attributes: attrs,
-		ForceFile:  false,
-	}
-
-	updates, err := pc.client.API().MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
-		Silent:   true,
-		Peer:     peer,
-		Media:    media,
-		Message:  caption,
-		RandomID: randomInt64(),
-	})
-	if err != nil {
-		logger.Errorf("[Telegram] sendUploadedDocument(%s): MessagesSendMedia failed: %v", fileName, err)
-		return nil, fmt.Errorf("failed to finalize Telegram upload for %q: %w", fileName, err)
-	}
-
-	msgID := extractSentMessageID(updates)
+func buildUploadResultMap(fileName string, fileSize int64, targetFolder, chat string, msgID int) map[string]any {
 	idStr := strconv.Itoa(msgID)
-	m.invalidateCache()
-
 	return map[string]any{
 		"status":     200,
 		"msg":        "OK",
@@ -914,8 +927,37 @@ func (m *TelegramManager) sendUploadedDocument(
 		"name":       fileName,
 		"size":       fileSize,
 		"folder_id":  targetFolder,
-		"chat":       ParsePeerSelector(m.Config.RootFolderID),
-	}, nil
+		"chat":       chat,
+	}
+}
+
+func (m *TelegramManager) sendUploadedDocument(
+	ctx context.Context, pc *pooledClient, inputFile tg.InputFileClass,
+	fileName string, fileSize int64, folderID string, meta *videoMetadata,
+) (map[string]any, error) {
+	peer, err := resolveTargetPeer(ctx, pc, m.Config.RootFolderID)
+	if err != nil {
+		return nil, err
+	}
+	attrs, mimeType := buildDocumentAttributes(fileName, meta)
+	targetFolder := NormalizeFolderPath(folderID)
+	media := &tg.InputMediaUploadedDocument{
+		File: inputFile, MimeType: mimeType, Attributes: attrs, ForceFile: false,
+	}
+	if meta != nil && len(meta.ThumbBytes) > 0 {
+		if thumbFile := uploadThumbBytes(ctx, pc, meta.ThumbBytes); thumbFile != nil {
+			media.SetThumb(thumbFile)
+		}
+	}
+	updates, err := pc.client.API().MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+		Silent: true, Peer: peer, Media: media, Message: BuildUploadCaption(targetFolder, fileName), RandomID: randomInt64(),
+	})
+	if err != nil {
+		logger.Errorf("[Telegram] sendUploadedDocument(%s): MessagesSendMedia failed: %v", fileName, err)
+		return nil, fmt.Errorf("failed to finalize Telegram upload for %q: %w", fileName, err)
+	}
+	m.invalidateCache()
+	return buildUploadResultMap(fileName, fileSize, targetFolder, ParsePeerSelector(m.Config.RootFolderID), extractSentMessageID(updates)), nil
 }
 
 // UploadFile implements config.HostFileManager for in-memory byte uploads.
@@ -937,7 +979,7 @@ func (m *TelegramManager) UploadFile(filename string, file []byte) (any, error) 
 	if err != nil {
 		return nil, fmt.Errorf("Telegram upload failed for %q: %w", filename, err)
 	}
-	return m.sendUploadedDocument(ctx, pc, inputFile, filename, int64(len(file)), "")
+	return m.sendUploadedDocument(ctx, pc, inputFile, filename, int64(len(file)), "", nil)
 }
 
 // UploadFileFromFile implements config.HostFileManager.
@@ -945,8 +987,7 @@ func (m *TelegramManager) UploadFileFromFile(filePath string, folderID string, p
 	return m.UploadFileFromFileWithContext(context.Background(), filePath, folderID, progressFn)
 }
 
-// UploadFileFromFileWithContext implements config.HostUploader using parallel MTProto chunk uploads.
-func (m *TelegramManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
+func validateLocalUploadFile(filePath string) (os.FileInfo, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat local file %q: %w", filePath, err)
@@ -957,43 +998,94 @@ func (m *TelegramManager) UploadFileFromFileWithContext(ctx context.Context, fil
 	if info.Size() > telegramMaxFileSizePremium {
 		return nil, fmt.Errorf("file %q (%d bytes) exceeds Telegram's 4 GB maximum per-file limit", filepath.Base(filePath), info.Size())
 	}
+	return info, nil
+}
 
-	pc, err := acquireClient(ctx, m.Config)
+func reportFinalUploadProgress(total int64, start time.Time, fn config.HostUploadProgressFunc) {
+	if fn == nil || total <= 0 {
+		return
+	}
+	elapsed := time.Since(start).Seconds()
+	speed := 0.0
+	if elapsed > 0 {
+		speed = float64(total) / elapsed
+	}
+	fn(total, total, speed, 100.0)
+}
+
+func newTrackedUploader(pc *pooledClient, totalSize int64, fn config.HostUploadProgressFunc) (*uploader.Uploader, time.Time) {
+	start := time.Now()
+	prog := &tgUploadProgress{startTime: start, totalSize: totalSize, fn: fn}
+	up := pc.client.Uploader().WithPartSize(telegramUploadPartSize).WithThreads(telegramUploadThreads).WithProgress(prog)
+	return up, start
+}
+
+func isInternalCancel(ctx context.Context, err error) bool {
+	return err != nil && ctx.Err() == nil && errors.Is(err, context.Canceled)
+}
+
+func handleTelegramTransferError(ctx context.Context, cfg config.UploadConfig, op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		logger.Infof("[Telegram] %s canceled by user", op)
+		return context.Canceled
+	}
+	if isInternalCancel(ctx, err) {
+		InvalidateClient(cfg)
+		logger.Errorf("[Telegram] %s interrupted: MTProto connection closed unexpectedly (not canceled by user)", op)
+		return fmt.Errorf("Telegram connection interrupted during %s (not canceled by user); please retry", op)
+	}
+	logger.Errorf("[Telegram] %s failed: %v", op, err)
+	return fmt.Errorf("Telegram MTProto %s failed: %w", op, err)
+}
+
+func (m *TelegramManager) uploadLocalFileAttempt(
+	ctx context.Context, filePath, folderID string, size int64, meta *videoMetadata, progressFn config.HostUploadProgressFunc,
+) (any, error) {
+	pc, release, err := acquireClientLease(ctx, m.Config)
 	if err != nil {
 		return nil, err
 	}
-	pc.touch()
-
-	prog := &tgUploadProgress{
-		startTime: time.Now(),
-		totalSize: info.Size(),
-		fn:        progressFn,
-	}
-
-	up := pc.client.Uploader().
-		WithPartSize(telegramUploadPartSize).
-		WithThreads(telegramUploadThreads).
-		WithProgress(prog)
-
+	defer release()
+	up, start := newTrackedUploader(pc, size, progressFn)
 	inputFile, err := up.FromPath(ctx, filePath)
 	if err != nil {
-		logger.Errorf("[Telegram] UploadFileFromFileWithContext(%s): upload failed: %v", filePath, err)
-		return nil, fmt.Errorf("Telegram MTProto upload failed: %w", err)
+		return nil, err
 	}
-
-	res, err := m.sendUploadedDocument(ctx, pc, inputFile, filepath.Base(filePath), info.Size(), folderID)
+	res, err := m.sendUploadedDocument(ctx, pc, inputFile, filepath.Base(filePath), size, folderID, meta)
 	if err != nil {
 		return nil, err
 	}
-	if progressFn != nil {
-		elapsed := time.Since(prog.startTime).Seconds()
-		speed := 0.0
-		if elapsed > 0 {
-			speed = float64(info.Size()) / elapsed
-		}
-		progressFn(info.Size(), info.Size(), speed, 100.0)
+	reportFinalUploadProgress(size, start, progressFn)
+	return res, nil
+}
+
+// UploadFileFromFileWithContext implements config.HostUploader using parallel MTProto chunk uploads.
+func (m *TelegramManager) UploadFileFromFileWithContext(ctx context.Context, filePath string, folderID string, progressFn config.HostUploadProgressFunc) (any, error) {
+	info, err := validateLocalUploadFile(filePath)
+	if err != nil {
+		return nil, err
+	}
+	meta := extractVideoMetadata(ctx, filePath)
+	res, err := m.uploadLocalFileAttempt(ctx, filePath, folderID, info.Size(), meta, progressFn)
+	if isInternalCancel(ctx, err) {
+		InvalidateClient(m.Config)
+		logger.Warnf("[Telegram] Upload connection interrupted for %s; retrying once on fresh session...", filepath.Base(filePath))
+		res, err = m.uploadLocalFileAttempt(ctx, filePath, folderID, info.Size(), meta, progressFn)
+	}
+	if err != nil {
+		return nil, handleTelegramTransferError(ctx, m.Config, "upload", err)
 	}
 	return res, nil
+}
+
+func uploadStreamInputFile(ctx context.Context, up *uploader.Uploader, r io.Reader, fileName string, fileSize int64) (tg.InputFileClass, error) {
+	if fileSize > 0 {
+		return up.Upload(ctx, uploader.NewUpload(fileName, r, fileSize))
+	}
+	return up.FromReader(ctx, fileName, r)
 }
 
 // UploadStreamWithContext streams bytes directly into Telegram MTProto without local disk buffering.
@@ -1001,48 +1093,21 @@ func (m *TelegramManager) UploadStreamWithContext(ctx context.Context, r io.Read
 	if fileSize > telegramMaxFileSizePremium {
 		return nil, fmt.Errorf("stream %q (%d bytes) exceeds Telegram's 4 GB maximum per-file limit", fileName, fileSize)
 	}
-
-	pc, err := acquireClient(ctx, m.Config)
+	pc, release, err := acquireClientLease(ctx, m.Config)
 	if err != nil {
 		return nil, err
 	}
-	pc.touch()
-
-	prog := &tgUploadProgress{
-		startTime: time.Now(),
-		totalSize: fileSize,
-		fn:        progressFn,
-	}
-
-	up := pc.client.Uploader().
-		WithPartSize(telegramUploadPartSize).
-		WithThreads(telegramUploadThreads).
-		WithProgress(prog)
-
-	var inputFile tg.InputFileClass
-	if fileSize > 0 {
-		uploadObj := uploader.NewUpload(fileName, r, fileSize)
-		inputFile, err = up.Upload(ctx, uploadObj)
-	} else {
-		inputFile, err = up.FromReader(ctx, fileName, r)
-	}
+	defer release()
+	up, start := newTrackedUploader(pc, fileSize, progressFn)
+	inputFile, err := uploadStreamInputFile(ctx, up, r, fileName, fileSize)
 	if err != nil {
-		logger.Errorf("[Telegram] UploadStreamWithContext(%s): upload failed: %v", fileName, err)
-		return nil, fmt.Errorf("Telegram MTProto stream upload failed: %w", err)
+		return nil, handleTelegramTransferError(ctx, m.Config, "stream upload", err)
 	}
-
-	res, err := m.sendUploadedDocument(ctx, pc, inputFile, fileName, fileSize, folderID)
+	res, err := m.sendUploadedDocument(ctx, pc, inputFile, fileName, fileSize, folderID, nil)
 	if err != nil {
-		return nil, err
+		return nil, handleTelegramTransferError(ctx, m.Config, "stream upload", err)
 	}
-	if progressFn != nil && fileSize > 0 {
-		elapsed := time.Since(prog.startTime).Seconds()
-		speed := 0.0
-		if elapsed > 0 {
-			speed = float64(fileSize) / elapsed
-		}
-		progressFn(fileSize, fileSize, speed, 100.0)
-	}
+	reportFinalUploadProgress(fileSize, start, progressFn)
 	return res, nil
 }
 
@@ -1132,110 +1197,96 @@ func resolveMessageDownloadTarget(ctx context.Context, pc *pooledClient, targetC
 	return nil, 0, "", fmt.Errorf("Telegram message %d contains unsupported media type", msgID)
 }
 
+func buildDownloadProgressCb(totalSize int64, startTime time.Time, fn config.HostUploadProgressFunc) func(done, total int64) {
+	lastReport := time.Now()
+	return func(done, total int64) {
+		now := time.Now()
+		t := total
+		if t <= 0 {
+			t = totalSize
+		}
+		if t > 0 && done < t && now.Sub(lastReport) < 150*time.Millisecond {
+			return
+		}
+		lastReport = now
+		speed := 0.0
+		if elapsed := now.Sub(startTime).Seconds(); elapsed > 0 {
+			speed = float64(done) / elapsed
+		}
+		pct := 0.0
+		if t > 0 {
+			pct = (float64(done) / float64(t)) * 100.0
+			if pct > 100 {
+				pct = 100
+			}
+		}
+		fn(done, t, speed, pct)
+	}
+}
+
 // DownloadFileToPath downloads a Telegram media message to dstPath with parallel MTProto chunks.
 func (m *TelegramManager) DownloadFileToPath(ctx context.Context, fileID string, dstPath string, progressFn config.HostUploadProgressFunc) error {
-	pc, err := acquireClient(ctx, m.Config)
+	pc, release, err := acquireClientLease(ctx, m.Config)
 	if err != nil {
 		return err
 	}
-	pc.touch()
-
+	defer release()
 	loc, totalSize, _, err := resolveMessageDownloadTarget(ctx, pc, m.Config.RootFolderID, fileID)
 	if err != nil {
 		return err
 	}
-
 	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 		return err
 	}
-
 	f, err := os.Create(dstPath)
 	if err != nil {
 		return err
 	}
-
 	startTime := time.Now()
-	lastReport := time.Now()
-	builder := pc.client.Download(loc).
-		WithThreads(telegramDownloadThreads)
+	builder := pc.client.Download(loc).WithThreads(telegramDownloadThreads)
 	if totalSize > 0 {
 		builder = builder.WithSize(totalSize)
 	}
 	if progressFn != nil {
-		builder = builder.WithProgress(func(done, total int64) {
-			now := time.Now()
-			t := total
-			if t <= 0 {
-				t = totalSize
-			}
-			if t > 0 && done < t && now.Sub(lastReport) < 150*time.Millisecond {
-				return
-			}
-			lastReport = now
-			elapsed := now.Sub(startTime).Seconds()
-			speed := 0.0
-			if elapsed > 0 {
-				speed = float64(done) / elapsed
-			}
-			pct := 0.0
-			if t > 0 {
-				pct = (float64(done) / float64(t)) * 100.0
-				if pct > 100 {
-					pct = 100
-				}
-			}
-			progressFn(done, t, speed, pct)
-		})
+		builder = builder.WithProgress(buildDownloadProgressCb(totalSize, startTime, progressFn))
 	}
-
 	_, dlErr := builder.Parallel(ctx, f)
 	closeErr := f.Close()
 	if dlErr != nil {
 		_ = os.Remove(dstPath)
-		return fmt.Errorf("Telegram download failed for message %s: %w", fileID, dlErr)
+		return handleTelegramTransferError(ctx, m.Config, "download", dlErr)
 	}
 	if closeErr != nil {
 		_ = os.Remove(dstPath)
 		return closeErr
 	}
-
-	if progressFn != nil && totalSize > 0 {
-		elapsed := time.Since(startTime).Seconds()
-		speed := 0.0
-		if elapsed > 0 {
-			speed = float64(totalSize) / elapsed
-		}
-		progressFn(totalSize, totalSize, speed, 100.0)
-	}
+	reportFinalUploadProgress(totalSize, startTime, progressFn)
 	return nil
 }
 
 // OpenDownloadStream opens a streaming io.ReadCloser for a Telegram media message (zero-disk cross-cloud bridge).
 func (m *TelegramManager) OpenDownloadStream(ctx context.Context, fileID string) (io.ReadCloser, int64, error) {
-	pc, err := acquireClient(ctx, m.Config)
+	pc, release, err := acquireClientLease(ctx, m.Config)
 	if err != nil {
 		return nil, -1, err
 	}
-	pc.touch()
-
 	loc, totalSize, _, err := resolveMessageDownloadTarget(ctx, pc, m.Config.RootFolderID, fileID)
 	if err != nil {
+		release()
 		return nil, -1, err
 	}
-
 	pr, pw := io.Pipe()
 	go func() {
+		defer release()
 		builder := pc.client.Download(loc).WithThreads(telegramDownloadThreads)
 		if totalSize > 0 {
 			builder = builder.WithSize(totalSize)
 		}
-		_, dlErr := builder.Stream(ctx, pw)
-		if dlErr != nil {
-			_ = pw.CloseWithError(dlErr)
+		if _, dlErr := builder.Stream(ctx, pw); dlErr != nil {
+			_ = pw.CloseWithError(handleTelegramTransferError(ctx, m.Config, "stream download", dlErr))
 			return
 		}
 		_ = pw.Close()
 	}()
-
 	return pr, totalSize, nil
 }

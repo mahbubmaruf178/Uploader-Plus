@@ -27,7 +27,7 @@ import (
 const (
 	telegramSessionsDir    = "data/telegram_sessions"
 	telegramClientIdleTTL  = 5 * time.Minute
-	telegramPeerCacheTTL   = 5 * time.Minute
+	telegramPeerCacheTTL   = 30 * time.Minute
 	telegramConnectTimeout = 25 * time.Second
 )
 
@@ -167,6 +167,7 @@ type pooledClient struct {
 	key        string
 	client     *gotdtelegram.Client
 	mu         sync.Mutex
+	inUse      int
 	lastUsed   time.Time
 	closed     bool
 	peerCache  map[string]peerCacheEntry
@@ -178,6 +179,24 @@ func (p *pooledClient) touch() {
 	p.mu.Lock()
 	p.lastUsed = time.Now()
 	p.mu.Unlock()
+}
+
+func (p *pooledClient) beginUse() func() {
+	p.mu.Lock()
+	p.inUse++
+	p.lastUsed = time.Now()
+	p.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.mu.Lock()
+			if p.inUse > 0 {
+				p.inUse--
+			}
+			p.lastUsed = time.Now()
+			p.mu.Unlock()
+		})
+	}
 }
 
 func (p *pooledClient) close() {
@@ -239,11 +258,10 @@ func startClientReaper() {
 func reapIdleClients() {
 	now := time.Now()
 	var toClose []*pooledClient
-
 	clientPoolMu.Lock()
 	for k, pc := range clientPool {
 		pc.mu.Lock()
-		idle := now.Sub(pc.lastUsed) > telegramClientIdleTTL || pc.closed
+		idle := pc.closed || (pc.inUse == 0 && now.Sub(pc.lastUsed) > telegramClientIdleTTL)
 		pc.mu.Unlock()
 		if idle {
 			toClose = append(toClose, pc)
@@ -251,7 +269,6 @@ func reapIdleClients() {
 		}
 	}
 	clientPoolMu.Unlock()
-
 	for _, pc := range toClose {
 		pc.close()
 	}
@@ -295,39 +312,23 @@ func CloseAllClients() {
 	CloseAllAuthSessions()
 }
 
-func acquireClient(ctx context.Context, cfg config.UploadConfig) (*pooledClient, error) {
-	startClientReaper()
-
-	appID, appHash, _, _, err := ParseCredentials(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	key := SessionKey(cfg)
-	sessionPath := SessionFilePath(cfg)
-	hydrateSessionFromCookie(cfg, sessionPath)
-
+func lookupPooledClient(key string) (*pooledClient, func()) {
 	clientPoolMu.Lock()
+	defer clientPoolMu.Unlock()
 	if existing, ok := clientPool[key]; ok && !existing.isClosed() {
-		existing.touch()
-		clientPoolMu.Unlock()
-		return existing, nil
+		return existing, existing.beginUse()
 	}
-	clientPoolMu.Unlock()
+	return nil, nil
+}
 
-	if info, err := os.Stat(sessionPath); err != nil || info.Size() == 0 {
-		return nil, fmt.Errorf("Telegram account is not signed in yet. Open Host Manager → Edit Account and sign in with your phone verification code")
-	}
-
+func connectAuthorizedClient(ctx context.Context, appID int, appHash, sessionPath string) (*gotdtelegram.Client, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, telegramConnectTimeout)
 	defer cancel()
-
 	cli, err := gotdtelegram.Connect(connectCtx, appID, appHash, newGotdOptions(sessionPath))
 	if err != nil {
 		logger.Errorf("[Telegram] acquireClient: Connect failed: %v", err)
 		return nil, fmt.Errorf("failed to connect to Telegram MTProto: %w", err)
 	}
-
 	statusCtx, statusCancel := context.WithTimeout(ctx, 15*time.Second)
 	status, err := cli.Auth().Status(statusCtx)
 	statusCancel()
@@ -339,24 +340,60 @@ func acquireClient(ctx context.Context, cfg config.UploadConfig) (*pooledClient,
 		_ = cli.Close()
 		return nil, fmt.Errorf("Telegram session expired or not signed in. Open Host Manager → Edit Account and sign in again")
 	}
+	return cli, nil
+}
 
+func storePooledClient(key string, cli *gotdtelegram.Client) (*pooledClient, func()) {
 	pc := &pooledClient{
 		key:       key,
 		client:    cli,
 		lastUsed:  time.Now(),
 		peerCache: make(map[string]peerCacheEntry),
 	}
-
 	clientPoolMu.Lock()
 	if prev, ok := clientPool[key]; ok && !prev.isClosed() {
-		prev.touch()
+		rel := prev.beginUse()
 		clientPoolMu.Unlock()
 		_ = cli.Close()
-		return prev, nil
+		return prev, rel
 	}
 	clientPool[key] = pc
+	rel := pc.beginUse()
 	clientPoolMu.Unlock()
+	return pc, rel
+}
 
+func acquireClientLease(ctx context.Context, cfg config.UploadConfig) (*pooledClient, func(), error) {
+	startClientReaper()
+	appID, appHash, _, _, err := ParseCredentials(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	key := SessionKey(cfg)
+	sessionPath := SessionFilePath(cfg)
+	hydrateSessionFromCookie(cfg, sessionPath)
+	if existing, rel := lookupPooledClient(key); existing != nil {
+		return existing, rel, nil
+	}
+	if info, err := os.Stat(sessionPath); err != nil || info.Size() == 0 {
+		return nil, nil, fmt.Errorf("Telegram account is not signed in yet. Open Host Manager → Edit Account and sign in with your phone verification code")
+	}
+	cli, err := connectAuthorizedClient(ctx, appID, appHash, sessionPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	pc, rel := storePooledClient(key, cli)
+	return pc, rel, nil
+}
+
+func acquireClient(ctx context.Context, cfg config.UploadConfig) (*pooledClient, error) {
+	pc, rel, err := acquireClientLease(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if rel != nil {
+		rel()
+	}
 	return pc, nil
 }
 
@@ -400,70 +437,77 @@ func ParsePeerSelector(raw string) string {
 	return s
 }
 
+func (p *pooledClient) lookupCachedPeer(selector string) (tg.InputPeerClass, bool) {
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, key := range normalizePeerLookupKeys(selector) {
+		if entry, ok := p.peerCache[key]; ok && now.Before(entry.expiresAt) && entry.peer != nil {
+			return entry.peer, true
+		}
+	}
+	return nil, false
+}
+
+func (p *pooledClient) cachePeersBulk(peers map[string]tg.InputPeerClass) {
+	exp := time.Now().Add(telegramPeerCacheTTL)
+	p.mu.Lock()
+	for k, peer := range peers {
+		p.peerCache[k] = peerCacheEntry{peer: peer, expiresAt: exp}
+	}
+	p.mu.Unlock()
+}
+
+func resolveUsernamePeer(ctx context.Context, pc *pooledClient, selector string) (tg.InputPeerClass, error) {
+	uname := selector
+	if idx := strings.Index(strings.ToLower(uname), "t.me/"); idx >= 0 {
+		uname = uname[idx+len("t.me/"):]
+	}
+	uname = strings.TrimPrefix(strings.Trim(uname, "/ "), "@")
+	if uname == "" {
+		return &tg.InputPeerSelf{}, nil
+	}
+	resolved, err := pc.client.API().ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: uname})
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve Telegram username %q: %w", selector, err)
+	}
+	peer, err := peerFromResolved(resolved)
+	if err != nil {
+		return nil, err
+	}
+	pc.cachePeer(strings.ToLower(selector), peer)
+	return peer, nil
+}
+
+func resolveNumericPeer(ctx context.Context, pc *pooledClient, selector string) (tg.InputPeerClass, error) {
+	api := pc.client.API()
+	_, peersByID, err := fetchDialogsAndPeers(ctx, api, selector)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load Telegram chats to resolve %q: %w", selector, err)
+	}
+	pc.cachePeersBulk(peersByID)
+	if peer, ok := pc.lookupCachedPeer(selector); ok {
+		return peer, nil
+	}
+	if peer := tryResolveBasicChatByID(ctx, api, selector); peer != nil {
+		pc.cachePeer(strings.ToLower(selector), peer)
+		return peer, nil
+	}
+	return nil, fmt.Errorf("Telegram chat/channel %q not found in your main or archived dialogs. Click 'Load Chats' in Host Manager to pick a valid chat or use 'me' for Saved Messages", selector)
+}
+
 func resolveTargetPeer(ctx context.Context, pc *pooledClient, targetChat string) (tg.InputPeerClass, error) {
 	selector := ParsePeerSelector(targetChat)
 	if selector == "me" {
 		return &tg.InputPeerSelf{}, nil
 	}
-
-	cacheKey := strings.ToLower(selector)
-	pc.mu.Lock()
-	if entry, ok := pc.peerCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) && entry.peer != nil {
-		pc.mu.Unlock()
-		return entry.peer, nil
-	}
-	pc.mu.Unlock()
-
-	api := pc.client.API()
-
-	// Handle @username or t.me/username links
-	if strings.HasPrefix(selector, "@") || strings.Contains(strings.ToLower(selector), "t.me/") {
-		uname := selector
-		if idx := strings.Index(strings.ToLower(uname), "t.me/"); idx >= 0 {
-			uname = uname[idx+len("t.me/"):]
-		}
-		uname = strings.TrimPrefix(strings.Trim(uname, "/ "), "@")
-		if uname == "" {
-			return &tg.InputPeerSelf{}, nil
-		}
-		resolved, err := api.ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: uname})
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve Telegram username %q: %w", selector, err)
-		}
-		peer, err := peerFromResolved(resolved)
-		if err != nil {
-			return nil, err
-		}
-		pc.cachePeer(cacheKey, peer)
+	if peer, ok := pc.lookupCachedPeer(selector); ok {
 		return peer, nil
 	}
-
-	// Numeric chat/channel ID: populate from user's dialogs
-	chats, peersByID, err := fetchDialogsAndPeers(ctx, api)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load Telegram chats to resolve %q: %w", selector, err)
+	if strings.HasPrefix(selector, "@") || strings.Contains(strings.ToLower(selector), "t.me/") {
+		return resolveUsernamePeer(ctx, pc, selector)
 	}
-	_ = chats
-
-	now := time.Now().Add(telegramPeerCacheTTL)
-	pc.mu.Lock()
-	for k, peer := range peersByID {
-		pc.peerCache[k] = peerCacheEntry{peer: peer, expiresAt: now}
-	}
-	if entry, ok := pc.peerCache[cacheKey]; ok {
-		pc.mu.Unlock()
-		return entry.peer, nil
-	}
-	// Also try normalized channel ID without -100 prefix
-	trimmed := strings.TrimPrefix(cacheKey, "-100")
-	trimmed = strings.TrimPrefix(trimmed, "-")
-	if entry, ok := pc.peerCache[trimmed]; ok {
-		pc.mu.Unlock()
-		return entry.peer, nil
-	}
-	pc.mu.Unlock()
-
-	return nil, fmt.Errorf("Telegram chat/channel %q not found in your account dialogs. Click 'Load Chats' in Host Manager to pick a valid chat or use 'me' for Saved Messages", selector)
+	return resolveNumericPeer(ctx, pc, selector)
 }
 
 func (p *pooledClient) cachePeer(key string, peer tg.InputPeerClass) {
@@ -495,110 +539,6 @@ func peerFromResolved(resolved *tg.ContactsResolvedPeer) (tg.InputPeerClass, err
 	return nil, fmt.Errorf("could not construct InputPeer from resolved Telegram peer")
 }
 
-func fetchDialogsAndPeers(ctx context.Context, api *tg.Client) ([]TelegramChat, map[string]tg.InputPeerClass, error) {
-	chatsOut := []TelegramChat{
-		{
-			ID:      "me",
-			Title:   "Saved Messages (Private Cloud)",
-			Type:    "saved",
-			CanPost: true,
-		},
-	}
-	peers := map[string]tg.InputPeerClass{
-		"me": &tg.InputPeerSelf{},
-	}
-
-	res, err := api.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
-		OffsetPeer: &tg.InputPeerEmpty{},
-		Limit:      100,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	var rawChats []tg.ChatClass
-	var rawUsers []tg.UserClass
-	switch d := res.(type) {
-	case *tg.MessagesDialogs:
-		rawChats = d.Chats
-		rawUsers = d.Users
-	case *tg.MessagesDialogsSlice:
-		rawChats = d.Chats
-		rawUsers = d.Users
-	}
-
-	seen := map[string]bool{"me": true}
-	for _, ch := range rawChats {
-		switch c := ch.(type) {
-		case *tg.Channel:
-			if c.Left {
-				continue
-			}
-			fullID := fmt.Sprintf("-100%d", c.ID)
-			rawID := strconv.FormatInt(c.ID, 10)
-			peer := &tg.InputPeerChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
-			peers[strings.ToLower(fullID)] = peer
-			peers[rawID] = peer
-			if c.Username != "" {
-				peers["@"+strings.ToLower(c.Username)] = peer
-			}
-			if seen[fullID] {
-				continue
-			}
-			seen[fullID] = true
-
-			chatType := "channel"
-			if c.Megagroup {
-				chatType = "group"
-			}
-			canPost := c.Creator || c.Megagroup || (c.AdminRights.PostMessages)
-			chatsOut = append(chatsOut, TelegramChat{
-				ID:       fullID,
-				Title:    c.Title,
-				Username: c.Username,
-				Type:     chatType,
-				CanPost:  canPost,
-			})
-
-		case *tg.Chat:
-			if c.Deactivated || c.Left {
-				continue
-			}
-			fullID := fmt.Sprintf("-%d", c.ID)
-			rawID := strconv.FormatInt(c.ID, 10)
-			peer := &tg.InputPeerChat{ChatID: c.ID}
-			peers[fullID] = peer
-			peers[rawID] = peer
-			if seen[fullID] {
-				continue
-			}
-			seen[fullID] = true
-
-			chatsOut = append(chatsOut, TelegramChat{
-				ID:      fullID,
-				Title:   c.Title,
-				Type:    "group",
-				CanPost: true,
-			})
-		}
-	}
-
-	for _, u := range rawUsers {
-		usr, ok := u.(*tg.User)
-		if !ok || usr.Deleted || usr.Self {
-			continue
-		}
-		rawID := strconv.FormatInt(usr.ID, 10)
-		peer := &tg.InputPeerUser{UserID: usr.ID, AccessHash: usr.AccessHash}
-		peers[rawID] = peer
-		if usr.Username != "" {
-			peers["@"+strings.ToLower(usr.Username)] = peer
-		}
-	}
-
-	return chatsOut, peers, nil
-}
-
 // ListChats returns the user's Saved Messages, channels, and groups for storage target selection.
 func ListChats(ctx context.Context, cfg config.UploadConfig) ([]TelegramChat, error) {
 	pc, err := acquireClient(ctx, cfg)
@@ -606,17 +546,10 @@ func ListChats(ctx context.Context, cfg config.UploadConfig) ([]TelegramChat, er
 		return nil, err
 	}
 	pc.touch()
-
-	chats, peers, err := fetchDialogsAndPeers(ctx, pc.client.API())
+	chats, peers, err := fetchDialogsAndPeers(ctx, pc.client.API(), "")
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().Add(telegramPeerCacheTTL)
-	pc.mu.Lock()
-	for k, peer := range peers {
-		pc.peerCache[k] = peerCacheEntry{peer: peer, expiresAt: now}
-	}
-	pc.mu.Unlock()
-
+	pc.cachePeersBulk(peers)
 	return chats, nil
 }

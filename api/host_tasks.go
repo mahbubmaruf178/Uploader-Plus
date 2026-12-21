@@ -1231,112 +1231,99 @@ func emitHostUploadStarted(
 	broadcastUploadTaskProgressThrottled(0)
 }
 
-func finalizeHostUploadOutcome(
-	ctx context.Context,
-	task *HostUploadTask,
-	result any,
-	err error,
-	uploadID, hostname, title, filePath, fileName string,
-) {
-	if errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled {
-		wasCancelled, cancelFn, _, _, _, pausedTotal := task.MarkCancelled()
-		if cancelFn != nil {
-			cancelFn()
-		}
-		saveHostUploadTask(task)
-		broadcastUploadTaskProgressThrottled(0)
-		if !wasCancelled {
-			logger.Infof("[Host] Upload canceled by user: %s (%s)", fileName, hostname)
-			notifications.PublishAndLog(notifications.Notification{
-				Type:        notifications.EventUploadPaused,
-				Category:    notifications.CategoryUpload,
-				Severity:    notifications.SeverityInfo,
-				Title:       fileName,
-				Message:     fmt.Sprintf("Upload canceled by user for %s on %s.", fileName, hostname),
-				TaskID:      uploadID,
-				Host:        hostname,
-				FileName:    fileName,
-				FileSize:    pausedTotal,
-				ActionLabel: "Upload Manager",
-				ActionHref:  "/uploder",
-			})
-		}
-		broadcastHostEvent("host/upload-cancelled", sockr.Msg{
-			"event":     "host/upload-cancelled",
-			"upload_id": uploadID,
-			"hostname":  hostname,
-			"filePath":  filePath,
-			"message":   "Canceled by user",
-		})
-		return
+func finalizeHostUploadCancelled(task *HostUploadTask, uploadID, hostname, filePath, fileName string) {
+	wasCancelled, cancelFn, _, _, _, pausedTotal := task.MarkCancelled()
+	if cancelFn != nil {
+		cancelFn()
 	}
-
-	if err != nil {
-		failedTotal := task.MarkFailed(err.Error())
-		saveHostUploadTask(task)
-		pruneFinishedHostUploads()
-		broadcastUploadTaskProgressThrottled(0)
+	saveHostUploadTask(task)
+	broadcastUploadTaskProgressThrottled(0)
+	if !wasCancelled {
+		logger.Infof("[Host] Upload canceled by user: %s (%s)", fileName, hostname)
 		notifications.PublishAndLog(notifications.Notification{
-			Type:        notifications.EventUploadFailed,
+			Type:        notifications.EventUploadPaused,
 			Category:    notifications.CategoryUpload,
-			Severity:    notifications.SeverityError,
+			Severity:    notifications.SeverityInfo,
 			Title:       fileName,
-			Message:     err.Error(),
+			Message:     fmt.Sprintf("Upload canceled by user for %s on %s.", fileName, hostname),
 			TaskID:      uploadID,
 			Host:        hostname,
 			FileName:    fileName,
-			FileSize:    failedTotal,
+			FileSize:    pausedTotal,
 			ActionLabel: "Upload Manager",
 			ActionHref:  "/uploder",
 		})
-		broadcastHostEvent("host/upload-error", sockr.Msg{
-			"event":     "host/upload-error",
-			"upload_id": uploadID,
-			"hostname":  hostname,
-			"filePath":  filePath,
-			"message":   err.Error(),
-		})
-		return
 	}
+	broadcastHostEvent("host/upload-cancelled", sockr.Msg{
+		"event": "host/upload-cancelled", "upload_id": uploadID,
+		"hostname": hostname, "filePath": filePath, "message": "Canceled by user",
+	})
+}
 
+func finalizeHostUploadFailed(task *HostUploadTask, err error, uploadID, hostname, filePath, fileName string) {
+	failedTotal := task.MarkFailed(err.Error())
+	saveHostUploadTask(task)
+	pruneFinishedHostUploads()
+	broadcastUploadTaskProgressThrottled(0)
+	notifications.PublishAndLog(notifications.Notification{
+		Type:        notifications.EventUploadFailed,
+		Category:    notifications.CategoryUpload,
+		Severity:    notifications.SeverityError,
+		Title:       fileName,
+		Message:     err.Error(),
+		TaskID:      uploadID,
+		Host:        hostname,
+		FileName:    fileName,
+		FileSize:    failedTotal,
+		ActionLabel: "Upload Manager",
+		ActionHref:  "/uploder",
+	})
+	broadcastHostEvent("host/upload-error", sockr.Msg{
+		"event": "host/upload-error", "upload_id": uploadID,
+		"hostname": hostname, "filePath": filePath, "message": err.Error(),
+	})
+}
+
+func finalizeHostUploadSuccess(task *HostUploadTask, result any, uploadID, hostname, title, filePath, fileName string) {
 	completedTotal := task.MarkCompleted(result)
 	saveHostUploadTask(task)
 	pruneFinishedHostUploads()
 	cache.InvalidateHostAccountCache(hostname, title)
 	broadcastUploadTaskProgressThrottled(0)
-
 	watchURL := ""
 	if resMap, ok := result.(map[string]any); ok {
 		if u, ok := resMap["url"].(string); ok {
 			watchURL = u
 		}
 	}
-	actionLabel := "Upload Manager"
-	actionHref := "/uploder"
+	actionLabel, actionHref := "Upload Manager", "/uploder"
 	if watchURL != "" {
-		actionLabel = "Watch Link"
-		actionHref = ""
+		actionLabel, actionHref = "Watch Link", ""
 	}
 	notifications.PublishAndLog(notifications.Notification{
-		Type:        notifications.EventUploadCompleted,
-		Category:    notifications.CategoryUpload,
-		Severity:    notifications.SeveritySuccess,
-		Title:       fileName,
-		Message:     fmt.Sprintf("Successfully uploaded %s to %s.", fileName, hostname),
-		TaskID:      uploadID,
-		Host:        hostname,
-		FileName:    fileName,
-		FileSize:    completedTotal,
-		URL:         watchURL,
-		ActionLabel: actionLabel,
-		ActionHref:  actionHref,
+		Type: notifications.EventUploadCompleted, Category: notifications.CategoryUpload,
+		Severity: notifications.SeveritySuccess, Title: fileName,
+		Message: fmt.Sprintf("Successfully uploaded %s to %s.", fileName, hostname),
+		TaskID: uploadID, Host: hostname, FileName: fileName, FileSize: completedTotal,
+		URL: watchURL, ActionLabel: actionLabel, ActionHref: actionHref,
 	})
-
 	broadcastHostEvent("host/upload-complete", sockr.Msg{
-		"event":     "host/upload-complete",
-		"upload_id": uploadID,
-		"hostname":  hostname,
-		"filePath":  filePath,
-		"result":    result,
+		"event": "host/upload-complete", "upload_id": uploadID,
+		"hostname": hostname, "filePath": filePath, "result": result,
 	})
+}
+
+func finalizeHostUploadOutcome(
+	ctx context.Context, task *HostUploadTask, result any, err error,
+	uploadID, hostname, title, filePath, fileName string,
+) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		finalizeHostUploadCancelled(task, uploadID, hostname, filePath, fileName)
+		return
+	}
+	if err != nil {
+		finalizeHostUploadFailed(task, err, uploadID, hostname, filePath, fileName)
+		return
+	}
+	finalizeHostUploadSuccess(task, result, uploadID, hostname, title, filePath, fileName)
 }
