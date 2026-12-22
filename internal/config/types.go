@@ -18,8 +18,9 @@ type FileItem struct {
 type AppSettings struct {
 	// Storage & General
 	DownloadPath      string `toml:"DownloadPath" json:"DownloadPath"`
-	AutoCreateFolder  bool   `toml:"AutoCreateFolder" json:"AutoCreateFolder"`
-	DeleteAfterUpload bool   `toml:"DeleteAfterUpload" json:"DeleteAfterUpload"`
+	AutoCreateFolder      bool   `toml:"AutoCreateFolder" json:"AutoCreateFolder"`
+	DeleteAfterUpload     bool   `toml:"DeleteAfterUpload" json:"DeleteAfterUpload"`
+	DuplicateUploadAction string `toml:"DuplicateUploadAction" json:"DuplicateUploadAction"` // "ask" | "skip" | "upload"
 	AuthUsername      string `toml:"AuthUsername,omitempty" json:"AuthUsername,omitempty"` // Legacy fallback; primary credentials live in SQLite auth_credentials
 	AuthPassword      string `toml:"AuthPassword,omitempty" json:"AuthPassword,omitempty"` // Legacy fallback; primary password hash lives in SQLite auth_credentials
 

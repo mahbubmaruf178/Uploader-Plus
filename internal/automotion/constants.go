@@ -22,6 +22,7 @@ const (
 	EventTaskProgress       = "automotion/task-progress"
 	EventTaskCompleted      = "automotion/task-completed"
 	EventTaskFailed         = "automotion/task-failed"
+	EventDuplicateUpload    = "automotion/duplicate-upload"
 	EventHostUploadProgress = "host/upload-progress"
 	EventHostUploadComplete = "host/upload-complete"
 	EventHostUploadError    = "host/upload-error"

@@ -37,6 +37,9 @@ func InitAutoMotionRoutes(router *sockr.Router) {
 			}
 			automotionHub.BroadcastTopic("uploads", event, msg)
 			automotionHub.BroadcastTopic("automotion", event, msg)
+			if event == automotion.EventDuplicateUpload {
+				automotionHub.BroadcastEvent(event, msg)
+			}
 
 			if event == automotion.EventTaskProgress {
 				broadcastUploadTaskProgressThrottled(1000 * time.Millisecond)
@@ -59,6 +62,35 @@ func InitAutoMotionRoutes(router *sockr.Router) {
 	router.On("automotion/update-task", handleAutoMotionUpdateTask)
 	router.On("automotion/task-retry", handleAutoMotionRetryTask)
 	router.On("automotion/add-task", handleAutoMotionAddTask)
+	router.On("automotion/pending-duplicates", handleAutoMotionPendingDuplicates)
+	router.On("automotion/duplicate-action", handleAutoMotionDuplicateAction)
+}
+
+func handleAutoMotionPendingDuplicates(c *sockr.Ctx) {
+	c.Write(sockr.Msg{
+		"status":  "ok",
+		"prompts": automotion.Instance.GetPendingDuplicatePrompts(),
+	})
+}
+
+func handleAutoMotionDuplicateAction(c *sockr.Ctx) {
+	promptID := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "prompt_id"))
+	action := strings.ToLower(strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "action")))
+	if promptID == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "prompt_id is required"})
+		return
+	}
+	allowUpload := action == "upload" || action == "force" || action == "retry"
+	task, err := automotion.Instance.ResolveDuplicatePrompt(promptID, allowUpload)
+	if err != nil {
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	msg := "Duplicate upload skipped"
+	if allowUpload {
+		msg = "Duplicate upload queued"
+	}
+	c.Write(sockr.Msg{"status": "ok", "action": action, "message": msg, "task": task})
 }
 
 func handleAutoMotionGetConfig(c *sockr.Ctx) {

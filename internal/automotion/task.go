@@ -40,40 +40,35 @@ func (m *Manager) saveTask(t *AutoUploadTask) {
 	}
 }
 
-func (m *Manager) isDuplicateTaskLocked(filePath, hostName, accountTitle string, defaultAccByHost map[string]string) bool {
+func (m *Manager) findDuplicateStatusLocked(filePath, hostName, accountTitle string, defaultAccByHost map[string]string) (bool, string) {
 	normPath := normalizeComparePath(filePath)
 	cleanHost := strings.ToLower(strings.TrimSpace(hostName))
 	cleanAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitleFromMap(cleanHost, accountTitle, defaultAccByHost)))
-
 	for _, t := range m.tasks {
 		if t == nil {
 			continue
 		}
 		t.mu.RLock()
-		tStatus := t.Status
-		tFilePath := t.FilePath
-		tHostRaw := t.Host
-		tAccRaw := t.AccountTitle
+		tStatus, tFilePath, tHostRaw, tAccRaw := t.Status, t.FilePath, t.Host, t.AccountTitle
 		t.mu.RUnlock()
-
-		// Consider active (QUEUED, UPLOADING, PAUSED) and already COMPLETED tasks as duplicates
 		if tStatus != StatusQueued && tStatus != StatusUploading && tStatus != StatusPaused && tStatus != StatusCompleted {
 			continue
 		}
 		tHost := strings.ToLower(strings.TrimSpace(tHostRaw))
-		if tHost != cleanHost {
-			continue
-		}
-		tPath := normalizeComparePath(tFilePath)
-		if tPath != normPath {
+		if tHost != cleanHost || normalizeComparePath(tFilePath) != normPath {
 			continue
 		}
 		tAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitleFromMap(tHost, tAccRaw, defaultAccByHost)))
 		if cleanAcc == "" || tAcc == "" || cleanAcc == tAcc {
-			return true
+			return true, tStatus
 		}
 	}
-	return false
+	return false, ""
+}
+
+func (m *Manager) isDuplicateTaskLocked(filePath, hostName, accountTitle string, defaultAccByHost map[string]string) bool {
+	isDup, _ := m.findDuplicateStatusLocked(filePath, hostName, accountTitle, defaultAccByHost)
+	return isDup
 }
 
 func (m *Manager) isDuplicateTask(filePath, hostName, accountTitle string) bool {

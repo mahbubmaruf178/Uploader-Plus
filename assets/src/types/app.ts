@@ -226,6 +226,7 @@ export interface AppSettings {
   DownloadPath?: string;
   AutoCreateFolder?: boolean;
   DeleteAfterUpload?: boolean;
+  DuplicateUploadAction?: "ask" | "skip" | "upload";
   Timeout?: number;
   ChunkSize?: number;
   Retry?: number;

@@ -2,6 +2,7 @@ import { Show, type JSX } from "solid-js";
 import { draftSettingsSignal, updateDraftField } from "../signals";
 import { DiskSpaceCard } from "./storage/DiskSpaceCard";
 import { DownloadPathCard } from "./storage/DownloadPathCard";
+import { DuplicateUploadCard } from "./storage/DuplicateUploadCard";
 import { SecurityShortcutCard } from "./storage/SecurityShortcutCard";
 import { StorageHeader } from "./storage/StorageHeader";
 import { StorageToggleCard } from "./storage/StorageToggleCard";
@@ -40,6 +41,10 @@ export default function StorageSettings(): JSX.Element {
             <StorageOptionsRow
               autoCreate={draft().AutoCreateFolder === true}
               deleteAfter={draft().DeleteAfterUpload === true}
+            />
+            <DuplicateUploadCard
+              value={draft().DuplicateUploadAction || "ask"}
+              onChange={(v) => updateDraftField("DuplicateUploadAction", v)}
             />
             <SecurityShortcutCard username={draft().AuthUsername || "admin"} />
           </div>

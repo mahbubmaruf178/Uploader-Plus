@@ -896,6 +896,50 @@ func matchesUploadTarget(existingPath, existingHost, existingAcc, filePath, host
 	return ta == "" || ea == "" || ea == ta
 }
 
+func findDuplicateUploadTarget(filePath, hostname, title string) (bool, string, string) {
+	var existingStatus string
+	found := false
+	activeUploads.Range(func(_, v any) bool {
+		t, ok := v.(*HostUploadTask)
+		if !ok || t == nil {
+			return true
+		}
+		t.mu.Lock()
+		st := t.Status
+		isDup := (st == "QUEUED" || st == "UPLOADING" || st == "COMPLETED") &&
+			matchesUploadTarget(t.FilePath, t.Hostname, t.AccountTitle, filePath, hostname, title)
+		t.mu.Unlock()
+		if isDup {
+			found, existingStatus = true, st
+			return false
+		}
+		return true
+	})
+	if found {
+		return true, "Upload Manager", existingStatus
+	}
+	if automotion.Instance != nil {
+		if dup, st := automotion.Instance.HasDuplicateUpload(filePath, hostname, title); dup {
+			return true, "AutoMotion", st
+		}
+	}
+	return false, "", ""
+}
+
+func emitDuplicateUploadPrompt(c *sockr.Ctx, filePath, hostname, title, folderID, folderName, source, existingStatus string) {
+	fileName := filepath.Base(filePath)
+	msg := fmt.Sprintf("%s already exists for %s (%s: %s)", fileName, hostname, source, existingStatus)
+	payload := sockr.Msg{
+		"status": "duplicate", "duplicate": true, "message": msg,
+		"file_path": filePath, "file_name": fileName,
+		"hostname": hostname, "title": title,
+		"folder_id": folderID, "folder_name": folderName,
+		"existing_status": existingStatus, "source": source,
+	}
+	c.Write(payload)
+	c.WriteEvent("host/upload-duplicate", payload)
+}
+
 func hasActiveUploadForTarget(filePath, hostname, title string) (bool, string) {
 	found := false
 	activeUploads.Range(func(_, v any) bool {
@@ -961,6 +1005,28 @@ func enqueueManualHostUpload(c *sockr.Ctx, uploadID, hostname, title, filePath, 
 	go executeHostUpload(task)
 }
 
+func checkManualDuplicatePolicy(c *sockr.Ctx, filePath, hostname, title, folderID, folderName string, force bool) bool {
+	if force {
+		return false
+	}
+	policy := config.GetDuplicateUploadAction()
+	if policy == config.DuplicateUploadAlways {
+		return false
+	}
+	dup, source, st := findDuplicateUploadTarget(filePath, hostname, title)
+	if !dup {
+		return false
+	}
+	if policy == config.DuplicateUploadSkip {
+		msg := fmt.Sprintf("Skipped duplicate upload: %s already exists for %s (%s: %s)", filepath.Base(filePath), hostname, source, st)
+		logger.Infof("[Host] %s", msg)
+		c.Write(sockr.Msg{"status": "skipped", "duplicate": true, "skipped": true, "message": msg})
+		return true
+	}
+	emitDuplicateUploadPrompt(c, filePath, hostname, title, folderID, folderName, source, st)
+	return true
+}
+
 func handleHostUpload(c *sockr.Ctx) {
 	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
 	title := sockr.PayloadAs[string](c.Payload, "title")
@@ -978,9 +1044,7 @@ func handleHostUpload(c *sockr.Ctx) {
 		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
 		return
 	}
-	if dup, source := hasActiveUploadForTarget(filePath, hostname, title); dup {
-		msg := fmt.Sprintf("%s is already uploading to %s (%s)", filepath.Base(filePath), hostname, source)
-		c.Write(sockr.Msg{"status": "error", "duplicate": true, "message": msg})
+	if checkManualDuplicatePolicy(c, filePath, hostname, title, folderID, folderName, sockr.PayloadAs[bool](c.Payload, "force")) {
 		return
 	}
 	if uploadID == "" {

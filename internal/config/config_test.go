@@ -155,3 +155,23 @@ func TestEnableBitTorrentDefaultAndPersist(t *testing.T) {
 		t.Fatalf("expected EnableBitTorrent=false to persist across reload")
 	}
 }
+
+func TestNormalizeDuplicateUploadAction(t *testing.T) {
+	cases := map[string]string{
+		"":         DuplicateUploadAsk,
+		"ask":      DuplicateUploadAsk,
+		"UNKNOWN":  DuplicateUploadAsk,
+		"skip":     DuplicateUploadSkip,
+		" SKIP ":   DuplicateUploadSkip,
+		"upload":   DuplicateUploadAlways,
+		" Upload ": DuplicateUploadAlways,
+	}
+	for in, want := range cases {
+		if got := NormalizeDuplicateUploadAction(in); got != want {
+			t.Fatalf("NormalizeDuplicateUploadAction(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if def := GetDefaultAppConfig(); def.DuplicateUploadAction != DuplicateUploadAsk {
+		t.Fatalf("default DuplicateUploadAction = %q, want %q", def.DuplicateUploadAction, DuplicateUploadAsk)
+	}
+}

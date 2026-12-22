@@ -34,6 +34,9 @@ type Manager struct {
 	dispatchNotify  chan struct{}
 	dispatchWorkers int
 	dispatcherOnce  sync.Once
+
+	pendingDupMu sync.Mutex
+	pendingDups  []*DuplicateUploadPrompt
 }
 
 var (
@@ -434,6 +437,37 @@ func (m *Manager) GetProgressSummary() UploadProgressSummary {
 		}
 	}
 	return summary
+}
+
+// HasDuplicateUpload reports whether an active, paused, or completed task already targets the same file, host, and account.
+func (m *Manager) HasDuplicateUpload(filePath, hostname, accountTitle string) (bool, string) {
+	if m == nil {
+		return false, ""
+	}
+	targetPath := filepath.Clean(strings.TrimSpace(filePath))
+	targetHost := strings.ToLower(strings.TrimSpace(hostname))
+	targetAcc := strings.ToLower(strings.TrimSpace(accountTitle))
+	if targetPath == "" || targetHost == "" {
+		return false, ""
+	}
+	m.tasksMu.RLock()
+	defer m.tasksMu.RUnlock()
+	for _, t := range m.tasks {
+		if t == nil {
+			continue
+		}
+		t.mu.RLock()
+		st := t.Status
+		dupStatus := st == StatusQueued || st == StatusUploading || st == StatusPaused || st == StatusCompleted
+		sameFile := strings.EqualFold(filepath.Clean(strings.TrimSpace(t.FilePath)), targetPath)
+		sameHost := strings.EqualFold(strings.TrimSpace(t.Host), targetHost)
+		sameAcc := targetAcc == "" || strings.TrimSpace(t.AccountTitle) == "" || strings.EqualFold(strings.TrimSpace(t.AccountTitle), targetAcc)
+		t.mu.RUnlock()
+		if dupStatus && sameFile && sameHost && sameAcc {
+			return true, st
+		}
+	}
+	return false, ""
 }
 
 // HasActiveUpload reports whether AutoMotion already has a queued or running upload for the same file and target account.

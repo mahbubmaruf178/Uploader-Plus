@@ -196,8 +196,9 @@ func (m *Manager) ScanAndQueue(targetPath string, cfg *Config) ([]*AutoUploadTas
 	globalDelete, dlTasks := m.loadDeleteAfterUploadContext()
 	defaultAccByHost := resolveDefaultAccountTitlesForTargets(activeTargets)
 	candidates := buildScanCandidates(candidateFiles, globalDelete, dlTasks)
-	queued := m.queueScanCandidates(candidates, activeTargets, defaultAccByHost)
+	queued, duplicates := m.queueScanCandidates(candidates, activeTargets, defaultAccByHost)
 	m.dispatchQueuedTasks(queued)
+	m.broadcastDuplicatePrompts(duplicates)
 	return queued, nil
 }
 
@@ -275,9 +276,26 @@ func buildScanCandidates(candidateFiles []string, globalDelete bool, dlTasks []*
 	return candidates
 }
 
-func (m *Manager) queueScanCandidates(candidates []scanCandidateMeta, activeTargets []HostTarget, defaultAccByHost map[string]string) []*AutoUploadTask {
+func (m *Manager) handleDuplicateCandidate(
+	cand scanCandidateMeta, target HostTarget, existingStatus, batchKey, dupAction string,
+) (shouldSkip bool, prompt *DuplicateUploadPrompt) {
+	if dupAction == config.DuplicateUploadAlways {
+		logger.Infof("[AutoMotion] Uploading duplicate (policy=upload) for %s -> %s (%s)", cand.absPath, target.Host, target.AccountTitle)
+		return false, nil
+	}
+	if dupAction == config.DuplicateUploadSkip {
+		logger.Infof("[AutoMotion] Skipping duplicate upload (policy=skip) for %s -> %s (%s)", cand.absPath, target.Host, target.AccountTitle)
+		return true, nil
+	}
+	logger.Infof("[AutoMotion] Duplicate upload detected for %s -> %s (%s); awaiting user action", cand.absPath, target.Host, target.AccountTitle)
+	return true, m.recordDuplicatePrompt(cand, target, existingStatus, batchKey)
+}
+
+func (m *Manager) queueScanCandidates(candidates []scanCandidateMeta, activeTargets []HostTarget, defaultAccByHost map[string]string) ([]*AutoUploadTask, []*DuplicateUploadPrompt) {
 	queued := make([]*AutoUploadTask, 0, len(candidates)*len(activeTargets))
+	var duplicates []*DuplicateUploadPrompt
 	seenBatch := make(map[string]bool)
+	dupAction := config.GetDuplicateUploadAction()
 	m.tasksMu.Lock()
 	defer m.tasksMu.Unlock()
 	for fIdx, cand := range candidates {
@@ -289,9 +307,17 @@ func (m *Manager) queueScanCandidates(candidates []scanCandidateMeta, activeTarg
 			cleanHost := strings.ToLower(strings.TrimSpace(target.Host))
 			cleanAcc := strings.ToLower(strings.TrimSpace(resolveDefaultAccountTitleFromMap(cleanHost, target.AccountTitle, defaultAccByHost)))
 			batchKey := normPath + "\x00" + cleanHost + "\x00" + cleanAcc
-			if seenBatch[batchKey] || m.isDuplicateTaskLocked(cand.absPath, target.Host, target.AccountTitle, defaultAccByHost) {
-				logger.Infof("[AutoMotion] Skipping duplicate upload for %s -> %s (%s)", cand.absPath, target.Host, target.AccountTitle)
+			if seenBatch[batchKey] {
 				continue
+			}
+			if isDup, existingStatus := m.findDuplicateStatusLocked(cand.absPath, target.Host, target.AccountTitle, defaultAccByHost); isDup {
+				skip, p := m.handleDuplicateCandidate(cand, target, existingStatus, batchKey, dupAction)
+				if p != nil {
+					duplicates = append(duplicates, p)
+				}
+				if skip {
+					continue
+				}
 			}
 			seenBatch[batchKey] = true
 			queued = append(queued, createQueuedTask(cand.absPath, cand.size, fIdx, tIdx, target, cand.subfolderName, cand.deleteAfterUpload))
@@ -299,7 +325,7 @@ func (m *Manager) queueScanCandidates(candidates []scanCandidateMeta, activeTarg
 	}
 	m.prependTasksLocked(queued)
 	m.pruneFinishedTasksLocked()
-	return queued
+	return queued, duplicates
 }
 
 func (m *Manager) prependTasksLocked(queued []*AutoUploadTask) {

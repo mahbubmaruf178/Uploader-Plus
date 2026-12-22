@@ -140,6 +140,9 @@ const retryLocalFileUpload = (task: UploadTask, fp: string, targetHost: string):
       file_path: fp,
     })
     .then((res) => {
+      if (res?.duplicate || res?.status === "duplicate") {
+        return;
+      }
       if (res?.status !== "ok") {
         showToast(res?.message || res?.error || "Failed to retry upload", "error");
       } else {
@@ -335,6 +338,12 @@ export const handleStartUpload = async (): Promise<void> => {
       hostname: targetHost,
       file_path: filePath,
     });
+    if (res?.duplicate || res?.status === "duplicate" || res?.skipped) {
+      hostUploadsSignal.value = hostUploadsSignal.value.filter((u) => u.id !== uploadId);
+      showAddModalSignal.value = false;
+      if (res?.skipped) showToast(res?.message || "Skipped duplicate upload", "info");
+      return;
+    }
     if (res?.status !== "ok") {
       hostUploadsSignal.value = hostUploadsSignal.value.filter((u) => u.id !== uploadId);
       const errMsg = res?.message || res?.error || "Failed to start upload";

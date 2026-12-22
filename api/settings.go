@@ -195,8 +195,7 @@ func handleSettingsSave(c *sockr.Ctx) {
 	})
 }
 
-func applyGeneralAndNetworkSettings(c *sockr.Ctx, updated *config.AppSettings) {
-	// 1. Storage & General
+func applyStorageSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	if val := sockr.PayloadAs[string](c.Payload, "DownloadPath"); val != "" {
 		updated.DownloadPath = strings.TrimSpace(val)
 	}
@@ -206,13 +205,16 @@ func applyGeneralAndNetworkSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	if val, ok := c.Payload.Data["DeleteAfterUpload"].(bool); ok {
 		updated.DeleteAfterUpload = val
 	}
-	// Never persist credentials back into config.toml when SQLite auth store is active
+	if val := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "DuplicateUploadAction")); val != "" {
+		updated.DuplicateUploadAction = config.NormalizeDuplicateUploadAction(val)
+	}
 	if persistence.GetSharedDB() != nil {
 		updated.AuthUsername = ""
 		updated.AuthPassword = ""
 	}
+}
 
-	// 2. Server & Network
+func applyNetworkSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	if sh := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "ServerHost")); sh != "" {
 		updated.ServerHost = sh
 	}
@@ -234,6 +236,11 @@ func applyGeneralAndNetworkSettings(c *sockr.Ctx, updated *config.AppSettings) {
 	if rht := int(sockr.PayloadInt64(c.Payload, "ResponseHeaderTimeout")); rht > 0 {
 		updated.ResponseHeaderTimeout = rht
 	}
+}
+
+func applyGeneralAndNetworkSettings(c *sockr.Ctx, updated *config.AppSettings) {
+	applyStorageSettings(c, updated)
+	applyNetworkSettings(c, updated)
 }
 
 func applyConcurrencyAndHTTPSettings(c *sockr.Ctx, updated *config.AppSettings) {

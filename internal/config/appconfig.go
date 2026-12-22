@@ -16,12 +16,40 @@ var (
 	appConfigMu   sync.RWMutex
 )
 
+const (
+	DuplicateUploadAsk    = "ask"
+	DuplicateUploadSkip   = "skip"
+	DuplicateUploadAlways = "upload"
+)
+
+// NormalizeDuplicateUploadAction normalizes the duplicate upload policy to ask, skip, or upload.
+func NormalizeDuplicateUploadAction(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case DuplicateUploadSkip:
+		return DuplicateUploadSkip
+	case DuplicateUploadAlways:
+		return DuplicateUploadAlways
+	default:
+		return DuplicateUploadAsk
+	}
+}
+
+// GetDuplicateUploadAction returns the active normalized duplicate upload policy from app config.
+func GetDuplicateUploadAction() string {
+	cfg, err := GetAppConfig()
+	if err != nil || cfg == nil {
+		return DuplicateUploadAsk
+	}
+	return NormalizeDuplicateUploadAction(cfg.DuplicateUploadAction)
+}
+
 // GetDefaultAppConfig returns recommended factory default settings.
 func GetDefaultAppConfig() AppSettings {
 	return AppSettings{
 		DownloadPath:           DefaultDownloadSubDir,
 		AutoCreateFolder:       false,
 		DeleteAfterUpload:      false,
+		DuplicateUploadAction:  DuplicateUploadAsk,
 		ServerHost:             "127.0.0.1",
 		ServerPort:             8080,
 		Timeout:                30,
@@ -60,6 +88,7 @@ func EnsureAppDefaults(settings *AppSettings) {
 	if strings.TrimSpace(settings.DownloadPath) == "" {
 		settings.DownloadPath = def.DownloadPath
 	}
+	settings.DuplicateUploadAction = NormalizeDuplicateUploadAction(settings.DuplicateUploadAction)
 	if strings.TrimSpace(settings.ServerHost) == "" {
 		settings.ServerHost = def.ServerHost
 	}

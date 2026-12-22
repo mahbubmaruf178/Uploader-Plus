@@ -4,6 +4,7 @@ import { NavIcons, NAV_GROUPS } from "@/components/NavIcons";
 import { authRequiredSignal, isAuthenticatedSignal } from "@/lib/auth";
 import { initTelemetry } from "@/lib/telemetry";
 import { initProviders } from "@/lib/providers";
+import { initDuplicateUploadPrompts } from "@/lib/duplicateUploadPrompt";
 import { initLogWebSocket } from "@/page/notifications/signals";
 
 export const ALL_NAV_LINKS = NAV_GROUPS.flatMap((g) => g.links);
@@ -25,6 +26,7 @@ export function useAppShellServices(): void {
     if (authRequiredSignal.value && !isAuthenticatedSignal.value) return;
     const unsubTelemetry = initTelemetry();
     const unsubProviders = initProviders();
+    const unsubDupPrompts = initDuplicateUploadPrompts();
     // Defer notification/log history hydration slightly so primary page data paints first
     let unsubLogs: (() => void) | undefined;
     const logTimer = setTimeout(() => {
@@ -33,6 +35,7 @@ export function useAppShellServices(): void {
     onCleanup(() => {
       clearTimeout(logTimer);
       unsubLogs?.();
+      unsubDupPrompts?.();
       unsubTelemetry?.();
       unsubProviders?.();
     });
