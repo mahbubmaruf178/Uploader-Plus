@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 	"uploaderplus/internal/config"
 
@@ -30,10 +31,15 @@ type StreamtapeUploadURLResponse struct {
 	} `json:"result"`
 }
 
+const streamtapeMaxMetaBytes = 2 * 1024 * 1024
+
 type StreamtapeUploadResponse struct {
 	Status int    `json:"status"`
 	Msg    string `json:"msg"`
 	Result struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		URL      string `json:"url"`
 		Filecode string `json:"filecode"`
 		Filename string `json:"filename"`
 	} `json:"result"`
@@ -454,7 +460,7 @@ func fetchStreamtapeUploadURLAttempt(ctx context.Context, metaClient *http.Clien
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, streamtapeMaxMetaBytes))
 	if err != nil {
 		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: io.ReadAll failed: %v", err)
 		return err
@@ -491,6 +497,42 @@ func buildStreamtapeMultipartBody(file *os.File, filename string, fileSize int64
 	return bodyReader, totalSize, tempWriter.FormDataContentType()
 }
 
+func extractStreamtapeCodeFromURL(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return ""
+	}
+	for _, marker := range []string{"/v/", "/e/"} {
+		if idx := strings.Index(s, marker); idx >= 0 {
+			rest := s[idx+len(marker):]
+			if cut := strings.IndexAny(rest, "/?#"); cut >= 0 {
+				rest = rest[:cut]
+			}
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}
+
+func resolveStreamtapeResultFields(result StreamtapeUploadResponse) (filecode, filename, videoURL string) {
+	filecode = strings.TrimSpace(result.Result.ID)
+	if filecode == "" {
+		filecode = strings.TrimSpace(result.Result.Filecode)
+	}
+	if filecode == "" {
+		filecode = extractStreamtapeCodeFromURL(result.Result.URL)
+	}
+	filename = strings.TrimSpace(result.Result.Name)
+	if filename == "" {
+		filename = strings.TrimSpace(result.Result.Filename)
+	}
+	videoURL = strings.TrimSpace(result.Result.URL)
+	if videoURL == "" && filecode != "" {
+		videoURL = "https://streamtape.com/v/" + filecode
+	}
+	return filecode, filename, videoURL
+}
+
 func parseStreamtapeUploadResponse(respBody []byte) (map[string]any, error) {
 	var result StreamtapeUploadResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
@@ -500,12 +542,10 @@ func parseStreamtapeUploadResponse(respBody []byte) (map[string]any, error) {
 	if result.Status != 200 {
 		return nil, fmt.Errorf("streamtape upload failed: %s", result.Msg)
 	}
-	videoURL := "https://streamtape.com/v/" + result.Result.Filecode
-	logger.Infof("[Streamtape] Upload complete! Filecode=%s URL=%s", result.Result.Filecode, videoURL)
+	filecode, filename, videoURL := resolveStreamtapeResultFields(result)
+	logger.Infof("[Streamtape] Upload complete! Filecode=%s URL=%s", filecode, videoURL)
 	return map[string]any{
-		"filecode": result.Result.Filecode,
-		"filename": result.Result.Filename,
-		"url":      videoURL,
+		"id": filecode, "filecode": filecode, "filename": filename, "url": videoURL,
 	}, nil
 }
 
@@ -525,7 +565,7 @@ func executeStreamtapeUploadRequest(ctx context.Context, uploadURL, filename, co
 		return nil, fmt.Errorf("streamtape upload request error: %w", err)
 	}
 	defer uploadResp.Body.Close()
-	respBody, err := io.ReadAll(uploadResp.Body)
+	respBody, err := io.ReadAll(io.LimitReader(uploadResp.Body, streamtapeMaxMetaBytes))
 	if err != nil {
 		logger.Errorf("[Streamtape] StreamtapeManager.uploadStreamOnce: io.ReadAll failed: %v", err)
 		return nil, fmt.Errorf("failed to read streamtape upload response: %w", err)

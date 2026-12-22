@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -122,10 +124,48 @@ func isAllowedOriginForRequest(r *http.Request) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
+func isExpectedCloseErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch websocket.CloseStatus(err) {
+	case websocket.StatusNormalClosure, websocket.StatusGoingAway, websocket.StatusNoStatusRcvd:
+		return true
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "use of closed network connection")
+}
+
+func (c *Ctx) dispatchReadMessage(raw []byte) bool {
+	var msg Message
+	if uErr := json.Unmarshal(raw, &msg); uErr != nil {
+		logger.Warnf("[SockR] Invalid JSON frame from client %s: %v", c.UserID, uErr)
+		return true
+	}
+	reqCopy := msg
+	reqCtx := c.cloneForRequest(&reqCopy)
+	evNorm := strings.Trim(reqCopy.Event, "/")
+	if evNorm == "subscribe" || evNorm == "unsubscribe" || c.dispatchSem == nil {
+		c.hub.Router.Dispatch(reqCtx, reqCopy.Event)
+		return true
+	}
+	select {
+	case c.dispatchSem <- struct{}{}:
+		go func(rc *Ctx, ev string) {
+			defer func() { <-c.dispatchSem }()
+			c.hub.Router.Dispatch(rc, ev)
+		}(reqCtx, reqCopy.Event)
+		return true
+	case <-c.IsClientClose:
+		return false
+	}
+}
+
 // readPump loops continuously reading incoming WebSocket JSON payloads.
 func (c *Ctx) readPump() {
 	c.hub.AddClient(c)
-
 	defer func() {
 		if rec := recover(); rec != nil {
 			logger.Errorf("[SockR] Recovered panic in readPump for client %s: %v", c.UserID, rec)
@@ -136,46 +176,20 @@ func (c *Ctx) readPump() {
 		}
 		c.Close()
 	}()
-
-	// Protect against unbounded memory growth (16 MB maximum message limit)
 	c.conn.SetReadLimit(16 * 1024 * 1024)
-
 	readCtx := c.connCtx
 	if readCtx == nil {
 		readCtx = context.Background()
 	}
-
 	for {
 		_, raw, err := c.conn.Read(readCtx)
 		if err != nil {
-			status := websocket.CloseStatus(err)
-			if status != websocket.StatusNormalClosure && status != websocket.StatusGoingAway && !errors.Is(err, context.Canceled) {
+			if !isExpectedCloseErr(err) {
 				logger.Errorf("WebSocket read error for client %s: %v", c.UserID, err)
 			}
 			break
 		}
-
-		var msg Message
-		if uErr := json.Unmarshal(raw, &msg); uErr != nil {
-			logger.Warnf("[SockR] Invalid JSON frame from client %s: %v", c.UserID, uErr)
-			continue
-		}
-
-		// Handle subscribe/unsubscribe synchronously to preserve ordering against disconnects and sibling frames
-		reqCopy := msg
-		reqCtx := c.cloneForRequest(&reqCopy)
-		evNorm := strings.Trim(reqCopy.Event, "/")
-		if evNorm == "subscribe" || evNorm == "unsubscribe" || c.dispatchSem == nil {
-			c.hub.Router.Dispatch(reqCtx, reqCopy.Event)
-			continue
-		}
-		select {
-		case c.dispatchSem <- struct{}{}:
-			go func(rc *Ctx, ev string) {
-				defer func() { <-c.dispatchSem }()
-				c.hub.Router.Dispatch(rc, ev)
-			}(reqCtx, reqCopy.Event)
-		case <-c.IsClientClose:
+		if !c.dispatchReadMessage(raw) {
 			return
 		}
 	}

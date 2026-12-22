@@ -3,6 +3,9 @@ package sockr
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -96,5 +99,24 @@ func TestHubWebSocketRoundTrip(t *testing.T) {
 	}
 	if resp.Event != "ping" || resp.ReqID != "req_1" || resp.Data["pong"] != true || resp.Data["echo"] != "hello" {
 		t.Fatalf("unexpected pong response: %+v", resp)
+	}
+}
+
+func TestIsExpectedCloseErr(t *testing.T) {
+	expected := []error{
+		net.ErrClosed,
+		io.EOF,
+		context.Canceled,
+		errors.New("failed to handle control frame opClose: use of closed network connection"),
+		websocket.CloseError{Code: websocket.StatusGoingAway},
+		websocket.CloseError{Code: websocket.StatusNoStatusRcvd},
+	}
+	for _, err := range expected {
+		if !isExpectedCloseErr(err) {
+			t.Errorf("expected %v to be treated as normal close", err)
+		}
+	}
+	if isExpectedCloseErr(errors.New("corrupt frame header")) {
+		t.Errorf("unexpected error should not be suppressed")
 	}
 }

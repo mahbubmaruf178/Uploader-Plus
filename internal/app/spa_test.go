@@ -65,3 +65,19 @@ func TestSPAHandlerServesEmbeddedAssetsWithoutDiskDir(t *testing.T) {
 		t.Fatalf("GET /settings failed SPA fallback: status=%d", recRoute.Code)
 	}
 }
+
+func TestSPAHandlerReturns404ForMissingStaticAssets(t *testing.T) {
+	handler := newSPAHandler()
+	for _, target := range []string{"/assets/page-missing-hash.js", "/missing.css", "/assets/missing.map", "/missing.ico"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d, want 404", target, rec.Code)
+		}
+	}
+	recSPA := httptest.NewRecorder()
+	handler.ServeHTTP(recSPA, httptest.NewRequest(http.MethodGet, "/download", nil))
+	if recSPA.Code != http.StatusOK || !strings.Contains(recSPA.Body.String(), "window.__UP_SESSION_TOKEN__=") {
+		t.Fatalf("GET /download status = %d, want 200 SPA fallback", recSPA.Code)
+	}
+}

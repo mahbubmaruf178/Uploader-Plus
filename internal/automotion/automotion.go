@@ -436,6 +436,36 @@ func (m *Manager) GetProgressSummary() UploadProgressSummary {
 	return summary
 }
 
+// HasActiveUpload reports whether AutoMotion already has a queued or running upload for the same file and target account.
+func (m *Manager) HasActiveUpload(filePath, hostname, accountTitle string) bool {
+	if m == nil {
+		return false
+	}
+	targetPath := filepath.Clean(strings.TrimSpace(filePath))
+	targetHost := strings.ToLower(strings.TrimSpace(hostname))
+	targetAcc := strings.ToLower(strings.TrimSpace(accountTitle))
+	if targetPath == "" || targetHost == "" {
+		return false
+	}
+	m.tasksMu.RLock()
+	defer m.tasksMu.RUnlock()
+	for _, t := range m.tasks {
+		if t == nil {
+			continue
+		}
+		t.mu.RLock()
+		active := t.Status == StatusQueued || t.Status == StatusUploading
+		sameFile := strings.EqualFold(filepath.Clean(strings.TrimSpace(t.FilePath)), targetPath)
+		sameHost := strings.EqualFold(strings.TrimSpace(t.Host), targetHost)
+		sameAcc := targetAcc == "" || strings.TrimSpace(t.AccountTitle) == "" || strings.EqualFold(strings.TrimSpace(t.AccountTitle), targetAcc)
+		t.mu.RUnlock()
+		if active && sameFile && sameHost && sameAcc {
+			return true
+		}
+	}
+	return false
+}
+
 // GetTasks returns a snapshot of all automotion upload tasks ordered newest first (LIFO).
 func (m *Manager) GetTasks() []*AutoUploadTask {
 	m.tasksMu.RLock()

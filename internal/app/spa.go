@@ -17,46 +17,60 @@ import (
 	"uploaderplus/pkg/logger"
 )
 
+var staticAssetExts = map[string]bool{
+	".js": true, ".mjs": true, ".css": true, ".map": true, ".svg": true,
+	".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".ico": true,
+	".woff": true, ".woff2": true, ".ttf": true, ".json": true,
+}
+
+func isStaticAssetPath(relPath string) bool {
+	if strings.HasPrefix(relPath, "assets/") {
+		return true
+	}
+	return staticAssetExts[strings.ToLower(filepath.Ext(relPath))]
+}
+
+func serveStaticFile(w http.ResponseWriter, r *http.Request, relPath string, diskFS, embedFS http.Handler) bool {
+	if useDiskAssets() {
+		filePath := filepath.Join(assetsDir, filepath.FromSlash(relPath))
+		if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
+			diskFS.ServeHTTP(w, r)
+			return true
+		}
+	}
+	if info, err := fs.Stat(assets.FS, relPath); err == nil && !info.IsDir() {
+		embedFS.ServeHTTP(w, r)
+		return true
+	}
+	return false
+}
+
 // newSPAHandler serves static SPA assets from ./assets when present on disk (dev mode),
-// and seamlessly falls back to the compiled-in embedded assets.FS so standalone binaries
-// work from any folder with zero external files.
+// falls back to embedded assets.FS for standalone binaries, returns 404 for missing static assets,
+// and serves index.html for client-side SPA routes.
 func newSPAHandler() http.HandlerFunc {
 	diskFS := http.FileServer(http.Dir(assetsDir))
 	embedFS := http.FileServer(http.FS(assets.FS))
-
 	return func(w http.ResponseWriter, r *http.Request) {
-		cleanURL := path.Clean("/" + r.URL.Path)
-		relPath := strings.TrimPrefix(cleanURL, "/")
+		relPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if relPath == "" || relPath == "index.html" {
 			setNoCacheHeaders(w)
 			serveIndexHTML(w, r)
 			return
 		}
-
-		// Hashed Vite bundles under /assets/ are immutable — let WebView2/browsers cache them on disk
-		// (including V8 bytecode cache) for near-instant repeat launches.
 		if strings.HasPrefix(relPath, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			setNoCacheHeaders(w)
 		}
-
-		// 1. Prefer live on-disk ./assets file when running inside the source tree (dev mode).
-		if useDiskAssets() {
-			filePath := filepath.Join(assetsDir, filepath.FromSlash(relPath))
-			if info, err := os.Stat(filePath); err == nil && !info.IsDir() {
-				diskFS.ServeHTTP(w, r)
-				return
-			}
-		}
-
-		// 2. Serve from embedded assets.FS (standalone single-binary mode).
-		if info, err := fs.Stat(assets.FS, relPath); err == nil && !info.IsDir() {
-			embedFS.ServeHTTP(w, r)
+		if serveStaticFile(w, r, relPath, diskFS, embedFS) {
 			return
 		}
-
-		// 3. Fallback to index.html for client-side SPA routes (e.g. /download, /settings).
+		if isStaticAssetPath(relPath) {
+			setNoCacheHeaders(w)
+			http.NotFound(w, r)
+			return
+		}
 		setNoCacheHeaders(w)
 		serveIndexHTML(w, r)
 	}

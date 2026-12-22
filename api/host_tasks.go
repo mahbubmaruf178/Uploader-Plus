@@ -403,7 +403,18 @@ func statHostUploadFile(filePath string) (string, os.FileInfo, error) {
 	return filePath, nil, err
 }
 
+func isSyntheticTransferPath(filePath string) bool {
+	s := strings.TrimSpace(filePath)
+	return strings.HasPrefix(s, "[") || strings.Contains(s, "://")
+}
+
 func prepareResumedHostUpload(t *HostUploadTask) bool {
+	if isSyntheticTransferPath(t.FilePath) {
+		t.Status = "FAILED"
+		t.Error = "Transfer interrupted by app restart (cannot auto-resume)"
+		saveHostUploadTask(t)
+		return false
+	}
 	filePath, stat, err := statHostUploadFile(t.FilePath)
 	if err != nil {
 		logger.Errorf("[Host] loadPersistedHostUploads error: %v", err)
@@ -873,92 +884,109 @@ func localParentFolderName(p string) string {
 	return dir
 }
 
-func handleHostUpload(c *sockr.Ctx) {
-	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
-	title := sockr.PayloadAs[string](c.Payload, "title")
-	filePath := sockr.PayloadAs[string](c.Payload, "file_path")
-	folderID := sockr.PayloadAs[string](c.Payload, "folder_id")
-	folderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "folder_name"))
-	uploadID := sockr.PayloadAs[string](c.Payload, "upload_id")
-
-	if uploadID == "" {
-		uploadID = fmt.Sprintf("up_%d_%s", time.Now().UnixNano(), filepath.Base(filePath))
+func matchesUploadTarget(existingPath, existingHost, existingAcc, filePath, hostname, title string) bool {
+	if !strings.EqualFold(filepath.Clean(strings.TrimSpace(existingPath)), filepath.Clean(strings.TrimSpace(filePath))) {
+		return false
 	}
-
-	if hostname == "" || filePath == "" {
-		c.Write(sockr.Msg{"status": "error", "message": "hostname and file_path are required"})
-		return
+	if !strings.EqualFold(strings.TrimSpace(existingHost), strings.TrimSpace(hostname)) {
+		return false
 	}
+	ea := strings.ToLower(strings.TrimSpace(existingAcc))
+	ta := strings.ToLower(strings.TrimSpace(title))
+	return ta == "" || ea == "" || ea == ta
+}
 
-	// File Sandbox Guard: strictly reject any path escaping the download sandbox
+func hasActiveUploadForTarget(filePath, hostname, title string) (bool, string) {
+	found := false
+	activeUploads.Range(func(_, v any) bool {
+		t, ok := v.(*HostUploadTask)
+		if !ok || t == nil {
+			return true
+		}
+		t.mu.Lock()
+		active := t.Status == "QUEUED" || t.Status == "UPLOADING"
+		matched := active && matchesUploadTarget(t.FilePath, t.Hostname, t.AccountTitle, filePath, hostname, title)
+		t.mu.Unlock()
+		if matched {
+			found = true
+			return false
+		}
+		return true
+	})
+	if found {
+		return true, "Upload Manager"
+	}
+	if automotion.Instance != nil && automotion.Instance.HasActiveUpload(filePath, hostname, title) {
+		return true, "AutoMotion"
+	}
+	return false, ""
+}
+
+func resolveValidatedUploadFile(filePath string) (string, os.FileInfo, error) {
 	safePath, sErr := filemanager.ValidateSafePath(config.GetDownloadDir(), filePath)
 	if sErr != nil {
-		logger.Warnf("[Host] handleHostUpload blocked out-of-sandbox path %q: %v", filePath, sErr)
-		c.Write(sockr.Msg{"status": "error", "message": sErr.Error()})
-		return
+		return "", nil, sErr
 	}
-	filePath = safePath
+	stat, err := os.Stat(safePath)
+	if err == nil {
+		return safePath, stat, nil
+	}
+	alt := filepath.Join(config.GetDownloadDir(), filepath.Base(safePath))
+	if altStat, altErr := os.Stat(alt); altErr == nil {
+		return alt, altStat, nil
+	}
+	return safePath, nil, fmt.Errorf("file not found: %s", safePath)
+}
 
-	stat, err := os.Stat(filePath)
-	if err != nil {
-		logger.Errorf("[Host] handleHostUpload: os.Stat failed: %v", err)
-		alt := filepath.Join(config.GetDownloadDir(), filepath.Base(filePath))
-		if altStat, altErr := os.Stat(alt); altErr == nil {
-			filePath = alt
-			stat = altStat
-			err = nil
-		}
-	}
-	if err != nil {
-		logger.Errorf("[Host] handleHostUpload error: %v", err)
-		c.Write(sockr.Msg{"status": "error", "message": fmt.Sprintf("file not found: %s", filePath)})
-		return
-	}
-
+func enqueueManualHostUpload(c *sockr.Ctx, uploadID, hostname, title, filePath, folderID, folderName string, fileSize int64) {
 	srcFolderName := localParentFolderName(filePath)
 	ctx, cancel := context.WithCancel(context.Background())
 	now := time.Now()
-
 	task := &HostUploadTask{
-		ID:            uploadID,
-		Hostname:      hostname,
-		AccountTitle:  title,
-		Name:          filepath.Base(filePath),
-		FilePath:      filePath,
-		FolderID:      folderID,
-		FolderName:    folderName,
-		SrcHostname:   "local",
-		SrcFolderName: srcFolderName,
-		Status:        "QUEUED",
-		Total:         stat.Size(),
-		CreatedAt:     now,
-		UpdatedAt:     now,
-		Ctx:           ctx,
-		Cancel:        cancel,
+		ID: uploadID, Hostname: hostname, AccountTitle: title, Name: filepath.Base(filePath),
+		FilePath: filePath, FolderID: folderID, FolderName: folderName, SrcHostname: "local",
+		SrcFolderName: srcFolderName, Status: "QUEUED", Total: fileSize,
+		CreatedAt: now, UpdatedAt: now, Ctx: ctx, Cancel: cancel,
 	}
 	activeUploads.Store(uploadID, task)
 	saveHostUploadTask(task)
-
 	c.Write(sockr.Msg{"status": "ok", "message": "Upload queued", "upload_id": uploadID, "status_name": "QUEUED"})
 	broadcastHostEvent("host/upload-progress", sockr.Msg{
-		"event":           "host/upload-progress",
-		"upload_id":       uploadID,
-		"hostname":        hostname,
-		"account_title":   title,
-		"folder_id":       folderID,
-		"folder_name":     folderName,
-		"src_hostname":    "local",
-		"src_folder_name": srcFolderName,
-		"filePath":        filePath,
-		"status":          "QUEUED",
-		"uploaded":        0,
-		"total":           stat.Size(),
-		"speed":           0,
-		"percent":         0,
+		"event": "host/upload-progress", "upload_id": uploadID, "hostname": hostname,
+		"account_title": title, "folder_id": folderID, "folder_name": folderName,
+		"src_hostname": "local", "src_folder_name": srcFolderName, "filePath": filePath,
+		"status": "QUEUED", "uploaded": 0, "total": fileSize, "speed": 0, "percent": 0,
 	})
 	broadcastUploadTaskProgressThrottled(0)
-
 	go executeHostUpload(task)
+}
+
+func handleHostUpload(c *sockr.Ctx) {
+	hostname := sockr.PayloadAs[string](c.Payload, "hostname")
+	title := sockr.PayloadAs[string](c.Payload, "title")
+	rawPath := sockr.PayloadAs[string](c.Payload, "file_path")
+	folderID := sockr.PayloadAs[string](c.Payload, "folder_id")
+	folderName := strings.TrimSpace(sockr.PayloadAs[string](c.Payload, "folder_name"))
+	uploadID := sockr.PayloadAs[string](c.Payload, "upload_id")
+	if hostname == "" || rawPath == "" {
+		c.Write(sockr.Msg{"status": "error", "message": "hostname and file_path are required"})
+		return
+	}
+	filePath, stat, err := resolveValidatedUploadFile(rawPath)
+	if err != nil {
+		logger.Warnf("[Host] handleHostUpload rejected path %q: %v", rawPath, err)
+		c.Write(sockr.Msg{"status": "error", "message": err.Error()})
+		return
+	}
+	if dup, source := hasActiveUploadForTarget(filePath, hostname, title); dup {
+		msg := fmt.Sprintf("%s is already uploading to %s (%s)", filepath.Base(filePath), hostname, source)
+		c.Write(sockr.Msg{"status": "error", "duplicate": true, "message": msg})
+		return
+	}
+	if uploadID == "" {
+		uploadID = fmt.Sprintf("up_%d_%s", time.Now().UnixNano(), filepath.Base(filePath))
+	}
+	enqueueManualHostUpload(c, uploadID, hostname, title, filePath, folderID, folderName, stat.Size())
 }
 
 type hostUploadExecMeta struct {
