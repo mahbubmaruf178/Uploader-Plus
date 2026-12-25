@@ -1,13 +1,15 @@
-# Uploader Plus
-
 <div align="center">
 
-![Version](https://img.shields.io/badge/Version-v1.0.0--beta-f59e0b?style=flat)
-![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2563EB)
-![Hosts](https://img.shields.io/badge/Supported%20Hosts-51%20Cloud%20%26%20Video-10B981)
-![License](https://img.shields.io/badge/License-MIT-6366F1)
+<img src="assets/public/favicon.svg" alt="Uploader Plus" width="88" height="88" />
 
-**Download via HTTP or torrents, upload to 50+ cloud storage and video hosting platforms with automated uploads, transfer and sync files between cloud services, and manage everything — all in one desktop and web app.**
+# Uploader Plus
+
+[![Version](https://img.shields.io/badge/Version-v2.0.0-10B981?style=flat&logo=github&logoColor=white)](https://github.com/mahbubmaruf178/uploader-plus/releases/latest)
+![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2563EB?style=flat&logo=linux&logoColor=white)
+![Hosts](https://img.shields.io/badge/Supported%20Hosts-51%20Cloud%20%26%20Video-10B981?style=flat&logo=icloud&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-6366F1?style=flat&logo=opensourceinitiative&logoColor=white)
+
+**An all-in-one download manager, torrent client, and multi-cloud file manager — download videos and files at full speed, automatically upload them to 50+ cloud & video hosts, and compare, copy, or sync folders across all your accounts from one desktop or web app.**
 
 [Download](#-download--quick-start) • [System Requirements](#-system-requirements) • [What It Does](#-what-you-can-do) • [Supported Cloud & Video Hosts](#-supported-cloud--video-hosts) • [Supported Video Sites](#-supported-video-sites) • [Quick Guides](#-quick-guides) • [Thanks To](#-thanks-to)
 
@@ -15,11 +17,7 @@
 
 ---
 
-## ✨ What is Uploader Plus?
 
-**Uploader Plus** is an all-in-one portable desktop and web app that brings your **downloads**, **torrents**, **local files**, and **50+ cloud & video accounts** together in one place.
-
- open it, and start downloading, syncing, and uploading right away.
 
 ---
 
@@ -46,18 +44,36 @@
 
 ## 📥 Download & Quick Start
 
-Grab the latest ready-to-use app from the **[Releases Page](https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta)**:
+Grab the latest ready-to-use app from the **[Releases Page](https://github.com/mahbubmaruf178/uploader-plus/releases/latest)**:
+
+### ⚡ Automatic Setup (Linux / VPS)
+
+```bash
+# Using wget
+wget -qO- https://raw.githubusercontent.com/mahbubmaruf178/uploader-plus/main/scripts/install.sh | bash
+
+# Or using curl
+curl -fsSL https://raw.githubusercontent.com/mahbubmaruf178/uploader-plus/main/scripts/install.sh | bash
+
+# VPS quick setup: expose on port 8080, enable startup on boot, and start daemon
+wget -qO- https://raw.githubusercontent.com/mahbubmaruf178/uploader-plus/main/scripts/install.sh | bash -s -- --public --port 8080 --autostart --start
+```
+
+> Pass `--desktop` on Linux x64 to install the desktop binary instead of the headless server build, or `--version v2.0.0` to pin a release.
+
+### 📦 Manual Downloads
 
 | Your Device | File to Download | How to Start |
 | :--- | :--- | :--- |
-| **Windows (64-bit — most PCs)** | `uploaderplus-windows-amd64.exe` | Double-click to open the desktop app |
-| **Windows (ARM64)** | `uploaderplus-windows-arm64.exe` | Double-click to open the desktop app |
-| **Windows (32-bit)** | `uploaderplus-windows-386.exe` | Double-click to open the desktop app |
-| **Linux Desktop (64-bit)** | `uploaderplus-linux-amd64` | `chmod +x` and run to open desktop app (or web UI) |
-| **Linux Server / VPS (64-bit)** | `uploaderplus-linux-amd64-headless` | Run `./uploaderplus-linux-amd64-headless serve --all` |
-| **Linux Server / VPS (ARM64)** | `uploaderplus-linux-arm64-headless` | Run `./uploaderplus-linux-arm64-headless serve --all` |
+| **Windows (64-bit — most PCs)** | `UploaderPlus-Windows-x64.exe` | Double-click to open the desktop app |
+| **Windows (ARM64)** | `UploaderPlus-Windows-arm64.exe` | Double-click to open the desktop app |
+| **Windows (32-bit)** | `UploaderPlus-Windows-x86.exe` | Double-click to open the desktop app |
+| **Linux Desktop (64-bit)** | `UploaderPlus-Linux-x64` | `chmod +x` and run to open desktop app (or web UI) |
+| **Linux Server / VPS (64-bit)** | `UploaderPlus-Linux-x64-headless` | Run `./UploaderPlus-Linux-x64-headless serve --all` |
+| **Linux Server / VPS (ARM64)** | `UploaderPlus-Linux-arm64-headless` | Run `./UploaderPlus-Linux-arm64-headless serve --all` |
+| **Linux Server / VPS (32-bit)** | `UploaderPlus-Linux-x86-headless` | Run `./UploaderPlus-Linux-x86-headless serve --all` |
 
-> **Tip:** On Windows, double-clicking `uploaderplus.exe` opens the desktop window cleanly with no black terminal window. Closing the window lets you minimize it to the **System Tray** so downloads and uploads keep running in the background.
+> **Tip:** On Windows, double-clicking `UploaderPlus-Windows-x64.exe` opens the desktop window cleanly with no black terminal window. Closing the window lets you minimize it to the **System Tray** so downloads and uploads keep running in the background.
 
 ---
 
@@ -82,43 +98,13 @@ Connect unlimited accounts in **Host Manager** across all **51 supported provide
 
 ---
 
-## 🎬 Supported Video Sites
+## 🎬 Supported domains for auto-download
 
 Just paste a video link into **Download Manager → Add Download** and pick your preferred quality:
 
-### Mainstream Video & Social Sites
-
-| Platform | Supported Links |
-| :--- | :--- |
-| **YouTube** | `youtube.com`, `youtu.be`, Shorts & embeds |
-| **TikTok** | `tiktok.com`, `vm.tiktok.com`, `vt.tiktok.com` |
-| **X / Twitter** | `x.com`, `twitter.com`, `t.co` |
-| **Instagram** | `instagram.com` (Reels, Posts, TV), `instagr.am` |
-| **Facebook** | `facebook.com`, `fb.watch`, `fb.com` |
-| **Reddit** | `reddit.com`, `redd.it`, `v.redd.it` |
-| **Vimeo** | `vimeo.com`, `player.vimeo.com` |
-| **Dailymotion** | `dailymotion.com`, `dai.ly` |
-| **Twitch** | `twitch.tv`, `clips.twitch.tv` |
-| **Bilibili** | `bilibili.com`, `b23.tv` |
-| **Rumble** | `rumble.com` |
-| **Streamable** | `streamable.com` |
-| **RedGifs** | `redgifs.com`, `gfycat.com` |
-| **More Sites** | `imgur.com`, `vk.com`, `vkvideo.ru`, `ok.ru`, `kick.com`, `loom.com`, `bitchute.com`, `odysee.com` |
-
-### Tube & 18+ Video Sites
-
-| Platform | Supported Links |
-| :--- | :--- |
-| **Pornhub / Thumbzilla** | `pornhub.com`, `pornhub.org`, `pornhub.net`, `pornhubpremium.com`, `thumbzilla.com` (videos, shorties & playlists) |
-| **XVideos** | `xvideos.com`, `xvideos.es`, `xvideos2.com`, `xvideos3.com`, `xv-ru.com` |
-| **XNXX** | `xnxx.com`, `xnxx.tv`, `xnxx.es`, `xnxx2.com` |
-| **xHamster** | `xhamster.com`, `xhamster.desi`, `xhamster.one`, `xhamster2.com`, `xhamster3.com`, `xhwebsite.com` |
-| **SpankBang** | `spankbang.com`, `spankbang.party` |
-| **RedTube / YouPorn / Tube8** | `redtube.com`, `redtube.net`, `youporn.com`, `youporngay.com`, `tube8.com`, `tube8.es`, `tube8.fr` |
-| **Eporner** | `eporner.com` |
-| **More Tube Sites** | `tnaflix.com`, `empflix.com`, `moviefap.com`, `motherless.com`, `beeg.com`, `txxx.com`, `upornia.com`, `hclips.com`, `vjav.com`, `hotmovs.com`, `drtuber.com`, `nuvid.com`, `sunporno.com`, `anysex.com`, `4tube.com`, `porntube.com` |
-
-> **Direct Links Too:** Any direct file or stream link (`.mp4`, `.mkv`, `.webm`, `.m3u8`, `.mp3`, `.zip`, `.rar`, `.iso`, `.torrent`) works automatically at full multi-connection speed. If you have `yt-dlp` installed on your computer, Uploader Plus can also use it as a backup for extra sites.
+- **Mainstream & Social**: YouTube (videos, Shorts, embeds), TikTok, X / Twitter, Instagram (Reels, Posts, TV), Facebook, Reddit, Vimeo, Dailymotion, Twitch, Bilibili, Rumble, Streamable, RedGifs, Imgur, VK, OK.ru, Kick, Loom, BitChute, Odysee
+- **Tube & 18+**: Pornhub / Thumbzilla, XVideos, XNXX, xHamster, SpankBang, RedTube, YouPorn, Tube8, Eporner, TNAFlix, EmpFlix, MovieFap, Motherless, Beeg, Txxx, Upornia, HClips, VJAV, HotMovs, DrTuber, Nuvid, SunPorno, AnySex, 4Tube, PornTube
+- **Direct Links & Fallback**: Any direct file or stream link (`.mp4`, `.mkv`, `.webm`, `.m3u8`, `.mp3`, `.zip`, `.rar`, `.iso`, `.torrent`) downloads at full multi-connection speed; optional `yt-dlp` is used as a backup for extra sites.
 
 ---
 
@@ -148,13 +134,13 @@ By default, Uploader Plus is only accessible on your own computer (`127.0.0.1:80
 
 ```powershell
 # Turn on network / LAN access and print your reachable IP links
-.\uploaderplus.exe public
+.\UploaderPlus-Windows-x64.exe public
 
 # Or use a custom port (for example 9090) and start immediately
-.\uploaderplus.exe public -p 9090 --run
+.\UploaderPlus-Windows-x64.exe public -p 9090 --run
 
 # Turn off network access (switch back to this PC only)
-.\uploaderplus.exe private
+.\UploaderPlus-Windows-x64.exe private
 ```
 
 > **Security Tip:** Before opening remote access, set a username and password in **Settings → Security**.
@@ -192,7 +178,7 @@ If you prefer the terminal or run Uploader Plus on a Linux VPS:
 <details>
 <summary><strong>🛠️ Building from Source (Optional — for Developers)</strong></summary>
 
-Requires **Go 1.21+** (Go 1.27 recommended). Prebuilt UI files are already included in `assets/dist/` (Node.js 20+ is only needed if you edit `assets/src/`).
+Requires **Go 1.21+** (Go 1.27 recommended) and **Node.js 20+** (both build scripts automatically compile `assets/src/` into `assets/dist/`).
 
 ```powershell
 # Windows (builds desktop apps for x64, ARM64, x86 + Linux headless binaries)
