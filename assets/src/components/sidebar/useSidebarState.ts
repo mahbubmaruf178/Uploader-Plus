@@ -18,7 +18,7 @@ export function formatSpeedBps(bytesPerSec: number): string {
 
 export function useSidebarState() {
   const [wsState, setWsState] = createSignal<WsConnectionState>("connecting");
-  const [appVersion, setAppVersion] = createSignal("1.0.0-beta");
+  const [appVersion, setAppVersion] = createSignal("2.0.0");
   const [checkingUpdate, setCheckingUpdate] = createSignal(false);
   const [updateStatusMsg, setUpdateStatusMsg] = createSignal<{
     type: string;

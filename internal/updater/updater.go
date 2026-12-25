@@ -442,51 +442,72 @@ func parseSemver(s string) ([3]int, string) {
 	return nums, pre
 }
 
-func matchPlatformAsset(assets []githubAsset, goos, goarch string, isHeadless bool) *githubAsset {
-	ext := ""
-	if goos == "windows" {
-		ext = ".exe"
+func friendlyArchAliases(goarch string) []string {
+	switch strings.ToLower(goarch) {
+	case "amd64":
+		return []string{"x64", "amd64"}
+	case "386":
+		return []string{"x86", "386"}
+	default:
+		return []string{strings.ToLower(goarch)}
 	}
+}
 
-	preferred := []string{}
-	if isHeadless {
+func preferredAssetNames(goos, goarch, ext string, isHeadless bool) []string {
+	var preferred []string
+	for _, arch := range friendlyArchAliases(goarch) {
+		if isHeadless {
+			preferred = append(preferred,
+				fmt.Sprintf("uploaderplus-%s-%s-headless%s", goos, arch, ext),
+				fmt.Sprintf("uploaderplus_%s_%s_headless%s", goos, arch, ext),
+			)
+		}
 		preferred = append(preferred,
-			fmt.Sprintf("uploaderplus-%s-%s-headless%s", goos, goarch, ext),
-			fmt.Sprintf("uploaderplus_%s_%s_headless%s", goos, goarch, ext),
+			fmt.Sprintf("uploaderplus-%s-%s%s", goos, arch, ext),
+			fmt.Sprintf("uploaderplus_%s_%s%s", goos, arch, ext),
 		)
 	}
-	preferred = append(preferred,
-		fmt.Sprintf("uploaderplus-%s-%s%s", goos, goarch, ext),
-		fmt.Sprintf("uploaderplus_%s_%s%s", goos, goarch, ext),
-	)
+	return preferred
+}
 
-	// Exact preferred match first
-	for _, want := range preferred {
-		for i := range assets {
-			if strings.EqualFold(assets[i].Name, want) {
-				return &assets[i]
-			}
-		}
-	}
-
-	// Fuzzy fallback: contains goos + goarch and is a raw binary (not .sha256/.txt/.zip/.tar.gz)
+func fuzzyMatchPlatformAsset(assets []githubAsset, goos string, archAliases []string, isHeadless bool) *githubAsset {
 	for i := range assets {
 		lower := strings.ToLower(assets[i].Name)
 		if strings.HasSuffix(lower, ".sha256") || strings.HasSuffix(lower, ".txt") ||
 			strings.HasSuffix(lower, ".zip") || strings.HasSuffix(lower, ".tar.gz") {
 			continue
 		}
-		if strings.Contains(lower, goos) && strings.Contains(lower, goarch) {
-			if goos == "windows" && !strings.HasSuffix(lower, ".exe") {
-				continue
+		if !strings.Contains(lower, goos) {
+			continue
+		}
+		if goos == "windows" && !strings.HasSuffix(lower, ".exe") {
+			continue
+		}
+		if !isHeadless && strings.Contains(lower, "headless") {
+			continue
+		}
+		for _, arch := range archAliases {
+			if strings.Contains(lower, arch) {
+				return &assets[i]
 			}
-			if !isHeadless && strings.Contains(lower, "headless") {
-				continue
-			}
-			return &assets[i]
 		}
 	}
 	return nil
+}
+
+func matchPlatformAsset(assets []githubAsset, goos, goarch string, isHeadless bool) *githubAsset {
+	ext := ""
+	if goos == "windows" {
+		ext = ".exe"
+	}
+	for _, want := range preferredAssetNames(goos, goarch, ext, isHeadless) {
+		for i := range assets {
+			if strings.EqualFold(assets[i].Name, want) {
+				return &assets[i]
+			}
+		}
+	}
+	return fuzzyMatchPlatformAsset(assets, goos, friendlyArchAliases(goarch), isHeadless)
 }
 
 func matchChecksumAsset(assets []githubAsset, assetName string) *githubAsset {

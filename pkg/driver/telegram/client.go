@@ -21,6 +21,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"uploaderplus/internal/config"
+	"uploaderplus/internal/version"
 	"uploaderplus/pkg/logger"
 )
 
@@ -153,7 +154,7 @@ func newGotdOptions(sessionPath string) gotdtelegram.Options {
 		Device: gotdtelegram.DeviceConfig{
 			DeviceModel:   "UploaderPlus",
 			SystemVersion: runtime.GOOS + "/" + runtime.GOARCH,
-			AppVersion:    "1.0.0-beta",
+			AppVersion:    version.Current,
 		},
 	}
 }

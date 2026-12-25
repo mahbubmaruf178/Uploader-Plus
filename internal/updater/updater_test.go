@@ -99,3 +99,34 @@ func TestCheckFindsMatchingPlatformAssetAndChecksum(t *testing.T) {
 		t.Fatalf("expected hash %s, got %s", sumHex, gotHash)
 	}
 }
+
+func TestMatchPlatformAsset_FriendlyArchNames(t *testing.T) {
+	assets := []githubAsset{
+		{Name: "UploaderPlus-Windows-x64.exe"},
+		{Name: "UploaderPlus-Windows-x86.exe"},
+		{Name: "UploaderPlus-Windows-arm64.exe"},
+		{Name: "UploaderPlus-Linux-x64"},
+		{Name: "UploaderPlus-Linux-x64-headless"},
+		{Name: "UploaderPlus-Linux-x86-headless"},
+		{Name: "UploaderPlus-Linux-arm64-headless"},
+	}
+	cases := []struct {
+		goos, goarch string
+		headless     bool
+		want         string
+	}{
+		{"windows", "amd64", false, "UploaderPlus-Windows-x64.exe"},
+		{"windows", "386", false, "UploaderPlus-Windows-x86.exe"},
+		{"windows", "arm64", false, "UploaderPlus-Windows-arm64.exe"},
+		{"linux", "amd64", false, "UploaderPlus-Linux-x64"},
+		{"linux", "amd64", true, "UploaderPlus-Linux-x64-headless"},
+		{"linux", "386", true, "UploaderPlus-Linux-x86-headless"},
+		{"linux", "arm64", true, "UploaderPlus-Linux-arm64-headless"},
+	}
+	for _, tc := range cases {
+		got := matchPlatformAsset(assets, tc.goos, tc.goarch, tc.headless)
+		if got == nil || got.Name != tc.want {
+			t.Fatalf("match(%s,%s,%v) = %+v, want %q", tc.goos, tc.goarch, tc.headless, got, tc.want)
+		}
+	}
+}

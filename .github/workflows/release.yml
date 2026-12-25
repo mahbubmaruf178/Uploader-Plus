@@ -29,13 +29,14 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build Windows Wails v3 Desktop Binaries (amd64/x64, arm64, 386/x86)
+      - name: Build Windows Wails v3 Desktop Binaries (x64, arm64, x86)
         shell: pwsh
         run: |
           $ver = "${{ github.ref_name }}".TrimStart("v")
-          if (-not $ver -or $ver -eq "main" -or $ver -eq "master") { $ver = "1.0.0-beta" }
+          if (-not $ver -or $ver -eq "main" -or $ver -eq "master") { $ver = "2.0.0" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $winLdflags = "-s -w -H=windowsgui -X uploaderplus/internal/version.Current=$ver -X uploaderplus/internal/cli.Version=$ver"
+          $archMap = @{ amd64 = "x64"; arm64 = "arm64"; "386" = "x86" }
           foreach ($arch in @("amd64", "arm64", "386")) {
             go run ./scripts/genicon -arch $arch -out "rsrc_windows_$arch.syso"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -44,14 +45,15 @@ jobs:
           $env:CGO_ENABLED = "0"
           foreach ($arch in @("amd64", "arm64", "386")) {
             $env:GOARCH = $arch
-            go build -trimpath -ldflags "$winLdflags" -o "dist/uploaderplus-windows-$arch.exe" .
+            $label = $archMap[$arch]
+            go build -trimpath -ldflags "$winLdflags" -o "dist/UploaderPlus-Windows-$label.exe" .
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-binaries
-          path: dist/uploaderplus-windows-*.exe
+          path: dist/UploaderPlus-Windows-*.exe
 
   build-linux:
     runs-on: ubuntu-24.04
@@ -77,21 +79,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libx11-dev
 
-      - name: Build Linux Native Desktop (amd64) + Headless Multi-Arch Binaries
+      - name: Build Linux Native Desktop (x64) + Headless Multi-Arch Binaries
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          if [[ -z "$VER" || "$VER" == "main" || "$VER" == "master" ]]; then VER="1.0.0-beta"; fi
+          if [[ -z "$VER" || "$VER" == "main" || "$VER" == "master" ]]; then VER="2.0.0"; fi
           mkdir -p dist
           LDFLAGS="-s -w -X uploaderplus/internal/version.Current=${VER} -X uploaderplus/internal/cli.Version=${VER}"
-          CGO_ENABLED=1 go build -trimpath -ldflags "${LDFLAGS}" -o dist/uploaderplus-linux-amd64 .
+          CGO_ENABLED=1 go build -trimpath -ldflags "${LDFLAGS}" -o dist/UploaderPlus-Linux-x64 .
           for arch in amd64 arm64 386; do
-            GOOS=linux GOARCH="${arch}" CGO_ENABLED=0 go build -trimpath -tags headless -ldflags "${LDFLAGS}" -o "dist/uploaderplus-linux-${arch}-headless" .
+            case "$arch" in
+              amd64) label="x64" ;;
+              386)   label="x86" ;;
+              *)     label="$arch" ;;
+            esac
+            GOOS=linux GOARCH="${arch}" CGO_ENABLED=0 go build -trimpath -tags headless -ldflags "${LDFLAGS}" -o "dist/UploaderPlus-Linux-${label}-headless" .
           done
 
       - uses: actions/upload-artifact@v4
         with:
           name: linux-binaries
-          path: dist/uploaderplus-linux-*
+          path: dist/UploaderPlus-Linux-*
 
   publish-release:
     needs: [build-windows, build-linux]
@@ -107,7 +114,7 @@ jobs:
 
       - name: Generate SHA-256 Checksums
         working-directory: release-assets
-        run: sha256sum uploaderplus-* > checksums.txt
+        run: sha256sum UploaderPlus-* > checksums.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -116,5 +123,5 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: RELEASE_NOTES.md
           files: |
-            release-assets/uploaderplus-*
+            release-assets/UploaderPlus-*
             release-assets/checksums.txt

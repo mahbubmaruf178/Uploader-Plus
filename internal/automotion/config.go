@@ -259,7 +259,7 @@ func normalizeConfig(cfg *Config) {
 	} else if len(cfg.Targets) == 1 && cfg.Host != "" {
 		normTopExts := cleanExtensionsList(cfg.Extensions, cfg.Targets[0].Extensions)
 		normTargetExts := cleanExtensionsList(cfg.Targets[0].Extensions, DefaultExtensions())
-		if strings.ToLower(strings.TrimSpace(cfg.Targets[0].Host)) != strings.ToLower(strings.TrimSpace(cfg.Host)) ||
+		if !strings.EqualFold(strings.TrimSpace(cfg.Targets[0].Host), strings.TrimSpace(cfg.Host)) ||
 			cfg.Targets[0].AccountTitle != cfg.AccountTitle ||
 			cfg.Targets[0].FolderID != cfg.FolderID ||
 			(len(cfg.Extensions) > 0 && !extensionsEqual(normTopExts, normTargetExts)) {
