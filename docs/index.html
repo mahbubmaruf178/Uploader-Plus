@@ -18,7 +18,7 @@
       <a href="#top" class="brand" aria-label="Uploader Plus Home">
         <img src="./favicon.svg" alt="Uploader Plus Logo" />
         <span class="brand-wordmark">Uploader<strong>Plus</strong></span>
-        <span class="brand-badge">v1.0-beta</span>
+        <span class="brand-badge">v2.0.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary Navigation">
@@ -82,7 +82,7 @@
           <!-- Primary Split OS Download CTA -->
           <div class="hero-cta-row">
             <div class="download-pill" role="group" aria-label="Download Uploader Plus">
-              <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="download-pill-main">
+              <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/latest" target="_blank" rel="noopener noreferrer" class="download-pill-main">
                 Get Uploader Plus Free
               </a>
               <span class="download-pill-sep" aria-hidden="true"></span>
@@ -650,7 +650,7 @@
               <div class="step-box">
                 <div class="step-num">STEP 01 · DOWNLOAD</div>
                 <h3>Download the Windows App</h3>
-                <p>Grab <code>uploaderplus-windows-amd64.exe</code> (ARM64 and 32-bit also available) from the <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="text-link">GitHub Releases page</a>.</p>
+                <p>Grab <code>UploaderPlus-Windows-x64.exe</code> (<code>UploaderPlus-Windows-arm64.exe</code> and <code>UploaderPlus-Windows-x86.exe</code> also available) from the <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/latest" target="_blank" rel="noopener noreferrer" class="text-link">GitHub Releases page</a>.</p>
               </div>
 
               <div class="step-box">
@@ -671,8 +671,8 @@
                 <p>Right-click the System Tray icon to toggle <strong>Start on PC Boot</strong> or check for updates, or run:</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>PowerShell (Optional)</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus-windows-amd64.exe autostart enable
-.\uploaderplus-windows-amd64.exe update --check</code></pre>
+                  <pre><code>.\UploaderPlus-Windows-x64.exe autostart enable
+.\UploaderPlus-Windows-x64.exe update --check</code></pre>
                 </div>
               </div>
             </div>
@@ -682,19 +682,25 @@
           <div class="setup-panel" data-setup-panel="linux">
             <div class="steps-grid">
               <div class="step-box">
-                <div class="step-num">STEP 01 · DOWNLOAD</div>
-                <h3>Grab Your Linux Binary</h3>
-                <p>Download <code>uploaderplus-linux-amd64</code> for Linux Desktop, or <code>uploaderplus-linux-amd64-headless</code> (AMD64/ARM64) for a VPS from <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="text-link">GitHub Releases</a>.</p>
+                <div class="step-num">STEP 01 · ONE-LINE INSTALL (RECOMMENDED)</div>
+                <h3>Automatic Setup Script</h3>
+                <p>Auto-detects your Linux architecture, verifies SHA-256, and installs <code>uploaderplus</code>. Pass <code>--public --port 8080 --autostart --start</code> for instant VPS setup, or <code>--desktop</code> on Linux x64.</p>
+                <div class="code-wrap">
+                  <div class="code-header"><span>wget / curl</span><button type="button" class="copy-btn">Copy</button></div>
+                  <pre><code>wget -qO- https://raw.githubusercontent.com/mahbubmaruf178/uploader-plus/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/mahbubmaruf178/uploader-plus/main/scripts/install.sh | bash</code></pre>
+                </div>
               </div>
 
               <div class="step-box">
-                <div class="step-num">STEP 02 · RUN</div>
-                <h3>Make Executable &amp; Start</h3>
-                <p>Start the web console and open <code>http://YOUR-SERVER-IP:8080</code> in your browser.</p>
+                <div class="step-num">STEP 02 · RUN OR MANUAL DOWNLOAD</div>
+                <h3>Start Web Console</h3>
+                <p>Run the installed command, or download <code>UploaderPlus-Linux-x64</code> (Desktop) / <code>UploaderPlus-Linux-x64-headless</code> (<code>arm64</code> &amp; <code>x86</code> also available) from <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/latest" target="_blank" rel="noopener noreferrer" class="text-link">GitHub Releases</a>.</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>Linux Terminal</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>chmod +x uploaderplus-linux-amd64-headless
-./uploaderplus-linux-amd64-headless serve --all -p 8080</code></pre>
+                  <pre><code>uploaderplus serve --all -p 8080
+# Or manual binary:
+./UploaderPlus-Linux-x64-headless serve --all -p 8080</code></pre>
                 </div>
               </div>
 
@@ -704,8 +710,8 @@
                 <p>Use the built-in background service or boot auto-start so transfers finish unattended:</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>Linux Terminal</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>./uploaderplus-linux-amd64-headless daemon start
-./uploaderplus-linux-amd64-headless autostart enable --mode server --all</code></pre>
+                  <pre><code>uploaderplus daemon start --all
+uploaderplus autostart enable --mode server --all</code></pre>
                 </div>
               </div>
 
@@ -723,21 +729,21 @@
               <div class="step-box">
                 <div class="step-num">STEP 01 · TURN ON NETWORK ACCESS</div>
                 <h3>Control From Your Phone or Another PC</h3>
-                <p>By default, Uploader Plus listens only on your own PC. Run one command to allow access across your Wi-Fi or server IP:</p>
+                <p>By default, Uploader Plus listens only on your own PC. Run one command to allow access across your Wi-Fi or server IP (use <code>uploaderplus public</code> on Linux):</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus.exe public
-.\uploaderplus.exe public -p 9090 --run</code></pre>
+                  <pre><code>.\UploaderPlus-Windows-x64.exe public
+.\UploaderPlus-Windows-x64.exe public -p 9090 --run</code></pre>
                 </div>
               </div>
 
               <div class="step-box">
                 <div class="step-num">STEP 02 · SWITCH BACK ANYTIME</div>
                 <h3>Return to Private Mode</h3>
-                <p>Restrict access back to only your own computer at any time:</p>
+                <p>Restrict access back to only your own computer at any time (use <code>uploaderplus private</code> on Linux):</p>
                 <div class="code-wrap">
                   <div class="code-header"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">Copy</button></div>
-                  <pre><code>.\uploaderplus.exe private</code></pre>
+                  <pre><code>.\UploaderPlus-Windows-x64.exe private</code></pre>
                 </div>
               </div>
             </div>
@@ -811,7 +817,9 @@
                     <tr><th>Setting</th><th>Where to Find It</th><th>What It Does</th></tr>
                   </thead>
                   <tbody>
-                    <tr><td><strong>Download Folder</strong></td><td>Settings → Storage</td><td>Choose where downloaded files are saved on your PC or server.</td></tr>
+                    <tr><td><strong>Download Folder</strong></td><td>Settings → Storage &amp; Paths</td><td>Pick where downloaded files are saved using the interactive <strong>Select Path</strong> browser.</td></tr>
+                    <tr><td><strong>Duplicate Upload Policy</strong></td><td>Settings → Storage &amp; Paths</td><td>Choose <em>Ask Every Time</em>, <em>Skip</em>, or <em>Upload Anyway</em> when re-uploading an existing file.</td></tr>
+                    <tr><td><strong>BitTorrent Engine Toggle</strong></td><td>Settings → BitTorrent Engine</td><td>Turn the built-in BitTorrent engine on/off anytime with one-click in-app restart.</td></tr>
                     <tr><td><strong>Speed Limits</strong></td><td>Settings → Limits</td><td>Cap maximum download or upload speed so browsing and gaming stay smooth.</td></tr>
                     <tr><td><strong>Speed Schedule</strong></td><td>Settings → Limits</td><td>Switch automatically between full speed (e.g. overnight) and throttled/paused windows.</td></tr>
                     <tr><td><strong>Parallel Connections</strong></td><td>Settings → HTTP Engine</td><td>Split each download into up to 32 parts for faster transfers on large files.</td></tr>
@@ -830,6 +838,7 @@
                 <li><strong>Filter by File Type:</strong> Route <code>mp4, mkv</code> to video hosts and <code>zip, iso</code> to cloud drives, or leave blank to upload everything.</li>
                 <li><strong>Automatic Backup Failover:</strong> Add fallback accounts so quota or rate limits never stall your workflow.</li>
                 <li><strong>Instant Multi-File Torrent Uploads:</strong> Each finished file inside a torrent starts uploading immediately.</li>
+                <li><strong>Duplicate Upload Confirmation:</strong> Prompts to Skip or Upload when a file was already uploaded (configurable in <strong>Settings → Storage &amp; Paths</strong>).</li>
               </ul>
               <div class="callout">
                 <strong>Safe Auto-Cleanup:</strong> When <em>Delete After Upload</em> is enabled, Uploader Plus waits until <em>every</em> target finishes successfully before deleting the local copy.
@@ -862,7 +871,7 @@
                   <tbody>
                     <tr><td><strong>Google Drive, OneDrive, Dropbox, pCloud</strong></td><td>Click <strong>Authorize via Browser</strong> for one-click sign-in — tokens refresh automatically.</td></tr>
                     <tr><td><strong>Proton Drive (E2EE)</strong></td><td>Sign in with Proton Email, Password, optional 2FA / TOTP secret, and optional Mailbox Password.</td></tr>
-                    <tr><td><strong>Telegram (MTProto Cloud)</strong></td><td>Enter API ID &amp; API Hash from <code>my.telegram.org</code>, verify phone OTP (and optional 2FA), then pick Saved Messages or any private channel.</td></tr>
+                    <tr><td><strong>Telegram (MTProto Cloud)</strong></td><td>Enter API ID &amp; API Hash from <code>my.telegram.org</code>, verify phone OTP (and optional 2FA), then pick Saved Messages or any private channel (includes main + archived chat lookup, automatic video thumbnails, and clean extension-free captions).</td></tr>
                     <tr><td><strong>Amazon S3 &amp; 32 S3 Providers</strong></td><td>Pick your provider from the 33-provider S3 menu. All use Access Key ID + Secret Access Key; Endpoint is optional for Amazon S3 and required for the other 32; Location Constraint is required for China Mobile &amp; Qiniu.</td></tr>
                     <tr><td><strong>MEGA, PikPak, TeraBox</strong></td><td>Sign in with credentials, PikPak Personal Access Token (PAT), or cookie inside Host Manager.</td></tr>
                     <tr><td><strong>Doodstream, Streamtape, VOE, MixDrop, LuluStream, FTP</strong></td><td>Enter your host API key or FTP/FTPS server details and click Save.</td></tr>
@@ -892,6 +901,7 @@
                 <li><strong>Minimize to System Tray:</strong> Close the window to keep downloads, torrents, and uploads running silently in the background.</li>
                 <li><strong>Start on PC Boot:</strong> Right-click the tray icon → <strong>Start on PC Boot (Minimized)</strong>, or toggle in <strong>Settings → System &amp; Startup</strong>.</li>
                 <li><strong>1-Click Updates:</strong> Click <strong>Check</strong> in the sidebar or tray to check GitHub Releases and update cleanly.</li>
+                <li><strong>Crash Recovery &amp; Restart:</strong> Built-in watchdog recovery keeps the app resilient, and <strong>Restart App</strong> in Settings applies engine changes cleanly.</li>
                 <li><strong>Notification Center:</strong> Every host change, setting update, upload alert, and sync milestone is logged in the bell icon drawer.</li>
               </ul>
             </article>
@@ -944,7 +954,7 @@
           <p>Download Uploader Plus free for Windows Desktop, Linux Desktop, or Linux Headless VPS.</p>
         </div>
         <div class="cta-banner-actions">
-          <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/tag/v1.0.0-beta" target="_blank" rel="noopener noreferrer" class="btn btn-white btn-lg">Download v1.0.0-beta →</a>
+          <a href="https://github.com/mahbubmaruf178/uploader-plus/releases/latest" target="_blank" rel="noopener noreferrer" class="btn btn-white btn-lg">Download v2.0.0 →</a>
           <a href="https://github.com/mahbubmaruf178/uploader-plus" target="_blank" rel="noopener noreferrer" class="btn btn-glass btn-lg">Star on GitHub</a>
         </div>
       </div>

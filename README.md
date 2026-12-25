@@ -5,19 +5,65 @@
 # Uploader Plus
 
 [![Version](https://img.shields.io/badge/Version-v2.0.0-10B981?style=flat&logo=github&logoColor=white)](https://github.com/mahbubmaruf178/uploader-plus/releases/latest)
+[![Website](https://img.shields.io/badge/Website-Live%20Docs-0EA5E9?style=flat&logo=cloudflare&logoColor=white)](https://uploader-plus.marufsarker178.workers.dev/)
 ![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2563EB?style=flat&logo=linux&logoColor=white)
 ![Hosts](https://img.shields.io/badge/Supported%20Hosts-51%20Cloud%20%26%20Video-10B981?style=flat&logo=icloud&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-6366F1?style=flat&logo=opensourceinitiative&logoColor=white)
 
 **An all-in-one download manager, torrent client, and multi-cloud file manager — download videos and files at full speed, automatically upload them to 50+ cloud & video hosts, and compare, copy, or sync folders across all your accounts from one desktop or web app.**
 
-[Download](#-download--quick-start) • [System Requirements](#-system-requirements) • [What It Does](#-what-you-can-do) • [Supported Cloud & Video Hosts](#-supported-cloud--video-hosts) • [Supported Video Sites](#-supported-video-sites) • [Quick Guides](#-quick-guides) • [Thanks To](#-thanks-to)
+[Website](https://uploader-plus.marufsarker178.workers.dev/) • [Showcase](#-showcase) • [Download](#-download--quick-start) • [System Requirements](#-system-requirements) • [What It Does](#-what-you-can-do) • [Supported Cloud & Video Hosts](#-supported-cloud--video-hosts) • [Supported Video Sites](#-supported-video-sites) • [Quick Guides](#-quick-guides) • [Thanks To](#-thanks-to)
 
 </div>
 
 ---
 
+## 🖼️ Showcase
 
+<p align="center">
+  <img src="docs/screenshots/dashboard.svg" alt="Uploader Plus Dashboard" width="100%" />
+  <br />
+  <sub><b>Dashboard</b> — Live speeds, active transfers, cloud summary, and system health</sub>
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/download-manager.svg" alt="Download Manager" width="100%" />
+      <br />
+      <sub><b>Download Manager</b> — Multi-part HTTP, video links, and BitTorrent</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/folder-compare.svg" alt="Visual Folder Compare" width="100%" />
+      <br />
+      <sub><b>Visual Folder Compare</b> — Side-by-side diff, copy (skip exists), and sync</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/upload-automotion.svg" alt="Auto-Upload (AutoMotion)" width="100%" />
+      <br />
+      <sub><b>Auto-Upload (AutoMotion)</b> — Automated cloud routing with backup failover</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/file-explorer.svg" alt="Cloud & Local File Explorer" width="100%" />
+      <br />
+      <sub><b>Cloud & Local File Explorer</b> — Copy, move, rename, and URL-to-Cloud</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/host-manager.svg" alt="Host Manager (51 Providers)" width="100%" />
+      <br />
+      <sub><b>Host Manager</b> — Connect unlimited accounts across 51 cloud &amp; video hosts</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/settings-security.svg" alt="Settings & Security" width="100%" />
+      <br />
+      <sub><b>Settings &amp; Security</b> — Engines, bandwidth limits, storage, and auth</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
